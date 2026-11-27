@@ -1,0 +1,7 @@
+user_id,username,display_name,email,persona,employee_id,district_id,store_id,access_level
+u_sm_s101,daniel.okafor,Daniel Okafor,daniel.okafor@cascaderidge.example,store_manager,E10002,D10,S101,STORE
+u_sm_s103,priya.raman,Priya Raman,priya.raman@cascaderidge.example,store_manager,E10004,D10,S103,STORE
+u_dm_d10,laura.mitchell,Laura Mitchell,laura.mitchell@cascaderidge.example,district_manager,E10001,D10,S101,DISTRICT
+u_dm_d10,laura.mitchell,Laura Mitchell,laura.mitchell@cascaderidge.example,district_manager,E10001,D10,S102,DISTRICT
+u_dm_d10,laura.mitchell,Laura Mitchell,laura.mitchell@cascaderidge.example,district_manager,E10001,D10,S103,DISTRICT
+u_dm_d10,laura.mitchell,Laura Mitchell,laura.mitchell@cascaderidge.example,district_manager,E10001,D10,S104,DISTRICT

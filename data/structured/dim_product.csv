@@ -1,0 +1,41 @@
+sku,product_name,category,subcategory,brand,vendor_name,unit_cost,list_price,theft_risk_tier,case_pack_qty,seasonality,product_status
+FW-1001,Kestrel Summit Mid WP Hiking Boot - Men's,Footwear,Hiking Boots,Kestrel,Kestrel Brands Inc.,104.0,189.99,Standard,6,Year-Round,Active
+FW-1002,Kestrel Summit Mid WP Hiking Boot - Women's,Footwear,Hiking Boots,Kestrel,Kestrel Brands Inc.,104.0,189.99,Standard,6,Year-Round,Active
+FW-1003,Kestrel Vector Trail Runner - Men's,Footwear,Trail Running,Kestrel,Kestrel Brands Inc.,77.0,139.99,Standard,6,Year-Round,Active
+FW-1004,Kestrel Vector Trail Runner - Women's,Footwear,Trail Running,Kestrel,Kestrel Brands Inc.,77.0,139.99,Standard,6,Year-Round,Active
+FW-1005,Ridgeline Camp Sandal - Unisex,Footwear,Sandals,Ridgeline,Cascade Ridge Private Label,27.5,59.99,Standard,6,Spring/Summer,Active
+FW-1006,Ridgeline Junior Hiker - Kids',Footwear,Kids Footwear,Ridgeline,Cascade Ridge Private Label,36.0,74.99,Standard,6,Back-to-School,Active
+OW-2001,Ridgeline Stormline 2.5L Rain Jacket - Men's,Outerwear,Rain Shells,Ridgeline,Cascade Ridge Private Label,54.0,129.99,Standard,4,Fall/Winter,Active
+OW-2002,Ridgeline Stormline 2.5L Rain Jacket - Women's,Outerwear,Rain Shells,Ridgeline,Cascade Ridge Private Label,54.0,129.99,Standard,4,Fall/Winter,Active
+OW-2003,AlpenTrek Thermal 800-Fill Down Jacket,Outerwear,Insulated Jackets,AlpenTrek,AlpenTrek Outdoor GmbH,128.0,279.99,Standard,4,Fall/Winter,Active
+OW-2004,Ridgeline Polar 200 Fleece Jacket,Outerwear,Fleece,Ridgeline,Cascade Ridge Private Label,30.0,79.99,Standard,6,Fall/Winter,Active
+OW-2005,AlpenTrek Guide Softshell Jacket,Outerwear,Softshells,AlpenTrek,AlpenTrek Outdoor GmbH,78.0,169.99,Standard,4,Fall/Winter,Active
+OW-2006,AlpenTrek Down Vest,Outerwear,Insulated Jackets,AlpenTrek,AlpenTrek Outdoor GmbH,66.0,149.99,Standard,4,Fall/Winter,Active
+AP-3001,Ridgeline Merino 200 Base Layer Crew,Apparel,Base Layers,Ridgeline,Cascade Ridge Private Label,36.0,89.99,Standard,6,Fall/Winter,Active
+AP-3002,Ridgeline Merino 200 Base Layer Bottom,Apparel,Base Layers,Ridgeline,Cascade Ridge Private Label,32.0,79.99,Standard,6,Fall/Winter,Active
+AP-3003,Ridgeline Trailhead Convertible Pant,Apparel,Pants,Ridgeline,Cascade Ridge Private Label,28.5,74.99,Standard,6,Year-Round,Active
+AP-3004,Ridgeline Trek Short,Apparel,Shorts,Ridgeline,Cascade Ridge Private Label,18.5,49.99,Standard,6,Spring/Summer,Active
+AP-3005,Summitwool Hiking Crew Sock (2-Pack),Apparel,Socks,Summitwool,Summitwool LLC,8.75,24.99,High,12,Year-Round,Active
+CP-4001,Basecamp Co. Trailfinder 2P Backpacking Tent,Camping,Tents,Basecamp Co.,Basecamp Co.,162.0,299.99,Standard,2,Spring/Summer,Active
+CP-4002,Basecamp Co. Homestead 4P Family Tent,Camping,Tents,Basecamp Co.,Basecamp Co.,192.0,349.99,Standard,2,Spring/Summer,Active
+CP-4003,Basecamp Co. Ember 30F Synthetic Sleeping Bag,Camping,Sleeping Bags,Basecamp Co.,Basecamp Co.,64.0,129.99,Standard,4,Spring/Summer,Active
+CP-4004,Basecamp Co. Loft Insulated Sleeping Pad,Camping,Sleeping Pads,Basecamp Co.,Basecamp Co.,57.0,119.99,Standard,4,Spring/Summer,Active
+CP-4005,Basecamp Co. Flash 2-Burner Camp Stove,Camping,Camp Kitchen,Basecamp Co.,Basecamp Co.,57.0,109.99,Standard,4,Spring/Summer,Active
+CP-4006,Ridgeline 45QT Rotomolded Cooler,Camping,Coolers,Ridgeline,Cascade Ridge Private Label,124.0,249.99,Standard,2,Spring/Summer,Active
+CP-4007,Ridgeline Lounger Camp Chair,Camping,Camp Furniture,Ridgeline,Cascade Ridge Private Label,21.0,49.99,Standard,6,Spring/Summer,Active
+PH-5001,AlpenTrek Ascent 24L Daypack,Packs & Hydration,Daypacks,AlpenTrek,AlpenTrek Outdoor GmbH,44.0,99.99,Standard,4,Back-to-School,Active
+PH-5002,AlpenTrek Expedition 65L Backpack,Packs & Hydration,Backpacking Packs,AlpenTrek,AlpenTrek Outdoor GmbH,135.0,279.99,Standard,2,Spring/Summer,Active
+PH-5003,Ridgeline Carbon Trekking Poles (Pair),Packs & Hydration,Trekking Poles,Ridgeline,Cascade Ridge Private Label,56.0,129.99,Standard,4,Year-Round,Active
+PH-5004,Ridgeline 3L Hydration Reservoir,Packs & Hydration,Hydration,Ridgeline,Cascade Ridge Private Label,13.5,34.99,Standard,6,Spring/Summer,Active
+PH-5005,ClearFlow Squeeze Water Filter,Packs & Hydration,Water Treatment,ClearFlow,ClearFlow Systems,21.5,44.99,High,6,Spring/Summer,Active
+EL-6001,TrailTech Apex GPS Multisport Watch,Electronics,GPS Watches,TrailTech,TrailTech Devices,312.0,449.99,High,2,Year-Round,Active
+EL-6002,TrailTech Beam 400 Rechargeable Headlamp,Electronics,Lighting,TrailTech,TrailTech Devices,29.5,54.99,High,6,Year-Round,Active
+EL-6003,TrailTech SolarPeak 20W Solar Charger,Electronics,Power,TrailTech,TrailTech Devices,54.0,89.99,Standard,4,Spring/Summer,Active
+EL-6004,TrailTech Relay Satellite Messenger,Electronics,Communication,TrailTech,TrailTech Devices,242.0,349.99,High,2,Year-Round,Active
+AC-7001,Ridgeline 32oz Insulated Bottle,Accessories,Drinkware,Ridgeline,Cascade Ridge Private Label,12.5,34.99,Standard,12,Year-Round,Active
+AC-7002,Ridgeline Merino Beanie,Accessories,Headwear,Ridgeline,Cascade Ridge Private Label,9.5,29.99,Standard,12,Fall/Winter,Active
+AC-7003,Ridgeline Trail Glove,Accessories,Gloves,Ridgeline,Cascade Ridge Private Label,14.5,39.99,Standard,12,Fall/Winter,Active
+AC-7004,Glacier Optics Polarized Sunglasses,Accessories,Eyewear,Glacier Optics,Glacier Optics Co.,37.0,89.99,High,6,Spring/Summer,Active
+AC-7005,Ridgeline Adventure First Aid Kit,Accessories,Safety,Ridgeline,Cascade Ridge Private Label,16.5,39.99,Standard,6,Spring/Summer,Active
+AC-7006,TrailTech Forge 14-in-1 Multitool,Accessories,Tools,TrailTech,TrailTech Devices,39.0,79.99,High,6,Year-Round,Active
+AC-7007,Ridgeline 20L Roll-Top Dry Bag,Accessories,Dry Storage,Ridgeline,Cascade Ridge Private Label,10.5,29.99,Standard,12,Fall/Winter,Active

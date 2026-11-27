@@ -1,0 +1,5 @@
+store_id,store_name,store_format,district_id,district_name,region_id,region_name,city,state,postal_code,sq_footage,open_date,operating_hours,store_manager_employee_id,district_manager_employee_id,store_status
+S101,Seattle Downtown Flagship,Flagship,D10,Puget Sound,R03,Pacific Northwest,Seattle,WA,98101,28000,2014-04-12,09:00-21:00,E10002,E10001,Open
+S102,Bellevue Crossroads,Suburban,D10,Puget Sound,R03,Pacific Northwest,Bellevue,WA,98004,18000,2017-09-23,10:00-21:00,E10003,E10001,Open
+S103,Tacoma Mall,Mall,D10,Puget Sound,R03,Pacific Northwest,Tacoma,WA,98409,12000,2019-05-04,10:00-20:00,E10004,E10001,Open
+S104,Everett Marketplace,Power Center,D10,Puget Sound,R03,Pacific Northwest,Everett,WA,98208,15000,2024-03-16,10:00-21:00,E10005,E10001,Open

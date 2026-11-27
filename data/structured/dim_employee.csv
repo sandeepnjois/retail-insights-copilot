@@ -1,0 +1,75 @@
+employee_id,store_id,district_id,first_name,last_name,job_title,employment_type,pay_type,hourly_rate,hire_date,termination_date,termination_reason,manager_employee_id
+E10001,,D10,Laura,Mitchell,District Manager,Full-Time,Salary,,2012-06-04,,,
+E10002,S101,D10,Daniel,Okafor,Store Manager,Full-Time,Salary,,2016-03-14,,,E10001
+E10003,S102,D10,Marcus,Bell,Store Manager,Full-Time,Salary,,2017-07-10,,,E10001
+E10004,S103,D10,Priya,Raman,Store Manager,Full-Time,Salary,,2021-01-11,,,E10001
+E10005,S104,D10,Sofia,Alvarez,Store Manager,Full-Time,Salary,,2024-01-08,,,E10001
+E10006,S101,D10,Naomi,Rivera,Assistant Store Manager,Full-Time,Hourly,30.82,2017-03-19,,,E10002
+E10007,S101,D10,Lena,Carter,Assistant Store Manager,Full-Time,Hourly,30.08,2015-09-22,,,E10002
+E10008,S101,D10,Marcus,Foster,Department Lead,Full-Time,Hourly,26.39,2019-02-08,,,E10002
+E10009,S101,D10,Eli,Lindqvist,Department Lead,Full-Time,Hourly,25.48,2023-06-15,,,E10002
+E10010,S101,D10,Keiko,Martinez,Department Lead,Full-Time,Hourly,26.74,2024-08-05,,,E10002
+E10011,S101,D10,Sofia,Peterson,Inventory Specialist,Full-Time,Hourly,24.76,2014-03-24,,,E10002
+E10012,S101,D10,sSana,Wright,Inventory Specialist,Full-Time,Hourly,24.94,2024-02-21,,,E10002
+E10013,S101,D10,Andre,Foster,Sales Associate,Full-Time,Hourly,21.87,2024-07-19,,,E10002
+E10014,S101,D10,Andre,Lopez,Sales Associate,Part-Time,Hourly,24.22,2022-11-01,2026-10-05,Voluntary - Better Pay,E10002
+E10015,S101,D10,Lucas,Sato,Sales Associate,Full-Time,Hourly,22.47,2025-07-10,,,E10002
+E10016,S101,D10,Carmen,Yamamoto,Sales Associate,Part-Time,Hourly,21.43,2024-01-08,,,E10002
+E10017,S101,D10,Aisha,Peterson,Sales Associate,Part-Time,Hourly,22.5,2022-11-21,,,E10002
+E10018,S101,D10,Fatima,Okafor,Sales Associate,Full-Time,Hourly,23.81,2024-09-29,,,E10002
+E10019,S101,D10,Gabriel,Wright,Sales Associate,Part-Time,Hourly,21.84,2022-07-23,,,E10002
+E10020,S101,D10,Nia,Jensen,Sales Associate,Full-Time,Hourly,21.44,2024-08-07,,,E10002
+E10021,S101,D10,Ethan,Ward,Sales Associate,Full-Time,Hourly,22.56,2025-04-26,,,E10002
+E10022,S101,D10,Cole,Chen,Sales Associate,Full-Time,Hourly,21.88,2023-02-20,,,E10002
+E10023,S101,D10,Isaac,Peterson,Sales Associate,Part-Time,Hourly,22.92,2024-11-07,,,E10002
+E10024,S101,D10,Jamal,Cruz,Sales Associate,Part-Time,Hourly,21.51,2023-09-03,,,E10002
+E10025,S101,D10,Nia,Yamamoto,Sales Associate,Part-Time,Hourly,24.23,2024-01-17,2026-09-30,Voluntary - Better Pay,E10002
+E10026,S101,D10,Wyatt,Murphy,Sales Associate,Full-Time,Hourly,23.16,2024-10-30,,,E10002
+E10027,S101,D10,Samuel,Ramos,Sales Associate,Part-Time,Hourly,22.26,2026-10-19,,,E10002
+E10028,S101,D10,Quinn,Hernandez,Sales Associate,Part-Time,Hourly,22.15,2026-10-31,,,E10002
+E10029,S102,D10,Diego,Cruz,Assistant Store Manager,Full-Time,Hourly,25.62,2024-04-23,,,E10003
+E10030,S102,D10,Wyatt,Yamamoto,Department Lead,Full-Time,Hourly,23.03,2023-11-15,,,E10003
+E10031,S102,D10,Aaron,Reyes,Department Lead,Full-Time,Hourly,24.04,2023-06-22,,,E10003
+E10032,S102,D10,Lucia,Mendoza,Department Lead,Full-Time,Hourly,23.56,2024-10-23,,,E10003
+E10033,S102,D10,Aaron,Ali,Inventory Specialist,Full-Time,Hourly,20.86,2020-10-04,,,E10003
+E10034,S102,D10,Rosa,Tanaka,Sales Associate,Part-Time,Hourly,19.0,2025-11-16,,,E10003
+E10035,S102,D10,Fatima,Mendoza,Sales Associate,Part-Time,Hourly,19.93,2025-08-24,,,E10003
+E10036,S102,D10,Sofia,Hernandez,Sales Associate,Full-Time,Hourly,19.56,2025-01-19,,,E10003
+E10037,S102,D10,Sofia,Patel,Sales Associate,Part-Time,Hourly,19.28,2025-10-19,,,E10003
+E10038,S102,D10,Sana,Bennett,Sales Associate,Full-Time,Hourly,19.64,2023-05-27,,,E10003
+E10039,S102,D10,Sana,Price,Sales Associate,Full-Time,Hourly,18.65,2025-11-22,,,E10003
+E10040,S102,D10,Dylan,Okafor,Sales Associate,Part-Time,Hourly,18.89,2023-03-09,,,E10003
+E10041,S102,D10,Talia,Martinez,Sales Associate,Part-Time,Hourly,19.92,2023-03-01,2026-09-23,Voluntary - Returned to School,E10003
+E10042,S102,D10,Nia,Lindqvist,Sales Associate,Part-Time,Hourly,19.18,2022-02-14,,,E10003
+E10043,S102,D10,Ethan,Kim,Sales Associate,Full-Time,Hourly,19.11,2023-04-17,,,E10003
+E10044,S102,D10,Marcus,Bailey,Sales Associate,Part-Time,Hourly,19.24,2022-08-13,,,E10003
+E10045,S102,D10,Riley,Price,Sales Associate,Part-Time,Hourly,19.64,2023-07-24,,,E10003
+E10046,S102,D10,Sofia,Foster,Sales Associate,Part-Time,Hourly,18.8,2026-10-12,,,E10003
+E10047,S103,D10,Hannah,Sato,Assistant Store Manager,Full-Time,Hourly,26.31,2019-10-16,,,E10004
+E10048,S103,D10,Aaron,Lindqvist,Department Lead,Full-Time,Hourly,24.05,2022-05-10,,,E10004
+E10049,S103,D10,Jordan,Patel,Department Lead,Full-Time,Hourly,22.5,2021-09-25,,,E10004
+E10050,S103,D10,Mei,Mendoza,Inventory Specialist,Full-Time,Hourly,19.66,2023-05-11,,,E10004
+E10051,S103,D10,Devin,Sato,Sales Associate,Part-Time,Hourly,18.18,2024-06-16,,,E10004
+E10052,S103,D10,Samuel,Tanaka,Sales Associate,Part-Time,Hourly,20.04,2022-05-11,,,E10004
+E10053,S103,D10,Zoe,Tanaka,Sales Associate,Full-Time,Hourly,18.51,2024-10-23,,,E10004
+E10054,S103,D10,Ines,Hassan,Sales Associate,Full-Time,Hourly,18.41,2023-07-20,,,E10004
+E10055,S103,D10,Sana,Hernandez,Sales Associate,Part-Time,Hourly,19.61,2025-02-19,2026-09-04,Voluntary - Relocation,E10004
+E10056,S103,D10,Hiro,Reyes,Sales Associate,Part-Time,Hourly,18.59,2026-02-15,2026-10-07,Voluntary - Returned to School,E10004
+E10057,S103,D10,Maya,Johnson,Sales Associate,Part-Time,Hourly,19.8,2025-07-22,,,E10004
+E10058,S103,D10,Owen,Brooks,Sales Associate,Full-Time,Hourly,18.7,2023-11-09,,,E10004
+E10059,S103,D10,Lucia,Ortiz,Sales Associate,Full-Time,Hourly,17.75,2022-01-28,,,E10004
+E10060,S103,D10,Hiro,Singh,Sales Associate,Part-Time,Hourly,18.5,2026-10-03,,,E10004
+E10061,S104,D10,Jasmine,Kim,Assistant Store Manager,Full-Time,Hourly,25.69,2024-08-21,,,E10005
+E10062,S104,D10,Skye,Hughes,Department Lead,Full-Time,Hourly,23.3,2024-04-24,2026-09-18,Voluntary - Better Pay,E10005
+E10063,S104,D10,Cole,Diaz,Department Lead,Full-Time,Hourly,23.87,2025-06-14,,,E10005
+E10064,S104,D10,Adrian,Reyes,Inventory Specialist,Full-Time,Hourly,20.37,2024-05-25,,,E10005
+E10065,S104,D10,Devin,Nguyen,Sales Associate,Part-Time,Hourly,17.99,2025-08-08,,,E10005
+E10066,S104,D10,Grace,Singh,Sales Associate,Full-Time,Hourly,19.49,2025-03-06,,,E10005
+E10067,S104,D10,Adrian,Tanaka,Sales Associate,Part-Time,Hourly,18.91,2025-12-11,,,E10005
+E10068,S104,D10,Cole,Brooks,Sales Associate,Full-Time,Hourly,18.96,2026-01-07,,,E10005
+E10069,S104,D10,Noah,Thompson,Sales Associate,Full-Time,Hourly,18.75,2025-03-30,2026-08-28,Voluntary - Better Pay,E10005
+E10070,S104,D10,Mei,Ali,Sales Associate,Part-Time,Hourly,17.89,2025-01-17,,,E10005
+E10071,S104,D10,Connor,Hassan,Sales Associate,Full-Time,Hourly,19.54,2025-06-15,2026-10-18,Voluntary - Relocation,E10005
+E10072,S104,D10,Aisha,Price,Sales Associate,Full-Time,Hourly,20.37,2024-09-27,2026-10-02,Voluntary - Schedule Conflict,E10005
+E10073,S104,D10,Nia,Coleman,Sales Associate,Part-Time,Hourly,18.37,2026-09-24,,,E10005
+E10074,S104,D10,Paige,Morgan,Sales Associate,Part-Time,Hourly,17.88,2026-10-12,,,E10005

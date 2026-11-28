@@ -1,0 +1,26 @@
+// Small stroke icons (24px grid, currentColor) used across the UI.
+type P = { size?: number; className?: string }
+
+const svg = (size: number, className: string | undefined, children: React.ReactNode) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}
+       strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">{children}</svg>
+)
+
+export const BackIcon = ({ size = 18, className }: P) => svg(size, className, <path d="M15 18l-6-6 6-6" />)
+export const PinIcon = ({ size = 13, className }: P) =>
+  svg(size, className, <><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5z" /><path d="M12 14v6" /></>)
+export const InfoIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><path d="M12 7.5h.01" /></>)
+export const DownloadIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><path d="M12 4v11" /><path d="M7 10l5 5 5-5" /><path d="M5 20h14" /></>)
+export const CopyIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h9" /></>)
+export const CheckIcon = ({ size = 15, className }: P) => svg(size, className, <path d="M5 12.5l4.5 4.5L19 7.5" />)
+export const ThumbUpIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><path d="M7 11v9H4v-9h3z" /><path d="M7 11l4-7a2 2 0 0 1 3 1.7V10h5a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 17.8 20H7" /></>)
+export const ThumbDownIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><path d="M7 13V4H4v9h3z" /><path d="M7 13l4 7a2 2 0 0 0 3-1.7V14h5a2 2 0 0 0 2-2.3l-1.2-6A2 2 0 0 0 17.8 4H7" /></>)
+export const TableIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><rect x="3.5" y="5" width="17" height="14" rx="2" /><path d="M3.5 10h17M9.5 10v9" /></>)
+export const ChartIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><path d="M4 20h16" /><path d="M7 16v-5M12 16V7M17 16v-8" /></>)

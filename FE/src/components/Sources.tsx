@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { downloadCsv, slug } from '../csv'
 import type { CitationBlock } from '../types'
 import { AGENT_NAMES } from './AgentActivity'
+import { DownloadIcon, TableIcon } from './Icons'
 
 /** Where the answer came from: tenant tables / governed KPIs (D#) and SOP sections (S#). */
 export function Sources({ citations, open, setOpen, highlight }: {
@@ -58,13 +59,17 @@ export function Sources({ citations, open, setOpen, highlight }: {
                     {c.sql && <details><summary>{c.kind === 'kpi' ? 'Governed KPI SQL' : 'Generated SQL'}</summary><pre>{c.sql}</pre></details>}
                     {c.result && (
                       <div className="source-actions">
-                        <button type="button" onClick={() => downloadCsv(`${c.id}-${slug(c.title ?? 'data')}.csv`,
-                                                                          c.result!.columns, c.result!.rows)}>
-                          Download CSV ↓
+                        <button type="button" className={preview === id ? 'on' : ''}
+                                onClick={() => setPreview(preview === id ? null : id)}>
+                          <TableIcon size={13} />
+                          {preview === id ? 'Hide table' : `View table · ${c.result.rows.length}${c.result.truncated ? '+' : ''} rows`}
                         </button>
-                        <button type="button" onClick={() => setPreview(preview === id ? null : id)}>
-                          {preview === id ? 'Hide rows' : `Preview rows (${c.result.rows.length}${c.result.truncated ? '+' : ''})`}
-                        </button>
+                        {preview === id && (
+                          <button type="button" title="Download CSV" aria-label="Download CSV"
+                                  onClick={() => downloadCsv(`${c.id}-${slug(c.title ?? 'data')}.csv`, c.result!.columns, c.result!.rows)}>
+                            <DownloadIcon size={13} />CSV
+                          </button>
+                        )}
                       </div>
                     )}
                     {preview === id && c.result && (

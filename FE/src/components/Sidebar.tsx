@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Conversation, Me } from '../types'
+import { BackIcon, PinIcon } from './Icons'
 
 function group(c: Conversation): string {
   const t = new Date(c.last_message_at ?? c.created_at)
@@ -47,7 +48,6 @@ function ConvItem({ c, active, onSelect, onPin, onRename, onAskDelete }: {
 
   return (
     <div ref={ref} className={`conv ${active ? 'is-active' : ''} ${menu ? 'menu-open' : ''}`} onClick={() => !editing && onSelect()}>
-      {c.is_pinned && <span className="pin-mark" title="Pinned">📌</span>}
       {editing ? (
         <input
           className="conv-rename"
@@ -66,6 +66,7 @@ function ConvItem({ c, active, onSelect, onPin, onRename, onAskDelete }: {
       ) : (
         <span className="conv-title" title={c.title ?? 'New chat'}>{c.title ?? 'New chat'}</span>
       )}
+      {c.is_pinned && !editing && <PinIcon className="pin-mark" />}
       {!editing && (
         <button type="button" className="conv-more" aria-label="Conversation options" aria-haspopup="menu"
                 onClick={(e) => { e.stopPropagation(); setMenu(!menu) }}>⋮</button>
@@ -73,7 +74,7 @@ function ConvItem({ c, active, onSelect, onPin, onRename, onAskDelete }: {
       {menu && (
         <div className="conv-menu" role="menu" onClick={(e) => e.stopPropagation()}>
           <button type="button" role="menuitem" onClick={() => { setMenu(false); onPin() }}>
-            <span className="mi">📌</span>{c.is_pinned ? 'Unpin' : 'Pin'}
+            <span className="mi"><PinIcon /></span>{c.is_pinned ? 'Unpin' : 'Pin'}
           </button>
           <button type="button" role="menuitem" onClick={() => { setMenu(false); setDraft(c.title ?? ''); setEditing(true) }}>
             <span className="mi">✎</span>Rename
@@ -151,6 +152,8 @@ export function Sidebar(props: {
   return (
     <aside className={`sidebar ${isDm ? 'theme-dm' : 'theme-sm'}`}>
       <div className="brand">
+        <button type="button" className="back" onClick={props.onSwitchPersona} title="Back to profiles"
+                aria-label="Back to profiles"><BackIcon /></button>
         <span className="logo">◆</span>
         <div>
           <div className="brand-name">Retail Insights Copilot</div>
@@ -182,7 +185,6 @@ export function Sidebar(props: {
           <div className="account-name">{me.display_name}</div>
           <div className="muted small">{me.personas[0]?.display_name} · {me.stores.map((s) => s.store_id).join(', ')}</div>
         </div>
-        <button type="button" className="switch" onClick={props.onSwitchPersona} title="Switch persona">⇄</button>
       </div>
 
       {confirm && (

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { downloadCsv, slug } from '../csv'
 import type { ChartBlock, CitationBlock } from '../types'
+import { ChartIcon, DownloadIcon, InfoIcon, TableIcon } from './Icons'
 
 /*
  * Renders an LLM-authored Vega-Lite spec (from the Visualization Designer agent) with vega-embed.
@@ -59,7 +60,20 @@ export function Chart({ chart, sources }: { chart: ChartBlock; sources: Citation
   const el = useRef<HTMLDivElement>(null)
   const [view, setView] = useState<'chart' | 'table'>('chart')
   const [error, setError] = useState<string | null>(null)
+  const [menu, setMenu] = useState(false)
+  const viewRef = useRef<{ toImageURL: (type: string, scale?: number) => Promise<string> } | null>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
   const dark = useDarkMode()
+
+  useEffect(() => {            // close the download menu on outside click / Esc
+    if (!menu) return
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !menuRef.current?.contains(e.target as Node)) setMenu(false)
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close) }
+  }, [menu])
   const data = sources.filter((s) => s.id && s.result)
 
   useEffect(() => {
@@ -76,40 +90,68 @@ export function Chart({ chart, sources }: { chart: ChartBlock; sources: Citation
       try {
         const r = await embed(el.current!, spec as never, {
           renderer: 'svg', config: theme(dark) as never, loader,
-          actions: { export: true, source: false, compiled: false, editor: false },
+          actions: false,
           tooltip: { theme: dark ? 'dark' : 'light' },
         })
         if (cancelled) r.finalize()
-        else { result = r; setError(null) }
+        else { result = r; viewRef.current = r.view; setError(null) }
       } catch (e) {
         if (!cancelled) setError((e as Error).message)
       }
     })()
-    return () => { cancelled = true; result?.finalize() }
+    return () => { cancelled = true; viewRef.current = null; result?.finalize() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chart, view, dark, data.length])
 
   if (!chart.spec) return null          // legacy chart blocks (pre Vega-Lite) are not rendered
 
-  const download = () => {
+  const name = slug(chart.title)
+  const exportImage = async (type: 'svg' | 'png') => {
+    setMenu(false)
+    const url = await viewRef.current?.toImageURL(type, type === 'png' ? 2 : 1)
+    if (!url) return
+    const a = Object.assign(document.createElement('a'), { href: url, download: `${name}.${type}` })
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  }
+  const exportCsv = () => {
+    setMenu(false)
     for (const s of data) downloadCsv(`${s.id}-${slug(s.title ?? chart.title)}.csv`, s.result!.columns, s.result!.rows)
   }
+  const about = [chart.description, `Data: ${chart.source_ids?.join(', ')}`].filter(Boolean).join(' · ')
 
   return (
     <figure className="chart-card">
       <div className="chart-top">
         <figcaption>
           <span className="chart-title">{chart.title}</span>
-          {chart.description && <span className="muted small">{chart.description}</span>}
-          <span className="muted small">
-            Designed by Visualization Designer · data from {chart.source_ids?.map((id) => (
-              <span key={id} className="cite cite-D">{id}</span>))}
+          <span className="info" tabIndex={0} aria-label="About this chart">
+            <InfoIcon />
+            <span className="info-pop" role="tooltip">{about}</span>
           </span>
         </figcaption>
         <div className="chart-tools">
-          <button type="button" className={view === 'chart' ? 'on' : ''} onClick={() => setView('chart')}>Chart</button>
-          <button type="button" className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>Table</button>
-          <button type="button" onClick={download} disabled={!data.length} title="Download the data behind this chart">CSV ↓</button>
+          <button type="button" className={`icon-btn ${view === 'chart' ? 'on' : ''}`} onClick={() => setView('chart')}
+                  title="Chart" aria-label="Chart view"><ChartIcon /></button>
+          <button type="button" className={`icon-btn ${view === 'table' ? 'on' : ''}`} onClick={() => setView('table')}
+                  title="Table" aria-label="Table view" disabled={!data.length}><TableIcon /></button>
+          <div className="dl" ref={menuRef}>
+            <button type="button" className="icon-btn" onClick={() => setMenu(!menu)} title="Download"
+                    aria-label="Download" aria-haspopup="menu"><DownloadIcon /></button>
+            {menu && (
+              <div className="dl-menu" role="menu">
+                {view === 'chart' ? (
+                  <>
+                    <button type="button" role="menuitem" onClick={() => exportImage('svg')}>SVG</button>
+                    <button type="button" role="menuitem" onClick={() => exportImage('png')}>PNG</button>
+                  </>
+                ) : (
+                  <button type="button" role="menuitem" onClick={exportCsv}>CSV</button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
       {view === 'chart' ? (

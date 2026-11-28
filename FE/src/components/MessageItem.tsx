@@ -3,6 +3,7 @@ import { api } from '../api'
 import type { ChartBlock, CitationBlock, Message, Step } from '../types'
 import { HistoryActivity, LiveActivity } from './AgentActivity'
 import { Chart } from './Chart'
+import { CheckIcon, CopyIcon, ThumbDownIcon, ThumbUpIcon } from './Icons'
 import { Markdown } from './Markdown'
 import { Sources } from './Sources'
 
@@ -51,11 +52,20 @@ export function AssistantMessage({ message, live }: {
           <>
             <Sources citations={citations} open={sourcesOpen} setOpen={setSourcesOpen} highlight={highlight} />
             <div className="msg-actions">
-              <button type="button" title="Copy" onClick={() => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1200) }}>
-                {copied ? 'Copied' : 'Copy'}
+              <button type="button" className={`icon-btn ${copied ? 'is-copied' : ''}`}
+                      aria-label={copied ? 'Copied to clipboard' : 'Copy'} title={copied ? 'Copied!' : 'Copy'}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(text)
+                        setCopied(true)
+                        setTimeout(() => setCopied(false), 1600)
+                      }}>
+                {copied ? <CheckIcon /> : <CopyIcon />}
+                {copied && <span className="copied-tip" role="status">Copied!</span>}
               </button>
-              <button type="button" title="Good answer" className={rating === 1 ? 'on' : ''} onClick={() => rate(1)}>👍</button>
-              <button type="button" title="Bad answer" className={rating === -1 ? 'on' : ''} onClick={() => rate(-1)}>👎</button>
+              <button type="button" className={`icon-btn ${rating === 1 ? 'on' : ''}`} title="Good response"
+                      aria-label="Good response" onClick={() => rate(1)}><ThumbUpIcon /></button>
+              <button type="button" className={`icon-btn ${rating === -1 ? 'on' : ''}`} title="Bad response"
+                      aria-label="Bad response" onClick={() => rate(-1)}><ThumbDownIcon /></button>
               {message.latency_ms ? <span className="muted small">{(message.latency_ms / 1000).toFixed(1)}s</span> : null}
             </div>
           </>

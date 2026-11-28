@@ -11,6 +11,10 @@ conversation history.
 > shows usage and an MLflow trace of every chat turn. See [Governance & agent observability](#governance--agent-observability).
 > Users can **attach their own files** (PDF, PowerPoint, Word, Excel, CSV, Markdown, text) to a chat for ad-hoc
 > analysis next to the governed data. See [Ad-hoc analysis over your files](#ad-hoc-analysis-over-your-files).
+>
+> **What's next:** forecasting and what-if simulation, KPI driver-tree diagnostics, automated insights,
+> alerts, dashboards, generated reports/decks, memory, a semantic layer, connectors and a cloud-agnostic
+> (ports & adapters) architecture. See the [Vision & Roadmap](ROADMAP.md).
 
 ## Business Scenario
 **Cascade Ridge Outfitters** is a fictional specialty outdoor retailer. The data covers the
@@ -36,6 +40,7 @@ These give the assistant something real to find.
 ## Repository Layout
 ```
 retail-insights-copilot/
+├── ROADMAP.md                      # vision, what's shipped, and what's next
 ├── data/
 │   ├── data_dictionary.md          # ERD, grains, columns, reconciliation rules, RLS model
 │   ├── structured/                 # silver-layer tables (CSV)

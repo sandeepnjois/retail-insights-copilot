@@ -1,0 +1,246 @@
+"""Chat API (FastAPI). REST for sessions and history, Server-Sent Events for live turns.
+
+Auth is a development stand-in: the browser sends `X-User: <username>` (a user picker in the UI).
+Swap `current_user` for OIDC/JWT validation in a real deployment; nothing else changes.
+
+Run:  uv run uvicorn retail_insights_copilot.api.main:app --port 8010
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from pydantic import BaseModel, Field
+from redis.asyncio import Redis
+
+from retail_insights_copilot.chat.context_cache import ConversationContext
+from retail_insights_copilot.chat.repository import SUGGESTIONS, ChatRepository
+from retail_insights_copilot.chat.service import ChatService, TurnRejected
+from retail_insights_copilot.config import settings
+from retail_insights_copilot.copilot.a2a_client import AgentDirectory
+from retail_insights_copilot.copilot.orchestrator import Copilot
+from retail_insights_copilot.db import open_pool
+from retail_insights_copilot.security.scope import internal_headers
+
+logging.basicConfig(level=logging.INFO, format="[api] %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("api")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    s = settings()
+    pool = await open_pool("admin", "copilot-api", max_size=10)
+    redis = Redis.from_url(s.redis_url, decode_responses=True)
+    directory = AgentDirectory(s.a2a_agent_urls)
+    repo = ChatRepository(pool)
+    context = ConversationContext(redis, pool)
+    app.state.repo, app.state.context, app.state.directory, app.state.redis, app.state.pool = (
+        repo, context, directory, redis, pool)
+    app.state.chat = ChatService(repo, context, Copilot(directory))
+    try:
+        yield
+    finally:
+        await directory.close()
+        await redis.aclose()
+        await pool.close()
+
+
+app = FastAPI(title="Retail Insights Copilot API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+                   allow_methods=["*"], allow_headers=["*"])
+
+
+def repo(request: Request) -> ChatRepository:
+    return request.app.state.repo
+
+
+async def current_user(request: Request, x_user: Annotated[str | None, Header()] = None) -> dict:
+    if not x_user:
+        raise HTTPException(401, "Sign in: send the X-User header (dev auth).")
+    user = await request.app.state.repo.get_user(x_user)
+    if not user:
+        raise HTTPException(401, f"Unknown user {x_user!r}.")
+    return user
+
+
+User = Annotated[dict, Depends(current_user)]
+
+
+# -- health / identity ----------------------------------------------------------------------
+@app.get("/api/health")
+async def health(request: Request) -> dict:
+    out = {}
+    try:
+        async with request.app.state.pool.connection() as conn:
+            await conn.execute("SELECT 1")
+        out["postgres"] = "ok"
+    except Exception as e:  # noqa: BLE001
+        out["postgres"] = f"error: {e}"
+    try:
+        out["redis"] = "ok" if await request.app.state.redis.ping() else "error"
+    except Exception as e:  # noqa: BLE001
+        out["redis"] = f"error: {e}"
+    agents = await request.app.state.directory.all()
+    out["a2a_agents"] = {a.key: a.card.name for a in agents}
+    out["status"] = "ok" if out["postgres"] == out["redis"] == "ok" and len(agents) == len(settings().a2a_agent_urls) else "degraded"
+    return out
+
+
+@app.get("/api/users")
+async def users(request: Request) -> list[dict]:
+    """Dev login: the users you can sign in as."""
+    return await repo(request).list_users()
+
+
+@app.get("/api/me")
+async def me(request: Request, user: User) -> dict:
+    persona = user["default_persona"]
+    return {**{k: v for k, v in user.items() if k != "tenant_id"},
+            "pinned_kpis": await repo(request).pinned_kpis(user["user_id"], persona),
+            "suggestions": SUGGESTIONS.get(persona, [])}
+
+
+@app.get("/api/me/kpis")
+async def my_kpis(request: Request, user: User) -> list[dict]:
+    """Pinned KPI scorecard for the welcome screen. The API itself acts as an MCP host here."""
+    persona = user["default_persona"]
+    pinned = await repo(request).pinned_kpis(user["user_id"], persona)
+    client = MultiServerMCPClient({"tenant": {"transport": "streamable_http", "url": settings().mcp_tenant_url,
+                                              "headers": internal_headers(user["user_id"], persona)}})
+    out = []
+    async with client.session("tenant") as session:
+        results = await asyncio.gather(*[session.call_tool("run_kpi", {"kpi_code": k["kpi_code"]}) for k in pinned],
+                                       return_exceptions=True)
+    for k, r in zip(pinned, results, strict=True):
+        if isinstance(r, Exception) or r.isError:
+            continue
+        data = r.structuredContent or json.loads(r.content[0].text)
+        roll = data.get("rollup_across_your_stores") or {}
+        rows = data.get("by_store", [])
+        single = rows[0] if len(rows) == 1 else None
+        out.append({"kpi_code": k["kpi_code"], "name": k["kpi_name"], "unit": k["unit"],
+                    "value": (single or roll).get("value"), "status": (single or roll).get("status"),
+                    "by_store": [{"store_id": x["store_id"], "value": x["value"], "status": x["status"]} for x in rows],
+                    "period": data.get("period")})
+    return out
+
+
+# -- conversations ----------------------------------------------------------------------------
+class NewConversation(BaseModel):
+    persona_code: str | None = None
+
+
+class ConversationPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    is_pinned: bool | None = None
+    status: Literal["active", "archived"] | None = None
+
+
+@app.get("/api/conversations")
+async def list_conversations(request: Request, user: User, limit: int = Query(20, ge=1, le=50),
+                             cursor: str | None = None, pinned: bool | None = None) -> dict:
+    """Keyset-paginated sessions, most recent first. pinned=true / false filters (sidebar sections)."""
+    return await repo(request).list_conversations(user["user_id"], limit, cursor, pinned)
+
+
+@app.post("/api/conversations", status_code=201)
+async def create_conversation(request: Request, user: User, body: NewConversation) -> dict:
+    try:
+        return await repo(request).create_conversation(user, body.persona_code or user["default_persona"])
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from e
+
+
+@app.get("/api/conversations/{conversation_id}")
+async def get_conversation(request: Request, user: User, conversation_id: str) -> dict:
+    conv = await repo(request).get_conversation(conversation_id, user["user_id"])
+    if not conv:
+        raise HTTPException(404, "Conversation not found.")
+    return conv
+
+
+@app.patch("/api/conversations/{conversation_id}")
+async def patch_conversation(request: Request, user: User, conversation_id: str, body: ConversationPatch) -> dict:
+    r = await repo(request).update_conversation(conversation_id, user["user_id"], title=body.title,
+                                                is_pinned=body.is_pinned, status=body.status)
+    if not r:
+        raise HTTPException(404, "Conversation not found.")
+    return r
+
+
+@app.delete("/api/conversations/{conversation_id}", status_code=204)
+async def delete_conversation(request: Request, user: User, conversation_id: str) -> None:
+    if not await repo(request).update_conversation(conversation_id, user["user_id"], status="deleted"):
+        raise HTTPException(404, "Conversation not found.")
+    await request.app.state.context.invalidate(conversation_id)
+
+
+@app.get("/api/conversations/{conversation_id}/messages")
+async def list_messages(request: Request, user: User, conversation_id: str,
+                        limit: int = Query(30, ge=1, le=100), before: int | None = None) -> dict:
+    if not await repo(request).get_conversation(conversation_id, user["user_id"]):
+        raise HTTPException(404, "Conversation not found.")
+    return await repo(request).messages_page(conversation_id, limit, before)
+
+
+class NewMessage(BaseModel):
+    content: str = Field(min_length=1, max_length=8000)
+    parent_message_id: str | None = None
+
+
+@app.post("/api/conversations/{conversation_id}/messages")
+async def send_message(request: Request, user: User, conversation_id: str, body: NewMessage) -> StreamingResponse:
+    """Send a message and stream the turn as Server-Sent Events:
+    turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed, conversation.title?, error?, done."""
+    try:
+        stream = await request.app.state.chat.start_turn(user, conversation_id, body.content, body.parent_message_id)
+    except TurnRejected as e:
+        raise HTTPException(e.status, e.detail) from e
+    return StreamingResponse(stream, media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
+
+
+@app.get("/api/conversations/{conversation_id}/context")
+async def conversation_context(request: Request, user: User, conversation_id: str) -> dict:
+    """Debug view of the Redis context window for a conversation (what the next turn will see)."""
+    if not await repo(request).get_conversation(conversation_id, user["user_id"]):
+        raise HTTPException(404, "Conversation not found.")
+    return await request.app.state.context.inspect(conversation_id)
+
+
+# -- messages ------------------------------------------------------------------------------------
+class Feedback(BaseModel):
+    rating: Literal[-1, 1]
+    reasons: list[str] = []
+    comment: str | None = Field(default=None, max_length=2000)
+
+
+@app.post("/api/messages/{message_id}/feedback", status_code=204)
+async def feedback(request: Request, user: User, message_id: str, body: Feedback) -> None:
+    if not await repo(request).add_feedback(message_id, user["user_id"], body.rating, body.reasons, body.comment):
+        raise HTTPException(404, "Message not found.")
+
+
+@app.get("/api/messages/{message_id}/tool-calls")
+async def tool_calls(request: Request, user: User, message_id: str) -> list[dict]:
+    """Audit trail: every agent/tool call behind an answer, with the exact SQL and store scope."""
+    return await repo(request).tool_calls_for(message_id, user["user_id"])
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run("retail_insights_copilot.api.main:app", host="127.0.0.1", port=settings().api_port,
+                log_level="info")
+
+
+if __name__ == "__main__":
+    main()

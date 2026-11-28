@@ -1,0 +1,33 @@
+# tbls config: app schema (application-owned data).
+# Regenerate with: scripts/gen_db_docs.sh   (DSN comes from .env via TBLS_DSN)
+name: "retail_copilot · app schema"
+docPath: docs/db/app
+include:
+  - app.*
+  # Tenant tables that app tables soft-reference; included so the links show in the ER diagram.
+  - tenant.dim_store
+  - tenant.dim_employee
+er:
+  format: svg
+  comment: true
+  distance: 1
+  hideDef: true
+format:
+  adjust: true
+# Soft references (no FK, because tenant data is reloaded independently of app data).
+relations:
+  - table: app.users
+    columns: [employee_id]
+    parentTable: tenant.dim_employee
+    parentColumns: [employee_id]
+    def: "Soft ref: users.employee_id -> tenant.dim_employee"
+  - table: app.user_data_access
+    columns: [store_id]
+    parentTable: tenant.dim_store
+    parentColumns: [store_id]
+    def: "Soft ref: user_data_access.store_id -> tenant.dim_store (RLS entitlement)"
+  - table: app.kpi_thresholds
+    columns: [store_id]
+    parentTable: tenant.dim_store
+    parentColumns: [store_id]
+    def: "Soft ref: kpi_thresholds.store_id -> tenant.dim_store (NULL = district default)"

@@ -1,0 +1,1371 @@
+{
+  "name": "retail_copilot · tenant schema",
+  "tables": [
+    {
+      "name": "tenant.dim_store",
+      "type": "BASE TABLE",
+      "comment": "Store master. One row per store. Store format drives structural KPI differences (e.g. mall stores convert lower).",
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "store_name",
+          "type": "varchar(100)",
+          "nullable": false
+        },
+        {
+          "name": "store_format",
+          "type": "varchar(20)",
+          "nullable": false,
+          "comment": "Flagship, Suburban, Mall or Power Center."
+        },
+        {
+          "name": "district_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "district_name",
+          "type": "varchar(50)",
+          "nullable": false
+        },
+        {
+          "name": "region_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "region_name",
+          "type": "varchar(50)",
+          "nullable": false
+        },
+        {
+          "name": "city",
+          "type": "varchar(50)",
+          "nullable": false
+        },
+        {
+          "name": "state",
+          "type": "character(2)",
+          "nullable": false
+        },
+        {
+          "name": "postal_code",
+          "type": "varchar(10)",
+          "nullable": false
+        },
+        {
+          "name": "sq_footage",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "open_date",
+          "type": "date",
+          "nullable": false,
+          "comment": "Store opening date. S104 opened 2024 (newer store)."
+        },
+        {
+          "name": "operating_hours",
+          "type": "varchar(20)",
+          "nullable": false
+        },
+        {
+          "name": "store_manager_employee_id",
+          "type": "varchar(10)",
+          "nullable": true,
+          "comment": "FK to dim_employee: current store manager."
+        },
+        {
+          "name": "district_manager_employee_id",
+          "type": "varchar(10)",
+          "nullable": true,
+          "comment": "FK to dim_employee: district manager."
+        },
+        {
+          "name": "store_status",
+          "type": "varchar(10)",
+          "nullable": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "dim_store_pkey",
+          "def": "CREATE UNIQUE INDEX dim_store_pkey ON tenant.dim_store USING btree (store_id)",
+          "table": "tenant.dim_store",
+          "columns": [
+            "store_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "dim_store_sq_footage_check",
+          "type": "CHECK",
+          "def": "CHECK ((sq_footage \u003e 0))",
+          "table": "tenant.dim_store",
+          "referenced_table": "",
+          "columns": [
+            "sq_footage"
+          ]
+        },
+        {
+          "name": "dim_store_store_format_check",
+          "type": "CHECK",
+          "def": "CHECK (((store_format)::text = ANY ((ARRAY['Flagship'::character varying, 'Suburban'::character varying, 'Mall'::character varying, 'Power Center'::character varying])::text[])))",
+          "table": "tenant.dim_store",
+          "referenced_table": "",
+          "columns": [
+            "store_format"
+          ]
+        },
+        {
+          "name": "dim_store_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (store_id)",
+          "table": "tenant.dim_store",
+          "referenced_table": "",
+          "columns": [
+            "store_id"
+          ]
+        },
+        {
+          "name": "fk_district_mgr",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (district_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED",
+          "table": "tenant.dim_store",
+          "referenced_table": "tenant.dim_employee",
+          "columns": [
+            "district_manager_employee_id"
+          ],
+          "referenced_columns": [
+            "employee_id"
+          ]
+        },
+        {
+          "name": "fk_store_manager",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (store_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED",
+          "table": "tenant.dim_store",
+          "referenced_table": "tenant.dim_employee",
+          "columns": [
+            "store_manager_employee_id"
+          ],
+          "referenced_columns": [
+            "employee_id"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenant.dim_product",
+      "type": "BASE TABLE",
+      "comment": "Product master. One row per SKU. Not store-scoped (visible to all users).",
+      "columns": [
+        {
+          "name": "sku",
+          "type": "varchar(12)",
+          "nullable": false
+        },
+        {
+          "name": "product_name",
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        {
+          "name": "category",
+          "type": "varchar(30)",
+          "nullable": false,
+          "comment": "Footwear, Outerwear, Apparel, Camping, Packs \u0026 Hydration, Electronics, Accessories."
+        },
+        {
+          "name": "subcategory",
+          "type": "varchar(40)",
+          "nullable": false
+        },
+        {
+          "name": "brand",
+          "type": "varchar(40)",
+          "nullable": false,
+          "comment": "Ridgeline is the private label. Kestrel (vendor Kestrel Brands Inc.) had a delivery disruption in Q3."
+        },
+        {
+          "name": "vendor_name",
+          "type": "varchar(60)",
+          "nullable": false
+        },
+        {
+          "name": "unit_cost",
+          "type": "numeric(10,2)",
+          "nullable": false,
+          "comment": "Landed cost per unit, USD."
+        },
+        {
+          "name": "list_price",
+          "type": "numeric(10,2)",
+          "nullable": false,
+          "comment": "Regular retail price per unit, USD."
+        },
+        {
+          "name": "theft_risk_tier",
+          "type": "varchar(10)",
+          "nullable": false,
+          "comment": "High = loss-prevention controlled SKU (locked fixture, weekly cycle count) per SOP-DM-002."
+        },
+        {
+          "name": "case_pack_qty",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "seasonality",
+          "type": "varchar(20)",
+          "nullable": false,
+          "comment": "Year-Round, Back-to-School, Spring/Summer, Fall/Winter."
+        },
+        {
+          "name": "product_status",
+          "type": "varchar(10)",
+          "nullable": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "dim_product_pkey",
+          "def": "CREATE UNIQUE INDEX dim_product_pkey ON tenant.dim_product USING btree (sku)",
+          "table": "tenant.dim_product",
+          "columns": [
+            "sku"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "dim_product_case_pack_qty_check",
+          "type": "CHECK",
+          "def": "CHECK ((case_pack_qty \u003e 0))",
+          "table": "tenant.dim_product",
+          "referenced_table": "",
+          "columns": [
+            "case_pack_qty"
+          ]
+        },
+        {
+          "name": "dim_product_check",
+          "type": "CHECK",
+          "def": "CHECK ((list_price \u003e= unit_cost))",
+          "table": "tenant.dim_product",
+          "referenced_table": "",
+          "columns": [
+            "list_price",
+            "unit_cost"
+          ]
+        },
+        {
+          "name": "dim_product_theft_risk_tier_check",
+          "type": "CHECK",
+          "def": "CHECK (((theft_risk_tier)::text = ANY ((ARRAY['High'::character varying, 'Standard'::character varying])::text[])))",
+          "table": "tenant.dim_product",
+          "referenced_table": "",
+          "columns": [
+            "theft_risk_tier"
+          ]
+        },
+        {
+          "name": "dim_product_unit_cost_check",
+          "type": "CHECK",
+          "def": "CHECK ((unit_cost \u003e= (0)::numeric))",
+          "table": "tenant.dim_product",
+          "referenced_table": "",
+          "columns": [
+            "unit_cost"
+          ]
+        },
+        {
+          "name": "dim_product_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (sku)",
+          "table": "tenant.dim_product",
+          "referenced_table": "",
+          "columns": [
+            "sku"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenant.dim_employee",
+      "type": "BASE TABLE",
+      "comment": "Employees active at any point in FY2026 Q3. store_id is NULL for district staff. Used for headcount and turnover (DM_05).",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "varchar(10)",
+          "nullable": false
+        },
+        {
+          "name": "store_id",
+          "type": "varchar(8)",
+          "nullable": true,
+          "comment": "Home store. NULL for district-level staff."
+        },
+        {
+          "name": "district_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "first_name",
+          "type": "varchar(40)",
+          "nullable": false
+        },
+        {
+          "name": "last_name",
+          "type": "varchar(40)",
+          "nullable": false
+        },
+        {
+          "name": "job_title",
+          "type": "varchar(40)",
+          "nullable": false,
+          "comment": "District Manager, Store Manager, Assistant Store Manager, Department Lead, Inventory Specialist, Sales Associate."
+        },
+        {
+          "name": "employment_type",
+          "type": "varchar(10)",
+          "nullable": false
+        },
+        {
+          "name": "pay_type",
+          "type": "varchar(10)",
+          "nullable": false
+        },
+        {
+          "name": "hourly_rate",
+          "type": "numeric(6,2)",
+          "nullable": true,
+          "comment": "Base hourly rate, USD. NULL for salaried staff."
+        },
+        {
+          "name": "hire_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "termination_date",
+          "type": "date",
+          "nullable": true,
+          "comment": "NULL while employed. Separation date otherwise."
+        },
+        {
+          "name": "termination_reason",
+          "type": "varchar(60)",
+          "nullable": true,
+          "comment": "Voluntary / Involuntary reason code."
+        },
+        {
+          "name": "manager_employee_id",
+          "type": "varchar(10)",
+          "nullable": true,
+          "comment": "Reports-to employee (self reference)."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "dim_employee_pkey",
+          "def": "CREATE UNIQUE INDEX dim_employee_pkey ON tenant.dim_employee USING btree (employee_id)",
+          "table": "tenant.dim_employee",
+          "columns": [
+            "employee_id"
+          ]
+        },
+        {
+          "name": "ix_employee_store",
+          "def": "CREATE INDEX ix_employee_store ON tenant.dim_employee USING btree (store_id)",
+          "table": "tenant.dim_employee",
+          "columns": [
+            "store_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "dim_employee_check",
+          "type": "CHECK",
+          "def": "CHECK (((termination_date IS NULL) OR (termination_date \u003e= hire_date)))",
+          "table": "tenant.dim_employee",
+          "referenced_table": "",
+          "columns": [
+            "termination_date",
+            "hire_date"
+          ]
+        },
+        {
+          "name": "dim_employee_check1",
+          "type": "CHECK",
+          "def": "CHECK ((((pay_type)::text = 'Hourly'::text) = (hourly_rate IS NOT NULL)))",
+          "table": "tenant.dim_employee",
+          "referenced_table": "",
+          "columns": [
+            "pay_type",
+            "hourly_rate"
+          ]
+        },
+        {
+          "name": "dim_employee_employment_type_check",
+          "type": "CHECK",
+          "def": "CHECK (((employment_type)::text = ANY ((ARRAY['Full-Time'::character varying, 'Part-Time'::character varying])::text[])))",
+          "table": "tenant.dim_employee",
+          "referenced_table": "",
+          "columns": [
+            "employment_type"
+          ]
+        },
+        {
+          "name": "dim_employee_pay_type_check",
+          "type": "CHECK",
+          "def": "CHECK (((pay_type)::text = ANY ((ARRAY['Salary'::character varying, 'Hourly'::character varying])::text[])))",
+          "table": "tenant.dim_employee",
+          "referenced_table": "",
+          "columns": [
+            "pay_type"
+          ]
+        },
+        {
+          "name": "fk_employee_store",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id) DEFERRABLE INITIALLY DEFERRED",
+          "table": "tenant.dim_employee",
+          "referenced_table": "tenant.dim_store",
+          "columns": [
+            "store_id"
+          ],
+          "referenced_columns": [
+            "store_id"
+          ]
+        },
+        {
+          "name": "dim_employee_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (employee_id)",
+          "table": "tenant.dim_employee",
+          "referenced_table": "",
+          "columns": [
+            "employee_id"
+          ]
+        },
+        {
+          "name": "fk_employee_manager",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED",
+          "table": "tenant.dim_employee",
+          "referenced_table": "tenant.dim_employee",
+          "columns": [
+            "manager_employee_id"
+          ],
+          "referenced_columns": [
+            "employee_id"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenant.fact_store_daily",
+      "type": "BASE TABLE",
+      "comment": "One row per store per business day: door-counter traffic, POS transactions and sales totals, hourly labor. Sums reconcile exactly to fact_sales_weekly per store-week.",
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "business_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_year",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_quarter",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_month",
+          "type": "varchar(10)",
+          "nullable": false,
+          "comment": "Fiscal month name on the 4-5-4 calendar: August (wk 27-30), September (wk 31-35), October (wk 36-39)."
+        },
+        {
+          "name": "fiscal_week",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "day_of_week",
+          "type": "varchar(9)",
+          "nullable": false
+        },
+        {
+          "name": "foot_traffic",
+          "type": "integer",
+          "nullable": false,
+          "comment": "Visitors counted at the door (entries)."
+        },
+        {
+          "name": "transaction_count",
+          "type": "integer",
+          "nullable": false,
+          "comment": "Completed POS sales transactions. Conversion = transaction_count / foot_traffic."
+        },
+        {
+          "name": "units_sold",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "units_returned",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "gross_sales",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "comment": "Units sold x list price, USD."
+        },
+        {
+          "name": "discount_amount",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "comment": "All discounts: planned promos, price match, service recovery, loyalty. USD."
+        },
+        {
+          "name": "return_amount",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "comment": "Refund value of customer returns, USD."
+        },
+        {
+          "name": "net_sales",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "comment": "gross_sales - discount_amount - return_amount. The sales measure used by all KPIs."
+        },
+        {
+          "name": "scheduled_labor_hours",
+          "type": "numeric(7,2)",
+          "nullable": false,
+          "comment": "Hourly-staff hours on the posted schedule (salaried managers excluded)."
+        },
+        {
+          "name": "actual_labor_hours",
+          "type": "numeric(7,2)",
+          "nullable": false,
+          "comment": "Hourly-staff hours actually worked (time and attendance). SPLH = net_sales / actual_labor_hours."
+        },
+        {
+          "name": "labor_cost",
+          "type": "numeric(10,2)",
+          "nullable": false,
+          "comment": "Hourly labor cost incl. overtime premium and payroll burden, USD."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fact_store_daily_pkey",
+          "def": "CREATE UNIQUE INDEX fact_store_daily_pkey ON tenant.fact_store_daily USING btree (store_id, business_date)",
+          "table": "tenant.fact_store_daily",
+          "columns": [
+            "store_id",
+            "business_date"
+          ]
+        },
+        {
+          "name": "ix_store_daily_week",
+          "def": "CREATE INDEX ix_store_daily_week ON tenant.fact_store_daily USING btree (fiscal_week, store_id)",
+          "table": "tenant.fact_store_daily",
+          "columns": [
+            "fiscal_week",
+            "store_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "fact_store_daily_check",
+          "type": "CHECK",
+          "def": "CHECK ((transaction_count \u003c= foot_traffic))",
+          "table": "tenant.fact_store_daily",
+          "referenced_table": "",
+          "columns": [
+            "transaction_count",
+            "foot_traffic"
+          ]
+        },
+        {
+          "name": "fact_store_daily_fiscal_week_check",
+          "type": "CHECK",
+          "def": "CHECK (((fiscal_week \u003e= 1) AND (fiscal_week \u003c= 53)))",
+          "table": "tenant.fact_store_daily",
+          "referenced_table": "",
+          "columns": [
+            "fiscal_week"
+          ]
+        },
+        {
+          "name": "fact_store_daily_foot_traffic_check",
+          "type": "CHECK",
+          "def": "CHECK ((foot_traffic \u003e= 0))",
+          "table": "tenant.fact_store_daily",
+          "referenced_table": "",
+          "columns": [
+            "foot_traffic"
+          ]
+        },
+        {
+          "name": "fact_store_daily_transaction_count_check",
+          "type": "CHECK",
+          "def": "CHECK ((transaction_count \u003e= 0))",
+          "table": "tenant.fact_store_daily",
+          "referenced_table": "",
+          "columns": [
+            "transaction_count"
+          ]
+        },
+        {
+          "name": "fact_store_daily_store_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)",
+          "table": "tenant.fact_store_daily",
+          "referenced_table": "tenant.dim_store",
+          "columns": [
+            "store_id"
+          ],
+          "referenced_columns": [
+            "store_id"
+          ]
+        },
+        {
+          "name": "fact_store_daily_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (store_id, business_date)",
+          "table": "tenant.fact_store_daily",
+          "referenced_table": "",
+          "columns": [
+            "store_id",
+            "business_date"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenant.fact_sales_weekly",
+      "type": "BASE TABLE",
+      "comment": "POS item sales, one row per store per SKU per fiscal week. Use for category/product/margin analysis. Gross margin % = (net_sales - cogs) / net_sales.",
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "sku",
+          "type": "varchar(12)",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_year",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_week",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "week_start_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "week_end_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "units_sold",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "units_returned",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "gross_sales",
+          "type": "numeric(12,2)",
+          "nullable": false
+        },
+        {
+          "name": "discount_amount",
+          "type": "numeric(12,2)",
+          "nullable": false
+        },
+        {
+          "name": "return_amount",
+          "type": "numeric(12,2)",
+          "nullable": false
+        },
+        {
+          "name": "net_sales",
+          "type": "numeric(12,2)",
+          "nullable": false
+        },
+        {
+          "name": "cogs",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "comment": "Cost of goods sold for net units (units_sold - units_returned) x unit_cost, USD."
+        },
+        {
+          "name": "promo_name",
+          "type": "varchar(60)",
+          "nullable": true,
+          "comment": "Planned promotion active for this SKU category that week (Labor Day Camping Sale, Fall Gear Up, Camping Clearance), else NULL."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fact_sales_weekly_pkey",
+          "def": "CREATE UNIQUE INDEX fact_sales_weekly_pkey ON tenant.fact_sales_weekly USING btree (store_id, sku, fiscal_week)",
+          "table": "tenant.fact_sales_weekly",
+          "columns": [
+            "store_id",
+            "sku",
+            "fiscal_week"
+          ]
+        },
+        {
+          "name": "ix_sales_weekly_sku",
+          "def": "CREATE INDEX ix_sales_weekly_sku ON tenant.fact_sales_weekly USING btree (sku)",
+          "table": "tenant.fact_sales_weekly",
+          "columns": [
+            "sku"
+          ]
+        },
+        {
+          "name": "ix_sales_weekly_week",
+          "def": "CREATE INDEX ix_sales_weekly_week ON tenant.fact_sales_weekly USING btree (fiscal_week, store_id)",
+          "table": "tenant.fact_sales_weekly",
+          "columns": [
+            "fiscal_week",
+            "store_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "fact_sales_weekly_check",
+          "type": "CHECK",
+          "def": "CHECK ((week_end_date = (week_start_date + 6)))",
+          "table": "tenant.fact_sales_weekly",
+          "referenced_table": "",
+          "columns": [
+            "week_end_date",
+            "week_start_date"
+          ]
+        },
+        {
+          "name": "fact_sales_weekly_fiscal_week_check",
+          "type": "CHECK",
+          "def": "CHECK (((fiscal_week \u003e= 1) AND (fiscal_week \u003c= 53)))",
+          "table": "tenant.fact_sales_weekly",
+          "referenced_table": "",
+          "columns": [
+            "fiscal_week"
+          ]
+        },
+        {
+          "name": "fact_sales_weekly_units_returned_check",
+          "type": "CHECK",
+          "def": "CHECK ((units_returned \u003e= 0))",
+          "table": "tenant.fact_sales_weekly",
+          "referenced_table": "",
+          "columns": [
+            "units_returned"
+          ]
+        },
+        {
+          "name": "fact_sales_weekly_units_sold_check",
+          "type": "CHECK",
+          "def": "CHECK ((units_sold \u003e= 0))",
+          "table": "tenant.fact_sales_weekly",
+          "referenced_table": "",
+          "columns": [
+            "units_sold"
+          ]
+        },
+        {
+          "name": "fact_sales_weekly_store_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)",
+          "table": "tenant.fact_sales_weekly",
+          "referenced_table": "tenant.dim_store",
+          "columns": [
+            "store_id"
+          ],
+          "referenced_columns": [
+            "store_id"
+          ]
+        },
+        {
+          "name": "fact_sales_weekly_sku_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)",
+          "table": "tenant.fact_sales_weekly",
+          "referenced_table": "tenant.dim_product",
+          "columns": [
+            "sku"
+          ],
+          "referenced_columns": [
+            "sku"
+          ]
+        },
+        {
+          "name": "fact_sales_weekly_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (store_id, sku, fiscal_week)",
+          "table": "tenant.fact_sales_weekly",
+          "referenced_table": "",
+          "columns": [
+            "store_id",
+            "sku",
+            "fiscal_week"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenant.fact_inventory_weekly",
+      "type": "BASE TABLE",
+      "comment": "Store inventory roll-forward per store per SKU per fiscal week, with out-of-stock days and shrink. OOS rate = SUM(days_out_of_stock) / (COUNT(*) * 7).",
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "sku",
+          "type": "varchar(12)",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_year",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_week",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "week_start_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "week_end_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "begin_on_hand_units",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "units_received",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "units_sold",
+          "type": "integer",
+          "nullable": false,
+          "comment": "Equals fact_sales_weekly.units_sold for the same store/sku/week."
+        },
+        {
+          "name": "units_returned_to_stock",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "shrink_units",
+          "type": "integer",
+          "nullable": false,
+          "comment": "Negative inventory adjustments: theft, damage, admin error (cycle counts)."
+        },
+        {
+          "name": "shrink_retail_value",
+          "type": "numeric(12,2)",
+          "nullable": false,
+          "comment": "shrink_units x list_price, USD. Shrink % of sales = shrink_retail_value / net_sales."
+        },
+        {
+          "name": "end_on_hand_units",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "on_order_units",
+          "type": "integer",
+          "nullable": false,
+          "comment": "Ordered but not yet received at week end, incl. vendor-delayed backlog."
+        },
+        {
+          "name": "days_out_of_stock",
+          "type": "smallint",
+          "nullable": false,
+          "comment": "Days (0-7) with no sellable unit on the floor: true stock-outs plus on-shelf gaps."
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fact_inventory_weekly_pkey",
+          "def": "CREATE UNIQUE INDEX fact_inventory_weekly_pkey ON tenant.fact_inventory_weekly USING btree (store_id, sku, fiscal_week)",
+          "table": "tenant.fact_inventory_weekly",
+          "columns": [
+            "store_id",
+            "sku",
+            "fiscal_week"
+          ]
+        },
+        {
+          "name": "ix_inventory_weekly_sku",
+          "def": "CREATE INDEX ix_inventory_weekly_sku ON tenant.fact_inventory_weekly USING btree (sku)",
+          "table": "tenant.fact_inventory_weekly",
+          "columns": [
+            "sku"
+          ]
+        },
+        {
+          "name": "ix_inventory_week",
+          "def": "CREATE INDEX ix_inventory_week ON tenant.fact_inventory_weekly USING btree (fiscal_week, store_id)",
+          "table": "tenant.fact_inventory_weekly",
+          "columns": [
+            "fiscal_week",
+            "store_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "fact_inventory_weekly_begin_on_hand_units_check",
+          "type": "CHECK",
+          "def": "CHECK ((begin_on_hand_units \u003e= 0))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "begin_on_hand_units"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_check",
+          "type": "CHECK",
+          "def": "CHECK ((end_on_hand_units = ((((begin_on_hand_units + units_received) - units_sold) + units_returned_to_stock) - shrink_units)))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "end_on_hand_units",
+            "begin_on_hand_units",
+            "units_received",
+            "units_sold",
+            "units_returned_to_stock",
+            "shrink_units"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_days_out_of_stock_check",
+          "type": "CHECK",
+          "def": "CHECK (((days_out_of_stock \u003e= 0) AND (days_out_of_stock \u003c= 7)))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "days_out_of_stock"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_end_on_hand_units_check",
+          "type": "CHECK",
+          "def": "CHECK ((end_on_hand_units \u003e= 0))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "end_on_hand_units"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_fiscal_week_check",
+          "type": "CHECK",
+          "def": "CHECK (((fiscal_week \u003e= 1) AND (fiscal_week \u003c= 53)))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "fiscal_week"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_on_order_units_check",
+          "type": "CHECK",
+          "def": "CHECK ((on_order_units \u003e= 0))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "on_order_units"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_shrink_units_check",
+          "type": "CHECK",
+          "def": "CHECK ((shrink_units \u003e= 0))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "shrink_units"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_units_received_check",
+          "type": "CHECK",
+          "def": "CHECK ((units_received \u003e= 0))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "units_received"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_units_returned_to_stock_check",
+          "type": "CHECK",
+          "def": "CHECK ((units_returned_to_stock \u003e= 0))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "units_returned_to_stock"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_units_sold_check",
+          "type": "CHECK",
+          "def": "CHECK ((units_sold \u003e= 0))",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "units_sold"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_store_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "tenant.dim_store",
+          "columns": [
+            "store_id"
+          ],
+          "referenced_columns": [
+            "store_id"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_sku_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "tenant.dim_product",
+          "columns": [
+            "sku"
+          ],
+          "referenced_columns": [
+            "sku"
+          ]
+        },
+        {
+          "name": "fact_inventory_weekly_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (store_id, sku, fiscal_week)",
+          "table": "tenant.fact_inventory_weekly",
+          "referenced_table": "",
+          "columns": [
+            "store_id",
+            "sku",
+            "fiscal_week"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenant.fact_sales_plan",
+      "type": "BASE TABLE",
+      "comment": "Financial plan per store per fiscal week (from FP\u0026A). Join to actuals on (store_id, fiscal_week). Plans include planned promotions and are not re-based in season.",
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "varchar(8)",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_year",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "fiscal_week",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "week_start_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "week_end_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "net_sales_plan",
+          "type": "numeric(12,2)",
+          "nullable": false
+        },
+        {
+          "name": "gross_margin_pct_plan",
+          "type": "numeric(5,2)",
+          "nullable": false,
+          "comment": "Planned merchandise gross margin %, e.g. 51.7 means 51.7%."
+        },
+        {
+          "name": "labor_hours_budget",
+          "type": "numeric(8,2)",
+          "nullable": false
+        },
+        {
+          "name": "labor_cost_budget",
+          "type": "numeric(12,2)",
+          "nullable": false
+        },
+        {
+          "name": "transactions_plan",
+          "type": "integer",
+          "nullable": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "fact_sales_plan_pkey",
+          "def": "CREATE UNIQUE INDEX fact_sales_plan_pkey ON tenant.fact_sales_plan USING btree (store_id, fiscal_week)",
+          "table": "tenant.fact_sales_plan",
+          "columns": [
+            "store_id",
+            "fiscal_week"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "fact_sales_plan_fiscal_week_check",
+          "type": "CHECK",
+          "def": "CHECK (((fiscal_week \u003e= 1) AND (fiscal_week \u003c= 53)))",
+          "table": "tenant.fact_sales_plan",
+          "referenced_table": "",
+          "columns": [
+            "fiscal_week"
+          ]
+        },
+        {
+          "name": "fact_sales_plan_store_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)",
+          "table": "tenant.fact_sales_plan",
+          "referenced_table": "tenant.dim_store",
+          "columns": [
+            "store_id"
+          ],
+          "referenced_columns": [
+            "store_id"
+          ]
+        },
+        {
+          "name": "fact_sales_plan_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (store_id, fiscal_week)",
+          "table": "tenant.fact_sales_plan",
+          "referenced_table": "",
+          "columns": [
+            "store_id",
+            "fiscal_week"
+          ]
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "table": "tenant.dim_store",
+      "columns": [
+        "district_manager_employee_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_employee",
+      "parent_columns": [
+        "employee_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (district_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "table": "tenant.dim_store",
+      "columns": [
+        "store_manager_employee_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_employee",
+      "parent_columns": [
+        "employee_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (store_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "table": "tenant.dim_employee",
+      "columns": [
+        "store_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_store",
+      "parent_columns": [
+        "store_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id) DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "table": "tenant.dim_employee",
+      "columns": [
+        "manager_employee_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_employee",
+      "parent_columns": [
+        "employee_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "table": "tenant.fact_store_daily",
+      "columns": [
+        "store_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_store",
+      "parent_columns": [
+        "store_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"
+    },
+    {
+      "table": "tenant.fact_sales_weekly",
+      "columns": [
+        "store_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_store",
+      "parent_columns": [
+        "store_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"
+    },
+    {
+      "table": "tenant.fact_sales_weekly",
+      "columns": [
+        "sku"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_product",
+      "parent_columns": [
+        "sku"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)"
+    },
+    {
+      "table": "tenant.fact_inventory_weekly",
+      "columns": [
+        "store_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_store",
+      "parent_columns": [
+        "store_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"
+    },
+    {
+      "table": "tenant.fact_inventory_weekly",
+      "columns": [
+        "sku"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_product",
+      "parent_columns": [
+        "sku"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)"
+    },
+    {
+      "table": "tenant.fact_sales_plan",
+      "columns": [
+        "store_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.dim_store",
+      "parent_columns": [
+        "store_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"
+    }
+  ],
+  "driver": {
+    "name": "postgres",
+    "database_version": "PostgreSQL 17.12 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+    "meta": {
+      "current_schema": "public",
+      "search_paths": [
+        "copilot_admin",
+        "public"
+      ],
+      "dict": {
+        "Functions": "Stored procedures and functions"
+      }
+    }
+  }
+}

@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schema explorer</title>
+<!--
+  Interactive, offline ERD explorer. Template for scripts/erd/build_erd.py, which inlines the
+  tbls schema.json data at the DATA placeholder and writes docs/db/index.html.
+  No external resources: no CDN, fonts or network calls.
+-->
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --line: #e1e4e9; --line-strong: #cfd4db;
+  --text: #1c2330; --muted: #646d7b; --faint: #98a0ac;
+  --card: #ffffff; --card-head: #f3f5f8; --row-hover: #f1f4f9;
+  --edge: #a3abb7; --hi: #e0590f; --hi-soft: rgba(224, 89, 15, .11); --hit: rgba(250, 204, 21, .32);
+  --grid: rgba(20, 30, 50, .07);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .05);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171c; --panel: #1c1f26; --line: #2c3039; --line-strong: #3a3f4a;
+    --text: #e3e6eb; --muted: #9aa2ae; --faint: #687180;
+    --card: #21252d; --card-head: #282d36; --row-hover: #2a2f39;
+    --edge: #5c6470; --hi: #ff8b42; --hi-soft: rgba(255, 139, 66, .15); --hit: rgba(250, 204, 21, .22);
+    --grid: rgba(255, 255, 255, .05);
+    --shadow: 0 1px 3px rgba(0, 0, 0, .35);
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid; grid-template-columns: 264px 1fr auto; grid-template-rows: 46px 1fr;
+  grid-template-areas: "top top top" "side stage detail";
+  background: var(--bg); color: var(--text); overflow: hidden;
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+button { font: inherit; color: inherit; }
+.mono { font-family: var(--mono); }
+
+/* ---------- top bar ---------- */
+header {
+  grid-area: top; display: flex; align-items: center; gap: 14px; padding: 0 12px;
+  background: var(--panel); border-bottom: 1px solid var(--line); min-width: 0;
+}
+header h1 { font-size: 13.5px; margin: 0; font-weight: 650; white-space: nowrap; }
+header .stats { color: var(--muted); font-size: 12px; white-space: nowrap; }
+header .spacer { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; background: transparent; padding: 3px 10px; font-size: 12px; cursor: pointer; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--line-strong); }
+.seg button[aria-pressed="true"] { background: var(--card-head); color: var(--text); font-weight: 600; }
+.btn {
+  border: 1px solid var(--line-strong); background: var(--panel); border-radius: 6px;
+  padding: 3px 9px; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.btn:hover, .seg button:hover { background: var(--row-hover); }
+.zoom { display: inline-flex; align-items: center; gap: 4px; }
+.zoom span { width: 42px; text-align: center; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 12px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.legend svg { vertical-align: middle; margin-right: 4px; }
+
+/* ---------- sidebar ---------- */
+aside {
+  grid-area: side; background: var(--panel); border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; min-height: 0;
+}
+.search { padding: 10px 10px 8px; border-bottom: 1px solid var(--line); }
+.search input {
+  width: 100%; padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--bg); color: var(--text); font: inherit; outline: none;
+}
+.search input:focus { border-color: var(--hi); }
+.search .hint { color: var(--faint); font-size: 11px; margin-top: 5px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line-strong);
+  border-radius: 999px; padding: 1px 9px 1px 7px; font-size: 11.5px; cursor: pointer; background: transparent;
+}
+.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sc); }
+.chip[aria-pressed="false"] { opacity: .45; }
+.chip[aria-pressed="false"] .dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--sc); }
+.list { overflow: auto; flex: 1; padding: 4px 0 12px; }
+.grp-h {
+  display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; font-size: 11px;
+  text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600;
+}
+.grp-h .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sc); }
+.item {
+  display: flex; align-items: baseline; gap: 6px; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 3px 12px 3px 25px; cursor: pointer; font-family: var(--mono); font-size: 12px;
+}
+.item:hover { background: var(--row-hover); }
+.item.active { background: var(--hi-soft); color: var(--hi); font-weight: 600; }
+.item .meta { margin-left: auto; color: var(--faint); font-size: 11px; font-family: system-ui, sans-serif; }
+.item .tag { font-size: 9.5px; color: var(--muted); border: 1px solid var(--line-strong); border-radius: 3px; padding: 0 3px; font-family: system-ui, sans-serif; }
+.item .sub { display: block; color: var(--muted); font-size: 11px; }
+.empty { padding: 16px 12px; color: var(--muted); }
+
+/* ---------- canvas ---------- */
+#stage {
+  grid-area: stage; position: relative; overflow: hidden; cursor: default; touch-action: none;
+  background-image: radial-gradient(var(--grid) 1.2px, transparent 1.2px);
+}
+#stage.panning { cursor: grabbing; }
+#world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.edge .vis { fill: none; stroke: var(--edge); stroke-width: 1.3; transition: opacity .15s; }
+.edge .hit { fill: none; stroke: transparent; stroke-width: 10; pointer-events: stroke; cursor: help; }
+.edge.soft .vis { stroke-dasharray: 5 4; }
+.edge:hover .vis { stroke: var(--text); }
+.edge.hi .vis { stroke: var(--hi); stroke-width: 2.2; }
+.edge.dim .vis { opacity: .1; }
+.edge.dim .hit { pointer-events: none; }
+
+.tbl {
+  position: absolute; width: max-content; min-width: 190px; max-width: 400px; background: var(--card);
+  border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow);
+  user-select: none; cursor: grab; transition: opacity .15s, box-shadow .15s;
+}
+.tbl.dragging { cursor: grabbing; box-shadow: 0 8px 24px rgba(0, 0, 0, .18); z-index: 5; }
+.tbl.sel { border-color: var(--hi); box-shadow: 0 0 0 3px var(--hi-soft), var(--shadow); z-index: 4; }
+.tbl.dim { opacity: .2; }
+.th {
+  display: flex; align-items: baseline; gap: 7px; padding: 6px 10px 5px;
+  background: var(--card-head); border-top: 3px solid var(--sc); border-radius: 7px 7px 0 0;
+}
+#world.m-names .th { border-radius: 7px; }
+.th .tn { font: 600 12.5px var(--mono); white-space: nowrap; }
+.th .ts { color: var(--sc); font-size: 11px; font-weight: 600; }
+.th .tv { margin-left: auto; font-size: 9.5px; color: var(--muted); border: 1px solid var(--line-strong); border-radius: 3px; padding: 0 3px; }
+.cols { padding: 2px 0 4px; }
+.col {
+  display: grid; grid-template-columns: 24px minmax(0, auto) 1fr; column-gap: 8px; align-items: center;
+  height: 21px; padding: 0 10px 0 6px; font: 11.5px var(--mono);
+}
+.col:hover { background: var(--row-hover); }
+.col .cn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col .ct { justify-self: end; padding-left: 14px; color: var(--muted); max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.col .ct .nn { color: var(--faint); }
+.col.lit { background: var(--hi-soft); }
+.col.hit { background: var(--hit); }
+.k { font: 700 8.5px system-ui, sans-serif; letter-spacing: .02em; border-radius: 3px; padding: 1px 2px; text-align: center; }
+.k.pk { color: #b7791f; background: rgba(214, 158, 46, .16); }
+.k.fk { color: var(--muted); background: var(--card-head); border: 1px solid var(--line-strong); padding: 0 1px; }
+.col .hasc::after { content: "·"; color: var(--faint); margin-left: 3px; }
+#world.m-keys .col:not(.key) { display: none; }
+#world.m-names .cols { display: none; }
+
+.cluster {
+  position: absolute; display: flex; align-items: center; gap: 8px; pointer-events: none; white-space: nowrap;
+  font: 700 22px system-ui, sans-serif; letter-spacing: .02em; color: var(--sc); text-transform: uppercase;
+}
+.cluster .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--sc); }
+.cluster .cnt { font-weight: 500; font-size: 15px; color: var(--muted); }
+.banner {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 10;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow);
+  padding: 5px 6px 5px 12px; display: none; align-items: center; gap: 10px; font-size: 12px;
+}
+.banner.on { display: flex; }
+.help {
+  position: absolute; bottom: 10px; left: 12px; color: var(--faint); font-size: 11px; pointer-events: none;
+}
+
+/* ---------- detail panel ---------- */
+#detail {
+  grid-area: detail; width: 420px; background: var(--panel); border-left: 1px solid var(--line);
+  overflow: auto; display: none;
+}
+#detail.on { display: block; }
+.d-head { position: sticky; top: 0; background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 14px 10px; z-index: 1; }
+.d-title { display: flex; align-items: center; gap: 8px; }
+.d-title h2 { font: 650 15px var(--mono); margin: 0; word-break: break-all; }
+.d-title .x { margin-left: auto; border: 0; background: transparent; font-size: 18px; line-height: 1; cursor: pointer; color: var(--muted); padding: 2px 4px; }
+.d-sub { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.d-sub .sname { color: var(--sc); font-weight: 600; }
+.d-actions { display: flex; gap: 6px; margin-top: 9px; }
+.d-body { padding: 4px 14px 24px; }
+.d-desc { margin: 10px 0 2px; }
+.d-body h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 18px 0 6px; font-weight: 650; }
+.dc { padding: 6px 0; border-top: 1px solid var(--line); }
+.dc:first-of-type { border-top: 0; }
+.dc-top { display: flex; align-items: baseline; gap: 6px; }
+.dc-name { font: 600 12px var(--mono); }
+.dc-type { margin-left: auto; font: 11.5px var(--mono); color: var(--muted); text-align: right; }
+.dc-null { font-size: 10.5px; color: var(--faint); }
+.dc-c { color: var(--text); opacity: .85; font-size: 12px; margin-top: 2px; }
+.dc-def { font: 11px var(--mono); color: var(--muted); margin-top: 2px; }
+.link { border: 0; background: transparent; padding: 0; cursor: pointer; color: var(--hi); font: inherit; text-decoration: underline; text-decoration-color: transparent; }
+.link:hover { text-decoration-color: currentColor; }
+.rel { padding: 5px 0; border-top: 1px solid var(--line); font: 12px var(--mono); }
+.rel:first-of-type { border-top: 0; }
+.rel .arrow { color: var(--faint); margin: 0 4px; }
+.pill { font: 600 9.5px system-ui, sans-serif; border-radius: 3px; padding: 0 4px; border: 1px solid var(--line-strong); color: var(--muted); margin-left: 6px; vertical-align: 1px; }
+pre.code {
+  font: 11px/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px 10px; white-space: pre-wrap; word-break: break-word; margin: 4px 0 8px; color: var(--text);
+}
+.idx-name { font: 600 11.5px var(--mono); margin-top: 8px; }
+.none { color: var(--faint); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Schema explorer</h1>
+  <span class="stats" id="stats"></span>
+  <span class="spacer"></span>
+  <div class="legend" aria-hidden="true">
+    <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="1.4"/></svg>foreign key</span>
+    <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="1.4" stroke-dasharray="5 3"/></svg>soft reference</span>
+  </div>
+  <div class="seg" role="group" aria-label="Columns shown" id="modes">
+    <button data-mode="all" aria-pressed="true">All columns</button>
+    <button data-mode="keys" aria-pressed="false">Keys</button>
+    <button data-mode="names" aria-pressed="false">Names</button>
+  </div>
+  <div class="zoom">
+    <button class="btn" id="zout" title="Zoom out">−</button>
+    <span id="zlabel">100%</span>
+    <button class="btn" id="zin" title="Zoom in">+</button>
+    <button class="btn" id="fit" title="Fit to screen (F)">Fit</button>
+    <button class="btn" id="relayout" title="Discard dragged positions and auto-arrange">Auto-arrange</button>
+  </div>
+</header>
+
+<aside>
+  <div class="search">
+    <input id="q" type="search" placeholder="Search tables, columns, comments" autocomplete="off" spellcheck="false">
+    <div class="chips" id="chips"></div>
+  </div>
+  <div class="list" id="list"></div>
+</aside>
+
+<main id="stage">
+  <div class="banner" id="banner"><span id="bannerText"></span><button class="btn" id="unfocus">Show all tables</button></div>
+  <div id="world"><svg id="edges"></svg></div>
+  <div class="help">Drag tables to move · drag background or scroll to pan · ⌘/Ctrl + scroll or pinch to zoom · / to search · Esc to clear</div>
+</main>
+
+<section id="detail" aria-label="Table details"></section>
+
+<script>
+"use strict";
+const DATA = {"name":"retail_copilot","tables":[{"name":"tenant.dim_store","type":"BASE TABLE","comment":"Store master. One row per store. Store format drives structural KPI differences (e.g. mall stores convert lower).","columns":[{"name":"store_id","type":"varchar(8)","nullable":false},{"name":"store_name","type":"varchar(100)","nullable":false},{"name":"store_format","type":"varchar(20)","nullable":false,"comment":"Flagship, Suburban, Mall or Power Center."},{"name":"district_id","type":"varchar(8)","nullable":false},{"name":"district_name","type":"varchar(50)","nullable":false},{"name":"region_id","type":"varchar(8)","nullable":false},{"name":"region_name","type":"varchar(50)","nullable":false},{"name":"city","type":"varchar(50)","nullable":false},{"name":"state","type":"character(2)","nullable":false},{"name":"postal_code","type":"varchar(10)","nullable":false},{"name":"sq_footage","type":"integer","nullable":false},{"name":"open_date","type":"date","nullable":false,"comment":"Store opening date. S104 opened 2024 (newer store)."},{"name":"operating_hours","type":"varchar(20)","nullable":false},{"name":"store_manager_employee_id","type":"varchar(10)","nullable":true,"comment":"FK to dim_employee: current store manager."},{"name":"district_manager_employee_id","type":"varchar(10)","nullable":true,"comment":"FK to dim_employee: district manager."},{"name":"store_status","type":"varchar(10)","nullable":false}],"indexes":[{"name":"dim_store_pkey","def":"CREATE UNIQUE INDEX dim_store_pkey ON tenant.dim_store USING btree (store_id)","table":"tenant.dim_store","columns":["store_id"]}],"constraints":[{"name":"dim_store_sq_footage_check","type":"CHECK","def":"CHECK ((sq_footage > 0))","table":"tenant.dim_store","referenced_table":"","columns":["sq_footage"]},{"name":"dim_store_store_format_check","type":"CHECK","def":"CHECK (((store_format)::text = ANY ((ARRAY['Flagship'::character varying, 'Suburban'::character varying, 'Mall'::character varying, 'Power Center'::character varying])::text[])))","table":"tenant.dim_store","referenced_table":"","columns":["store_format"]},{"name":"dim_store_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (store_id)","table":"tenant.dim_store","referenced_table":"","columns":["store_id"]},{"name":"fk_district_mgr","type":"FOREIGN KEY","def":"FOREIGN KEY (district_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED","table":"tenant.dim_store","referenced_table":"tenant.dim_employee","columns":["district_manager_employee_id"],"referenced_columns":["employee_id"]},{"name":"fk_store_manager","type":"FOREIGN KEY","def":"FOREIGN KEY (store_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED","table":"tenant.dim_store","referenced_table":"tenant.dim_employee","columns":["store_manager_employee_id"],"referenced_columns":["employee_id"]}]},{"name":"tenant.dim_product","type":"BASE TABLE","comment":"Product master. One row per SKU. Not store-scoped (visible to all users).","columns":[{"name":"sku","type":"varchar(12)","nullable":false},{"name":"product_name","type":"varchar(120)","nullable":false},{"name":"category","type":"varchar(30)","nullable":false,"comment":"Footwear, Outerwear, Apparel, Camping, Packs & Hydration, Electronics, Accessories."},{"name":"subcategory","type":"varchar(40)","nullable":false},{"name":"brand","type":"varchar(40)","nullable":false,"comment":"Ridgeline is the private label. Kestrel (vendor Kestrel Brands Inc.) had a delivery disruption in Q3."},{"name":"vendor_name","type":"varchar(60)","nullable":false},{"name":"unit_cost","type":"numeric(10,2)","nullable":false,"comment":"Landed cost per unit, USD."},{"name":"list_price","type":"numeric(10,2)","nullable":false,"comment":"Regular retail price per unit, USD."},{"name":"theft_risk_tier","type":"varchar(10)","nullable":false,"comment":"High = loss-prevention controlled SKU (locked fixture, weekly cycle count) per SOP-DM-002."},{"name":"case_pack_qty","type":"integer","nullable":false},{"name":"seasonality","type":"varchar(20)","nullable":false,"comment":"Year-Round, Back-to-School, Spring/Summer, Fall/Winter."},{"name":"product_status","type":"varchar(10)","nullable":false}],"indexes":[{"name":"dim_product_pkey","def":"CREATE UNIQUE INDEX dim_product_pkey ON tenant.dim_product USING btree (sku)","table":"tenant.dim_product","columns":["sku"]}],"constraints":[{"name":"dim_product_case_pack_qty_check","type":"CHECK","def":"CHECK ((case_pack_qty > 0))","table":"tenant.dim_product","referenced_table":"","columns":["case_pack_qty"]},{"name":"dim_product_check","type":"CHECK","def":"CHECK ((list_price >= unit_cost))","table":"tenant.dim_product","referenced_table":"","columns":["list_price","unit_cost"]},{"name":"dim_product_theft_risk_tier_check","type":"CHECK","def":"CHECK (((theft_risk_tier)::text = ANY ((ARRAY['High'::character varying, 'Standard'::character varying])::text[])))","table":"tenant.dim_product","referenced_table":"","columns":["theft_risk_tier"]},{"name":"dim_product_unit_cost_check","type":"CHECK","def":"CHECK ((unit_cost >= (0)::numeric))","table":"tenant.dim_product","referenced_table":"","columns":["unit_cost"]},{"name":"dim_product_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (sku)","table":"tenant.dim_product","referenced_table":"","columns":["sku"]}]},{"name":"tenant.dim_employee","type":"BASE TABLE","comment":"Employees active at any point in FY2026 Q3. store_id is NULL for district staff. Used for headcount and turnover (DM_05).","columns":[{"name":"employee_id","type":"varchar(10)","nullable":false},{"name":"store_id","type":"varchar(8)","nullable":true,"comment":"Home store. NULL for district-level staff."},{"name":"district_id","type":"varchar(8)","nullable":false},{"name":"first_name","type":"varchar(40)","nullable":false},{"name":"last_name","type":"varchar(40)","nullable":false},{"name":"job_title","type":"varchar(40)","nullable":false,"comment":"District Manager, Store Manager, Assistant Store Manager, Department Lead, Inventory Specialist, Sales Associate."},{"name":"employment_type","type":"varchar(10)","nullable":false},{"name":"pay_type","type":"varchar(10)","nullable":false},{"name":"hourly_rate","type":"numeric(6,2)","nullable":true,"comment":"Base hourly rate, USD. NULL for salaried staff."},{"name":"hire_date","type":"date","nullable":false},{"name":"termination_date","type":"date","nullable":true,"comment":"NULL while employed. Separation date otherwise."},{"name":"termination_reason","type":"varchar(60)","nullable":true,"comment":"Voluntary / Involuntary reason code."},{"name":"manager_employee_id","type":"varchar(10)","nullable":true,"comment":"Reports-to employee (self reference)."}],"indexes":[{"name":"dim_employee_pkey","def":"CREATE UNIQUE INDEX dim_employee_pkey ON tenant.dim_employee USING btree (employee_id)","table":"tenant.dim_employee","columns":["employee_id"]},{"name":"ix_employee_store","def":"CREATE INDEX ix_employee_store ON tenant.dim_employee USING btree (store_id)","table":"tenant.dim_employee","columns":["store_id"]}],"constraints":[{"name":"dim_employee_check","type":"CHECK","def":"CHECK (((termination_date IS NULL) OR (termination_date >= hire_date)))","table":"tenant.dim_employee","referenced_table":"","columns":["termination_date","hire_date"]},{"name":"dim_employee_check1","type":"CHECK","def":"CHECK ((((pay_type)::text = 'Hourly'::text) = (hourly_rate IS NOT NULL)))","table":"tenant.dim_employee","referenced_table":"","columns":["pay_type","hourly_rate"]},{"name":"dim_employee_employment_type_check","type":"CHECK","def":"CHECK (((employment_type)::text = ANY ((ARRAY['Full-Time'::character varying, 'Part-Time'::character varying])::text[])))","table":"tenant.dim_employee","referenced_table":"","columns":["employment_type"]},{"name":"dim_employee_pay_type_check","type":"CHECK","def":"CHECK (((pay_type)::text = ANY ((ARRAY['Salary'::character varying, 'Hourly'::character varying])::text[])))","table":"tenant.dim_employee","referenced_table":"","columns":["pay_type"]},{"name":"fk_employee_store","type":"FOREIGN KEY","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id) DEFERRABLE INITIALLY DEFERRED","table":"tenant.dim_employee","referenced_table":"tenant.dim_store","columns":["store_id"],"referenced_columns":["store_id"]},{"name":"dim_employee_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (employee_id)","table":"tenant.dim_employee","referenced_table":"","columns":["employee_id"]},{"name":"fk_employee_manager","type":"FOREIGN KEY","def":"FOREIGN KEY (manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED","table":"tenant.dim_employee","referenced_table":"tenant.dim_employee","columns":["manager_employee_id"],"referenced_columns":["employee_id"]}]},{"name":"tenant.fact_store_daily","type":"BASE TABLE","comment":"One row per store per business day: door-counter traffic, POS transactions and sales totals, hourly labor. Sums reconcile exactly to fact_sales_weekly per store-week.","columns":[{"name":"store_id","type":"varchar(8)","nullable":false},{"name":"business_date","type":"date","nullable":false},{"name":"fiscal_year","type":"smallint","nullable":false},{"name":"fiscal_quarter","type":"smallint","nullable":false},{"name":"fiscal_month","type":"varchar(10)","nullable":false,"comment":"Fiscal month name on the 4-5-4 calendar: August (wk 27-30), September (wk 31-35), October (wk 36-39)."},{"name":"fiscal_week","type":"smallint","nullable":false},{"name":"day_of_week","type":"varchar(9)","nullable":false},{"name":"foot_traffic","type":"integer","nullable":false,"comment":"Visitors counted at the door (entries)."},{"name":"transaction_count","type":"integer","nullable":false,"comment":"Completed POS sales transactions. Conversion = transaction_count / foot_traffic."},{"name":"units_sold","type":"integer","nullable":false},{"name":"units_returned","type":"integer","nullable":false},{"name":"gross_sales","type":"numeric(12,2)","nullable":false,"comment":"Units sold x list price, USD."},{"name":"discount_amount","type":"numeric(12,2)","nullable":false,"comment":"All discounts: planned promos, price match, service recovery, loyalty. USD."},{"name":"return_amount","type":"numeric(12,2)","nullable":false,"comment":"Refund value of customer returns, USD."},{"name":"net_sales","type":"numeric(12,2)","nullable":false,"comment":"gross_sales - discount_amount - return_amount. The sales measure used by all KPIs."},{"name":"scheduled_labor_hours","type":"numeric(7,2)","nullable":false,"comment":"Hourly-staff hours on the posted schedule (salaried managers excluded)."},{"name":"actual_labor_hours","type":"numeric(7,2)","nullable":false,"comment":"Hourly-staff hours actually worked (time and attendance). SPLH = net_sales / actual_labor_hours."},{"name":"labor_cost","type":"numeric(10,2)","nullable":false,"comment":"Hourly labor cost incl. overtime premium and payroll burden, USD."}],"indexes":[{"name":"fact_store_daily_pkey","def":"CREATE UNIQUE INDEX fact_store_daily_pkey ON tenant.fact_store_daily USING btree (store_id, business_date)","table":"tenant.fact_store_daily","columns":["store_id","business_date"]},{"name":"ix_store_daily_week","def":"CREATE INDEX ix_store_daily_week ON tenant.fact_store_daily USING btree (fiscal_week, store_id)","table":"tenant.fact_store_daily","columns":["fiscal_week","store_id"]}],"constraints":[{"name":"fact_store_daily_check","type":"CHECK","def":"CHECK ((transaction_count <= foot_traffic))","table":"tenant.fact_store_daily","referenced_table":"","columns":["transaction_count","foot_traffic"]},{"name":"fact_store_daily_fiscal_week_check","type":"CHECK","def":"CHECK (((fiscal_week >= 1) AND (fiscal_week <= 53)))","table":"tenant.fact_store_daily","referenced_table":"","columns":["fiscal_week"]},{"name":"fact_store_daily_foot_traffic_check","type":"CHECK","def":"CHECK ((foot_traffic >= 0))","table":"tenant.fact_store_daily","referenced_table":"","columns":["foot_traffic"]},{"name":"fact_store_daily_transaction_count_check","type":"CHECK","def":"CHECK ((transaction_count >= 0))","table":"tenant.fact_store_daily","referenced_table":"","columns":["transaction_count"]},{"name":"fact_store_daily_store_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)","table":"tenant.fact_store_daily","referenced_table":"tenant.dim_store","columns":["store_id"],"referenced_columns":["store_id"]},{"name":"fact_store_daily_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (store_id, business_date)","table":"tenant.fact_store_daily","referenced_table":"","columns":["store_id","business_date"]}]},{"name":"tenant.fact_sales_weekly","type":"BASE TABLE","comment":"POS item sales, one row per store per SKU per fiscal week. Use for category/product/margin analysis. Gross margin % = (net_sales - cogs) / net_sales.","columns":[{"name":"store_id","type":"varchar(8)","nullable":false},{"name":"sku","type":"varchar(12)","nullable":false},{"name":"fiscal_year","type":"smallint","nullable":false},{"name":"fiscal_week","type":"smallint","nullable":false},{"name":"week_start_date","type":"date","nullable":false},{"name":"week_end_date","type":"date","nullable":false},{"name":"units_sold","type":"integer","nullable":false},{"name":"units_returned","type":"integer","nullable":false},{"name":"gross_sales","type":"numeric(12,2)","nullable":false},{"name":"discount_amount","type":"numeric(12,2)","nullable":false},{"name":"return_amount","type":"numeric(12,2)","nullable":false},{"name":"net_sales","type":"numeric(12,2)","nullable":false},{"name":"cogs","type":"numeric(12,2)","nullable":false,"comment":"Cost of goods sold for net units (units_sold - units_returned) x unit_cost, USD."},{"name":"promo_name","type":"varchar(60)","nullable":true,"comment":"Planned promotion active for this SKU category that week (Labor Day Camping Sale, Fall Gear Up, Camping Clearance), else NULL."}],"indexes":[{"name":"fact_sales_weekly_pkey","def":"CREATE UNIQUE INDEX fact_sales_weekly_pkey ON tenant.fact_sales_weekly USING btree (store_id, sku, fiscal_week)","table":"tenant.fact_sales_weekly","columns":["store_id","sku","fiscal_week"]},{"name":"ix_sales_weekly_sku","def":"CREATE INDEX ix_sales_weekly_sku ON tenant.fact_sales_weekly USING btree (sku)","table":"tenant.fact_sales_weekly","columns":["sku"]},{"name":"ix_sales_weekly_week","def":"CREATE INDEX ix_sales_weekly_week ON tenant.fact_sales_weekly USING btree (fiscal_week, store_id)","table":"tenant.fact_sales_weekly","columns":["fiscal_week","store_id"]}],"constraints":[{"name":"fact_sales_weekly_check","type":"CHECK","def":"CHECK ((week_end_date = (week_start_date + 6)))","table":"tenant.fact_sales_weekly","referenced_table":"","columns":["week_end_date","week_start_date"]},{"name":"fact_sales_weekly_fiscal_week_check","type":"CHECK","def":"CHECK (((fiscal_week >= 1) AND (fiscal_week <= 53)))","table":"tenant.fact_sales_weekly","referenced_table":"","columns":["fiscal_week"]},{"name":"fact_sales_weekly_units_returned_check","type":"CHECK","def":"CHECK ((units_returned >= 0))","table":"tenant.fact_sales_weekly","referenced_table":"","columns":["units_returned"]},{"name":"fact_sales_weekly_units_sold_check","type":"CHECK","def":"CHECK ((units_sold >= 0))","table":"tenant.fact_sales_weekly","referenced_table":"","columns":["units_sold"]},{"name":"fact_sales_weekly_store_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)","table":"tenant.fact_sales_weekly","referenced_table":"tenant.dim_store","columns":["store_id"],"referenced_columns":["store_id"]},{"name":"fact_sales_weekly_sku_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)","table":"tenant.fact_sales_weekly","referenced_table":"tenant.dim_product","columns":["sku"],"referenced_columns":["sku"]},{"name":"fact_sales_weekly_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (store_id, sku, fiscal_week)","table":"tenant.fact_sales_weekly","referenced_table":"","columns":["store_id","sku","fiscal_week"]}]},{"name":"tenant.fact_inventory_weekly","type":"BASE TABLE","comment":"Store inventory roll-forward per store per SKU per fiscal week, with out-of-stock days and shrink. OOS rate = SUM(days_out_of_stock) / (COUNT(*) * 7).","columns":[{"name":"store_id","type":"varchar(8)","nullable":false},{"name":"sku","type":"varchar(12)","nullable":false},{"name":"fiscal_year","type":"smallint","nullable":false},{"name":"fiscal_week","type":"smallint","nullable":false},{"name":"week_start_date","type":"date","nullable":false},{"name":"week_end_date","type":"date","nullable":false},{"name":"begin_on_hand_units","type":"integer","nullable":false},{"name":"units_received","type":"integer","nullable":false},{"name":"units_sold","type":"integer","nullable":false,"comment":"Equals fact_sales_weekly.units_sold for the same store/sku/week."},{"name":"units_returned_to_stock","type":"integer","nullable":false},{"name":"shrink_units","type":"integer","nullable":false,"comment":"Negative inventory adjustments: theft, damage, admin error (cycle counts)."},{"name":"shrink_retail_value","type":"numeric(12,2)","nullable":false,"comment":"shrink_units x list_price, USD. Shrink % of sales = shrink_retail_value / net_sales."},{"name":"end_on_hand_units","type":"integer","nullable":false},{"name":"on_order_units","type":"integer","nullable":false,"comment":"Ordered but not yet received at week end, incl. vendor-delayed backlog."},{"name":"days_out_of_stock","type":"smallint","nullable":false,"comment":"Days (0-7) with no sellable unit on the floor: true stock-outs plus on-shelf gaps."}],"indexes":[{"name":"fact_inventory_weekly_pkey","def":"CREATE UNIQUE INDEX fact_inventory_weekly_pkey ON tenant.fact_inventory_weekly USING btree (store_id, sku, fiscal_week)","table":"tenant.fact_inventory_weekly","columns":["store_id","sku","fiscal_week"]},{"name":"ix_inventory_weekly_sku","def":"CREATE INDEX ix_inventory_weekly_sku ON tenant.fact_inventory_weekly USING btree (sku)","table":"tenant.fact_inventory_weekly","columns":["sku"]},{"name":"ix_inventory_week","def":"CREATE INDEX ix_inventory_week ON tenant.fact_inventory_weekly USING btree (fiscal_week, store_id)","table":"tenant.fact_inventory_weekly","columns":["fiscal_week","store_id"]}],"constraints":[{"name":"fact_inventory_weekly_begin_on_hand_units_check","type":"CHECK","def":"CHECK ((begin_on_hand_units >= 0))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["begin_on_hand_units"]},{"name":"fact_inventory_weekly_check","type":"CHECK","def":"CHECK ((end_on_hand_units = ((((begin_on_hand_units + units_received) - units_sold) + units_returned_to_stock) - shrink_units)))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["end_on_hand_units","begin_on_hand_units","units_received","units_sold","units_returned_to_stock","shrink_units"]},{"name":"fact_inventory_weekly_days_out_of_stock_check","type":"CHECK","def":"CHECK (((days_out_of_stock >= 0) AND (days_out_of_stock <= 7)))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["days_out_of_stock"]},{"name":"fact_inventory_weekly_end_on_hand_units_check","type":"CHECK","def":"CHECK ((end_on_hand_units >= 0))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["end_on_hand_units"]},{"name":"fact_inventory_weekly_fiscal_week_check","type":"CHECK","def":"CHECK (((fiscal_week >= 1) AND (fiscal_week <= 53)))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["fiscal_week"]},{"name":"fact_inventory_weekly_on_order_units_check","type":"CHECK","def":"CHECK ((on_order_units >= 0))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["on_order_units"]},{"name":"fact_inventory_weekly_shrink_units_check","type":"CHECK","def":"CHECK ((shrink_units >= 0))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["shrink_units"]},{"name":"fact_inventory_weekly_units_received_check","type":"CHECK","def":"CHECK ((units_received >= 0))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["units_received"]},{"name":"fact_inventory_weekly_units_returned_to_stock_check","type":"CHECK","def":"CHECK ((units_returned_to_stock >= 0))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["units_returned_to_stock"]},{"name":"fact_inventory_weekly_units_sold_check","type":"CHECK","def":"CHECK ((units_sold >= 0))","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["units_sold"]},{"name":"fact_inventory_weekly_store_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)","table":"tenant.fact_inventory_weekly","referenced_table":"tenant.dim_store","columns":["store_id"],"referenced_columns":["store_id"]},{"name":"fact_inventory_weekly_sku_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)","table":"tenant.fact_inventory_weekly","referenced_table":"tenant.dim_product","columns":["sku"],"referenced_columns":["sku"]},{"name":"fact_inventory_weekly_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (store_id, sku, fiscal_week)","table":"tenant.fact_inventory_weekly","referenced_table":"","columns":["store_id","sku","fiscal_week"]}]},{"name":"tenant.fact_sales_plan","type":"BASE TABLE","comment":"Financial plan per store per fiscal week (from FP&A). Join to actuals on (store_id, fiscal_week). Plans include planned promotions and are not re-based in season.","columns":[{"name":"store_id","type":"varchar(8)","nullable":false},{"name":"fiscal_year","type":"smallint","nullable":false},{"name":"fiscal_week","type":"smallint","nullable":false},{"name":"week_start_date","type":"date","nullable":false},{"name":"week_end_date","type":"date","nullable":false},{"name":"net_sales_plan","type":"numeric(12,2)","nullable":false},{"name":"gross_margin_pct_plan","type":"numeric(5,2)","nullable":false,"comment":"Planned merchandise gross margin %, e.g. 51.7 means 51.7%."},{"name":"labor_hours_budget","type":"numeric(8,2)","nullable":false},{"name":"labor_cost_budget","type":"numeric(12,2)","nullable":false},{"name":"transactions_plan","type":"integer","nullable":false}],"indexes":[{"name":"fact_sales_plan_pkey","def":"CREATE UNIQUE INDEX fact_sales_plan_pkey ON tenant.fact_sales_plan USING btree (store_id, fiscal_week)","table":"tenant.fact_sales_plan","columns":["store_id","fiscal_week"]}],"constraints":[{"name":"fact_sales_plan_fiscal_week_check","type":"CHECK","def":"CHECK (((fiscal_week >= 1) AND (fiscal_week <= 53)))","table":"tenant.fact_sales_plan","referenced_table":"","columns":["fiscal_week"]},{"name":"fact_sales_plan_store_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)","table":"tenant.fact_sales_plan","referenced_table":"tenant.dim_store","columns":["store_id"],"referenced_columns":["store_id"]},{"name":"fact_sales_plan_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (store_id, fiscal_week)","table":"tenant.fact_sales_plan","referenced_table":"","columns":["store_id","fiscal_week"]}]},{"name":"app.schema_migrations","type":"BASE TABLE","columns":[{"name":"version","type":"varchar(100)","nullable":false},{"name":"applied_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"schema_migrations_pkey","def":"CREATE UNIQUE INDEX schema_migrations_pkey ON app.schema_migrations USING btree (version)","table":"app.schema_migrations","columns":["version"]}],"constraints":[{"name":"schema_migrations_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (version)","table":"app.schema_migrations","referenced_table":"","columns":["version"]}]},{"name":"app.tenants","type":"BASE TABLE","comment":"Client organisations. data_schema names the Postgres schema holding that tenant's operational data.","columns":[{"name":"tenant_id","type":"uuid","nullable":false,"default":"gen_random_uuid()"},{"name":"tenant_code","type":"varchar(40)","nullable":false},{"name":"tenant_name","type":"varchar(120)","nullable":false},{"name":"data_schema","type":"name","nullable":false},{"name":"is_active","type":"boolean","nullable":false,"default":"true"},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"updated_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"tenants_pkey","def":"CREATE UNIQUE INDEX tenants_pkey ON app.tenants USING btree (tenant_id)","table":"app.tenants","columns":["tenant_id"]},{"name":"tenants_tenant_code_key","def":"CREATE UNIQUE INDEX tenants_tenant_code_key ON app.tenants USING btree (tenant_code)","table":"app.tenants","columns":["tenant_code"]}],"constraints":[{"name":"tenants_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (tenant_id)","table":"app.tenants","referenced_table":"","columns":["tenant_id"]},{"name":"tenants_tenant_code_key","type":"UNIQUE","def":"UNIQUE (tenant_code)","table":"app.tenants","referenced_table":"","columns":["tenant_code"]}],"triggers":[{"name":"trg_tenants_updated","def":"CREATE TRIGGER trg_tenants_updated BEFORE UPDATE ON app.tenants FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at()"}]},{"name":"app.personas","type":"BASE TABLE","comment":"Business personas (store manager, district manager). Drives default KPIs, data scope level and the assistant system prompt.","columns":[{"name":"persona_id","type":"uuid","nullable":false,"default":"gen_random_uuid()"},{"name":"tenant_id","type":"uuid","nullable":false},{"name":"persona_code","type":"varchar(40)","nullable":false},{"name":"display_name","type":"varchar(80)","nullable":false},{"name":"description","type":"text","nullable":false},{"name":"data_scope_level","type":"varchar(12)","nullable":false},{"name":"review_cadence","type":"text","nullable":true},{"name":"system_prompt","type":"text","nullable":false,"comment":"Template with {placeholders}. Rendered at conversation start and stored as that conversation's root system message, so later prompt edits never rewrite history."},{"name":"system_prompt_version","type":"integer","nullable":false,"default":"1"},{"name":"is_active","type":"boolean","nullable":false,"default":"true"},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"updated_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"personas_pkey","def":"CREATE UNIQUE INDEX personas_pkey ON app.personas USING btree (persona_id)","table":"app.personas","columns":["persona_id"]},{"name":"personas_tenant_id_persona_code_key","def":"CREATE UNIQUE INDEX personas_tenant_id_persona_code_key ON app.personas USING btree (tenant_id, persona_code)","table":"app.personas","columns":["tenant_id","persona_code"]}],"constraints":[{"name":"personas_data_scope_level_check","type":"CHECK","def":"CHECK (((data_scope_level)::text = ANY ((ARRAY['STORE'::character varying, 'DISTRICT'::character varying, 'REGION'::character varying, 'ENTERPRISE'::character varying])::text[])))","table":"app.personas","referenced_table":"","columns":["data_scope_level"]},{"name":"personas_tenant_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE","table":"app.personas","referenced_table":"app.tenants","columns":["tenant_id"],"referenced_columns":["tenant_id"]},{"name":"personas_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (persona_id)","table":"app.personas","referenced_table":"","columns":["persona_id"]},{"name":"personas_tenant_id_persona_code_key","type":"UNIQUE","def":"UNIQUE (tenant_id, persona_code)","table":"app.personas","referenced_table":"","columns":["tenant_id","persona_code"]}],"triggers":[{"name":"trg_personas_updated","def":"CREATE TRIGGER trg_personas_updated BEFORE UPDATE ON app.personas FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at()"}]},{"name":"app.users","type":"BASE TABLE","comment":"Application users. employee_id links to the tenant HR record; it is a soft reference because tenant data is reloaded independently.","columns":[{"name":"user_id","type":"uuid","nullable":false,"default":"gen_random_uuid()"},{"name":"tenant_id","type":"uuid","nullable":false},{"name":"username","type":"varchar(60)","nullable":false},{"name":"email","type":"varchar(254)","nullable":false},{"name":"display_name","type":"varchar(120)","nullable":false},{"name":"employee_id","type":"varchar(10)","nullable":true},{"name":"timezone","type":"varchar(50)","nullable":false,"default":"'America/Los_Angeles'::character varying"},{"name":"locale","type":"varchar(10)","nullable":false,"default":"'en-US'::character varying"},{"name":"is_active","type":"boolean","nullable":false,"default":"true"},{"name":"last_login_at","type":"timestamp with time zone","nullable":true},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"updated_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"users_pkey","def":"CREATE UNIQUE INDEX users_pkey ON app.users USING btree (user_id)","table":"app.users","columns":["user_id"]},{"name":"users_tenant_id_username_key","def":"CREATE UNIQUE INDEX users_tenant_id_username_key ON app.users USING btree (tenant_id, username)","table":"app.users","columns":["tenant_id","username"]},{"name":"ux_users_email","def":"CREATE UNIQUE INDEX ux_users_email ON app.users USING btree (tenant_id, lower((email)::text))","table":"app.users","columns":["tenant_id","lower"]}],"constraints":[{"name":"users_tenant_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE","table":"app.users","referenced_table":"app.tenants","columns":["tenant_id"],"referenced_columns":["tenant_id"]},{"name":"users_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (user_id)","table":"app.users","referenced_table":"","columns":["user_id"]},{"name":"users_tenant_id_username_key","type":"UNIQUE","def":"UNIQUE (tenant_id, username)","table":"app.users","referenced_table":"","columns":["tenant_id","username"]}],"triggers":[{"name":"trg_users_updated","def":"CREATE TRIGGER trg_users_updated BEFORE UPDATE ON app.users FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at()"}]},{"name":"app.user_personas","type":"BASE TABLE","comment":"Which personas a user may act as. A user picks one per conversation; is_default selects it for new chats.","columns":[{"name":"user_id","type":"uuid","nullable":false},{"name":"persona_id","type":"uuid","nullable":false},{"name":"is_default","type":"boolean","nullable":false,"default":"false"},{"name":"assigned_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"assigned_by","type":"varchar(60)","nullable":false,"default":"'system'::character varying"}],"indexes":[{"name":"user_personas_pkey","def":"CREATE UNIQUE INDEX user_personas_pkey ON app.user_personas USING btree (user_id, persona_id)","table":"app.user_personas","columns":["user_id","persona_id"]},{"name":"ux_user_personas_default","def":"CREATE UNIQUE INDEX ux_user_personas_default ON app.user_personas USING btree (user_id) WHERE is_default","table":"app.user_personas","columns":["user_id"]}],"constraints":[{"name":"user_personas_persona_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (persona_id) REFERENCES app.personas(persona_id) ON DELETE CASCADE","table":"app.user_personas","referenced_table":"app.personas","columns":["persona_id"],"referenced_columns":["persona_id"]},{"name":"user_personas_user_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE","table":"app.user_personas","referenced_table":"app.users","columns":["user_id"],"referenced_columns":["user_id"]},{"name":"user_personas_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (user_id, persona_id)","table":"app.user_personas","referenced_table":"","columns":["user_id","persona_id"]}]},{"name":"app.user_data_access","type":"BASE TABLE","comment":"One row per store a user may see. RLS policies on tenant tables will filter store_id against this table.","columns":[{"name":"user_id","type":"uuid","nullable":false},{"name":"store_id","type":"varchar(8)","nullable":false},{"name":"district_id","type":"varchar(8)","nullable":false},{"name":"access_level","type":"varchar(10)","nullable":false},{"name":"valid_from","type":"date","nullable":false,"default":"'2000-01-01'::date"},{"name":"valid_to","type":"date","nullable":true},{"name":"granted_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"granted_by","type":"varchar(60)","nullable":false,"default":"'system'::character varying"}],"indexes":[{"name":"user_data_access_pkey","def":"CREATE UNIQUE INDEX user_data_access_pkey ON app.user_data_access USING btree (user_id, store_id)","table":"app.user_data_access","columns":["user_id","store_id"]}],"constraints":[{"name":"user_data_access_access_level_check","type":"CHECK","def":"CHECK (((access_level)::text = ANY ((ARRAY['STORE'::character varying, 'DISTRICT'::character varying, 'REGION'::character varying])::text[])))","table":"app.user_data_access","referenced_table":"","columns":["access_level"]},{"name":"user_data_access_check","type":"CHECK","def":"CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))","table":"app.user_data_access","referenced_table":"","columns":["valid_to","valid_from"]},{"name":"user_data_access_user_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE","table":"app.user_data_access","referenced_table":"app.users","columns":["user_id"],"referenced_columns":["user_id"]},{"name":"user_data_access_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (user_id, store_id)","table":"app.user_data_access","referenced_table":"","columns":["user_id","store_id"]}]},{"name":"app.user_preferences","type":"BASE TABLE","columns":[{"name":"user_id","type":"uuid","nullable":false},{"name":"custom_instructions","type":"text","nullable":true},{"name":"response_style","type":"varchar(20)","nullable":false,"default":"'balanced'::character varying"},{"name":"preferred_model","type":"varchar(60)","nullable":true},{"name":"show_sql","type":"boolean","nullable":false,"default":"false"},{"name":"updated_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"user_preferences_pkey","def":"CREATE UNIQUE INDEX user_preferences_pkey ON app.user_preferences USING btree (user_id)","table":"app.user_preferences","columns":["user_id"]}],"constraints":[{"name":"user_preferences_response_style_check","type":"CHECK","def":"CHECK (((response_style)::text = ANY ((ARRAY['concise'::character varying, 'balanced'::character varying, 'detailed'::character varying])::text[])))","table":"app.user_preferences","referenced_table":"","columns":["response_style"]},{"name":"user_preferences_user_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE","table":"app.user_preferences","referenced_table":"app.users","columns":["user_id"],"referenced_columns":["user_id"]},{"name":"user_preferences_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (user_id)","table":"app.user_preferences","referenced_table":"","columns":["user_id"]}],"triggers":[{"name":"trg_user_prefs_updated","def":"CREATE TRIGGER trg_user_prefs_updated BEFORE UPDATE ON app.user_preferences FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at()"}]},{"name":"app.kpi_definitions","type":"BASE TABLE","comment":"Governed KPI definitions (semantic layer). The assistant should compute KPIs from sql_template rather than inventing formulas.","columns":[{"name":"kpi_id","type":"uuid","nullable":false,"default":"gen_random_uuid()"},{"name":"tenant_id","type":"uuid","nullable":false},{"name":"kpi_code","type":"varchar(12)","nullable":false},{"name":"kpi_name","type":"varchar(80)","nullable":false},{"name":"description","type":"text","nullable":false},{"name":"formula","type":"text","nullable":false},{"name":"unit","type":"varchar(10)","nullable":false},{"name":"direction","type":"varchar(20)","nullable":false},{"name":"grain","type":"varchar(80)","nullable":false},{"name":"evaluate_on","type":"varchar(40)","nullable":false,"default":"'value'::character varying"},{"name":"source_tables","type":"text[]","nullable":false},{"name":"sql_template","type":"text","nullable":false},{"name":"rollup_sql_template","type":"text","nullable":false},{"name":"companion_metrics","type":"jsonb","nullable":false,"default":"'{}'::jsonb"},{"name":"sop_refs","type":"text[]","nullable":false,"default":"'{}'::text[]"},{"name":"owner_persona_id","type":"uuid","nullable":true},{"name":"catalog_version","type":"varchar(10)","nullable":false},{"name":"is_active","type":"boolean","nullable":false,"default":"true"},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"updated_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"kpi_definitions_pkey","def":"CREATE UNIQUE INDEX kpi_definitions_pkey ON app.kpi_definitions USING btree (kpi_id)","table":"app.kpi_definitions","columns":["kpi_id"]},{"name":"kpi_definitions_tenant_id_kpi_code_key","def":"CREATE UNIQUE INDEX kpi_definitions_tenant_id_kpi_code_key ON app.kpi_definitions USING btree (tenant_id, kpi_code)","table":"app.kpi_definitions","columns":["tenant_id","kpi_code"]}],"constraints":[{"name":"kpi_definitions_direction_check","type":"CHECK","def":"CHECK (((direction)::text = ANY ((ARRAY['higher_is_better'::character varying, 'lower_is_better'::character varying])::text[])))","table":"app.kpi_definitions","referenced_table":"","columns":["direction"]},{"name":"kpi_definitions_unit_check","type":"CHECK","def":"CHECK (((unit)::text = ANY ((ARRAY['percent'::character varying, 'usd'::character varying, 'bps'::character varying, 'count'::character varying, 'ratio'::character varying])::text[])))","table":"app.kpi_definitions","referenced_table":"","columns":["unit"]},{"name":"kpi_definitions_tenant_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE","table":"app.kpi_definitions","referenced_table":"app.tenants","columns":["tenant_id"],"referenced_columns":["tenant_id"]},{"name":"kpi_definitions_owner_persona_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (owner_persona_id) REFERENCES app.personas(persona_id)","table":"app.kpi_definitions","referenced_table":"app.personas","columns":["owner_persona_id"],"referenced_columns":["persona_id"]},{"name":"kpi_definitions_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (kpi_id)","table":"app.kpi_definitions","referenced_table":"","columns":["kpi_id"]},{"name":"kpi_definitions_tenant_id_kpi_code_key","type":"UNIQUE","def":"UNIQUE (tenant_id, kpi_code)","table":"app.kpi_definitions","referenced_table":"","columns":["tenant_id","kpi_code"]}],"triggers":[{"name":"trg_kpi_defs_updated","def":"CREATE TRIGGER trg_kpi_defs_updated BEFORE UPDATE ON app.kpi_definitions FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at()"}]},{"name":"app.kpi_thresholds","type":"BASE TABLE","comment":"Green/red cut-offs per KPI, optionally per store (format-specific targets). Between the two = AMBER.","columns":[{"name":"kpi_id","type":"uuid","nullable":false},{"name":"store_id","type":"varchar(8)","nullable":true},{"name":"green_threshold","type":"numeric(12,2)","nullable":false},{"name":"red_threshold","type":"numeric(12,2)","nullable":false}],"indexes":[{"name":"kpi_thresholds_kpi_id_store_id_key","def":"CREATE UNIQUE INDEX kpi_thresholds_kpi_id_store_id_key ON app.kpi_thresholds USING btree (kpi_id, store_id) NULLS NOT DISTINCT","table":"app.kpi_thresholds","columns":["kpi_id","store_id"]}],"constraints":[{"name":"kpi_thresholds_kpi_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (kpi_id) REFERENCES app.kpi_definitions(kpi_id) ON DELETE CASCADE","table":"app.kpi_thresholds","referenced_table":"app.kpi_definitions","columns":["kpi_id"],"referenced_columns":["kpi_id"]},{"name":"kpi_thresholds_kpi_id_store_id_key","type":"UNIQUE","def":"UNIQUE NULLS NOT DISTINCT (kpi_id, store_id)","table":"app.kpi_thresholds","referenced_table":"","columns":["kpi_id","store_id"]}]},{"name":"app.persona_kpis","type":"BASE TABLE","columns":[{"name":"persona_id","type":"uuid","nullable":false},{"name":"kpi_id","type":"uuid","nullable":false},{"name":"kpi_role","type":"varchar(10)","nullable":false},{"name":"display_order","type":"smallint","nullable":false}],"indexes":[{"name":"persona_kpis_pkey","def":"CREATE UNIQUE INDEX persona_kpis_pkey ON app.persona_kpis USING btree (persona_id, kpi_id)","table":"app.persona_kpis","columns":["persona_id","kpi_id"]}],"constraints":[{"name":"persona_kpis_kpi_role_check","type":"CHECK","def":"CHECK (((kpi_role)::text = ANY ((ARRAY['primary'::character varying, 'driver'::character varying])::text[])))","table":"app.persona_kpis","referenced_table":"","columns":["kpi_role"]},{"name":"persona_kpis_persona_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (persona_id) REFERENCES app.personas(persona_id) ON DELETE CASCADE","table":"app.persona_kpis","referenced_table":"app.personas","columns":["persona_id"],"referenced_columns":["persona_id"]},{"name":"persona_kpis_kpi_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (kpi_id) REFERENCES app.kpi_definitions(kpi_id) ON DELETE CASCADE","table":"app.persona_kpis","referenced_table":"app.kpi_definitions","columns":["kpi_id"],"referenced_columns":["kpi_id"]},{"name":"persona_kpis_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (persona_id, kpi_id)","table":"app.persona_kpis","referenced_table":"","columns":["persona_id","kpi_id"]}]},{"name":"app.user_kpis","type":"BASE TABLE","comment":"KPIs a user sees under a given persona. Seeded from persona_kpis; user customisations (pin, hide, reorder, add) are preserved on reseed.","columns":[{"name":"user_id","type":"uuid","nullable":false},{"name":"persona_id","type":"uuid","nullable":false},{"name":"kpi_id","type":"uuid","nullable":false},{"name":"kpi_role","type":"varchar(10)","nullable":false},{"name":"display_order","type":"smallint","nullable":false},{"name":"is_pinned","type":"boolean","nullable":false,"default":"false"},{"name":"is_visible","type":"boolean","nullable":false,"default":"true"},{"name":"source","type":"varchar(20)","nullable":false,"default":"'persona_default'::character varying"},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"user_kpis_pkey","def":"CREATE UNIQUE INDEX user_kpis_pkey ON app.user_kpis USING btree (user_id, persona_id, kpi_id)","table":"app.user_kpis","columns":["user_id","persona_id","kpi_id"]}],"constraints":[{"name":"user_kpis_kpi_role_check","type":"CHECK","def":"CHECK (((kpi_role)::text = ANY ((ARRAY['primary'::character varying, 'driver'::character varying])::text[])))","table":"app.user_kpis","referenced_table":"","columns":["kpi_role"]},{"name":"user_kpis_source_check","type":"CHECK","def":"CHECK (((source)::text = ANY ((ARRAY['persona_default'::character varying, 'user_added'::character varying, 'admin_assigned'::character varying])::text[])))","table":"app.user_kpis","referenced_table":"","columns":["source"]},{"name":"user_kpis_user_id_persona_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (user_id, persona_id) REFERENCES app.user_personas(user_id, persona_id) ON DELETE CASCADE","table":"app.user_kpis","referenced_table":"app.user_personas","columns":["user_id","persona_id"],"referenced_columns":["user_id","persona_id"]},{"name":"user_kpis_kpi_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (kpi_id) REFERENCES app.kpi_definitions(kpi_id) ON DELETE CASCADE","table":"app.user_kpis","referenced_table":"app.kpi_definitions","columns":["kpi_id"],"referenced_columns":["kpi_id"]},{"name":"user_kpis_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (user_id, persona_id, kpi_id)","table":"app.user_kpis","referenced_table":"","columns":["user_id","persona_id","kpi_id"]}]},{"name":"app.v_user_kpi_targets","type":"VIEW","comment":"Resolved KPI targets per user, persona and accessible store.","columns":[{"name":"username","type":"varchar(60)","nullable":true},{"name":"display_name","type":"varchar(120)","nullable":true},{"name":"persona_code","type":"varchar(40)","nullable":true},{"name":"kpi_code","type":"varchar(12)","nullable":true},{"name":"kpi_name","type":"varchar(80)","nullable":true},{"name":"kpi_role","type":"varchar(10)","nullable":true},{"name":"display_order","type":"smallint","nullable":true},{"name":"is_pinned","type":"boolean","nullable":true},{"name":"unit","type":"varchar(10)","nullable":true},{"name":"direction","type":"varchar(20)","nullable":true},{"name":"store_id","type":"varchar(8)","nullable":true},{"name":"green_threshold","type":"numeric(12,2)","nullable":true},{"name":"red_threshold","type":"numeric(12,2)","nullable":true},{"name":"user_id","type":"uuid","nullable":true},{"name":"persona_id","type":"uuid","nullable":true},{"name":"kpi_id","type":"uuid","nullable":true}],"def":"CREATE VIEW v_user_kpi_targets AS (\n SELECT u.username,\n    u.display_name,\n    p.persona_code,\n    d.kpi_code,\n    d.kpi_name,\n    uk.kpi_role,\n    uk.display_order,\n    uk.is_pinned,\n    d.unit,\n    d.direction,\n    a.store_id,\n    th.green_threshold,\n    th.red_threshold,\n    u.user_id,\n    p.persona_id,\n    d.kpi_id\n   FROM (((((app.user_kpis uk\n     JOIN app.users u ON ((u.user_id = uk.user_id)))\n     JOIN app.personas p ON ((p.persona_id = uk.persona_id)))\n     JOIN app.kpi_definitions d ON ((d.kpi_id = uk.kpi_id)))\n     JOIN app.user_data_access a ON ((a.user_id = uk.user_id)))\n     LEFT JOIN LATERAL ( SELECT t.green_threshold,\n            t.red_threshold\n           FROM app.kpi_thresholds t\n          WHERE ((t.kpi_id = d.kpi_id) AND (((t.store_id)::text = (a.store_id)::text) OR (t.store_id IS NULL)))\n          ORDER BY t.store_id\n         LIMIT 1) th ON (true))\n  WHERE (uk.is_visible AND d.is_active)\n)","referenced_tables":["app.user_kpis","app.users","app.personas","app.kpi_definitions","app.user_data_access","LATERAL","app.kpi_thresholds"]},{"name":"app.conversations","type":"BASE TABLE","comment":"Chat threads. Owned by one user, run under one persona (which fixes KPIs, data scope and system prompt for the thread).","columns":[{"name":"conversation_id","type":"uuid","nullable":false,"default":"gen_random_uuid()"},{"name":"tenant_id","type":"uuid","nullable":false},{"name":"user_id","type":"uuid","nullable":false},{"name":"persona_id","type":"uuid","nullable":false},{"name":"title","type":"varchar(200)","nullable":true},{"name":"title_source","type":"varchar(10)","nullable":false,"default":"'auto'::character varying"},{"name":"model","type":"varchar(60)","nullable":true},{"name":"current_leaf_message_id","type":"uuid","nullable":true},{"name":"status","type":"varchar(10)","nullable":false,"default":"'active'::character varying"},{"name":"is_pinned","type":"boolean","nullable":false,"default":"false"},{"name":"metadata","type":"jsonb","nullable":false,"default":"'{}'::jsonb"},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"updated_at","type":"timestamp with time zone","nullable":false,"default":"now()"},{"name":"last_message_at","type":"timestamp with time zone","nullable":true},{"name":"archived_at","type":"timestamp with time zone","nullable":true},{"name":"deleted_at","type":"timestamp with time zone","nullable":true}],"indexes":[{"name":"conversations_pkey","def":"CREATE UNIQUE INDEX conversations_pkey ON app.conversations USING btree (conversation_id)","table":"app.conversations","columns":["conversation_id"]},{"name":"ix_conversations_sidebar","def":"CREATE INDEX ix_conversations_sidebar ON app.conversations USING btree (user_id, status, is_pinned DESC, last_message_at DESC)","table":"app.conversations","columns":["user_id","status","is_pinned","last_message_at"]}],"constraints":[{"name":"conversations_check","type":"CHECK","def":"CHECK ((((status)::text = 'deleted'::text) = (deleted_at IS NOT NULL)))","table":"app.conversations","referenced_table":"","columns":["status","deleted_at"]},{"name":"conversations_status_check","type":"CHECK","def":"CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'archived'::character varying, 'deleted'::character varying])::text[])))","table":"app.conversations","referenced_table":"","columns":["status"]},{"name":"conversations_title_source_check","type":"CHECK","def":"CHECK (((title_source)::text = ANY ((ARRAY['auto'::character varying, 'user'::character varying])::text[])))","table":"app.conversations","referenced_table":"","columns":["title_source"]},{"name":"conversations_tenant_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE","table":"app.conversations","referenced_table":"app.tenants","columns":["tenant_id"],"referenced_columns":["tenant_id"]},{"name":"conversations_user_id_persona_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (user_id, persona_id) REFERENCES app.user_personas(user_id, persona_id)","table":"app.conversations","referenced_table":"app.user_personas","columns":["user_id","persona_id"],"referenced_columns":["user_id","persona_id"]},{"name":"conversations_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (conversation_id)","table":"app.conversations","referenced_table":"","columns":["conversation_id"]},{"name":"fk_conversation_current_leaf","type":"FOREIGN KEY","def":"FOREIGN KEY (conversation_id, current_leaf_message_id) REFERENCES app.messages(conversation_id, message_id) DEFERRABLE INITIALLY DEFERRED","table":"app.conversations","referenced_table":"app.messages","columns":["conversation_id","current_leaf_message_id"],"referenced_columns":["conversation_id","message_id"]}],"triggers":[{"name":"trg_conversations_updated","def":"CREATE TRIGGER trg_conversations_updated BEFORE UPDATE ON app.conversations FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at()"}]},{"name":"app.messages","type":"BASE TABLE","comment":"Messages as a tree (parent_message_id). Siblings = edits / regenerations. content = JSONB array of typed blocks (text, tool_use, tool_result, citation).","columns":[{"name":"message_id","type":"uuid","nullable":false,"default":"gen_random_uuid()"},{"name":"conversation_id","type":"uuid","nullable":false},{"name":"parent_message_id","type":"uuid","nullable":true},{"name":"role","type":"varchar(10)","nullable":false},{"name":"content","type":"jsonb","nullable":false,"default":"'[]'::jsonb"},{"name":"status","type":"varchar(12)","nullable":false,"default":"'complete'::character varying"},{"name":"model","type":"varchar(60)","nullable":true},{"name":"stop_reason","type":"varchar(30)","nullable":true},{"name":"input_tokens","type":"integer","nullable":true},{"name":"output_tokens","type":"integer","nullable":true},{"name":"latency_ms","type":"integer","nullable":true},{"name":"error","type":"jsonb","nullable":true},{"name":"metadata","type":"jsonb","nullable":false,"default":"'{}'::jsonb"},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"clock_timestamp()"},{"name":"completed_at","type":"timestamp with time zone","nullable":true},{"name":"search_tsv","type":"tsvector","nullable":true,"extra_def":"GENERATED ALWAYS AS to_tsvector('english'::regconfig, jsonb_path_query_array(content, '$[*]?(@.\"type\" == \"text\").\"text\"'::jsonpath)) STORED","comment":"Full-text index over text blocks; powers \"search chats\"."}],"indexes":[{"name":"messages_pkey","def":"CREATE UNIQUE INDEX messages_pkey ON app.messages USING btree (message_id)","table":"app.messages","columns":["message_id"]},{"name":"messages_conversation_id_message_id_key","def":"CREATE UNIQUE INDEX messages_conversation_id_message_id_key ON app.messages USING btree (conversation_id, message_id)","table":"app.messages","columns":["conversation_id","message_id"]},{"name":"ux_messages_one_root","def":"CREATE UNIQUE INDEX ux_messages_one_root ON app.messages USING btree (conversation_id) WHERE (parent_message_id IS NULL)","table":"app.messages","columns":["conversation_id"]},{"name":"ix_messages_parent","def":"CREATE INDEX ix_messages_parent ON app.messages USING btree (parent_message_id, created_at)","table":"app.messages","columns":["parent_message_id","created_at"]},{"name":"ix_messages_conversation","def":"CREATE INDEX ix_messages_conversation ON app.messages USING btree (conversation_id, created_at)","table":"app.messages","columns":["conversation_id","created_at"]},{"name":"ix_messages_search","def":"CREATE INDEX ix_messages_search ON app.messages USING gin (search_tsv)","table":"app.messages","columns":["search_tsv"]}],"constraints":[{"name":"messages_check","type":"CHECK","def":"CHECK ((((role)::text = 'system'::text) = (parent_message_id IS NULL)))","table":"app.messages","referenced_table":"","columns":["role","parent_message_id"]},{"name":"messages_check1","type":"CHECK","def":"CHECK ((((status)::text <> 'complete'::text) OR (jsonb_array_length(content) > 0)))","table":"app.messages","referenced_table":"","columns":["status","content"]},{"name":"messages_check2","type":"CHECK","def":"CHECK ((((role)::text = 'assistant'::text) OR ((model IS NULL) AND (output_tokens IS NULL) AND (stop_reason IS NULL))))","table":"app.messages","referenced_table":"","columns":["role","model","output_tokens","stop_reason"]},{"name":"messages_content_check","type":"CHECK","def":"CHECK ((jsonb_typeof(content) = 'array'::text))","table":"app.messages","referenced_table":"","columns":["content"]},{"name":"messages_input_tokens_check","type":"CHECK","def":"CHECK ((input_tokens >= 0))","table":"app.messages","referenced_table":"","columns":["input_tokens"]},{"name":"messages_latency_ms_check","type":"CHECK","def":"CHECK ((latency_ms >= 0))","table":"app.messages","referenced_table":"","columns":["latency_ms"]},{"name":"messages_output_tokens_check","type":"CHECK","def":"CHECK ((output_tokens >= 0))","table":"app.messages","referenced_table":"","columns":["output_tokens"]},{"name":"messages_role_check","type":"CHECK","def":"CHECK (((role)::text = ANY ((ARRAY['system'::character varying, 'user'::character varying, 'assistant'::character varying])::text[])))","table":"app.messages","referenced_table":"","columns":["role"]},{"name":"messages_status_check","type":"CHECK","def":"CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'streaming'::character varying, 'complete'::character varying, 'error'::character varying, 'cancelled'::character varying])::text[])))","table":"app.messages","referenced_table":"","columns":["status"]},{"name":"messages_conversation_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (conversation_id) REFERENCES app.conversations(conversation_id) ON DELETE CASCADE","table":"app.messages","referenced_table":"app.conversations","columns":["conversation_id"],"referenced_columns":["conversation_id"]},{"name":"messages_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (message_id)","table":"app.messages","referenced_table":"","columns":["message_id"]},{"name":"messages_conversation_id_message_id_key","type":"UNIQUE","def":"UNIQUE (conversation_id, message_id)","table":"app.messages","referenced_table":"","columns":["conversation_id","message_id"]},{"name":"messages_conversation_id_parent_message_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (conversation_id, parent_message_id) REFERENCES app.messages(conversation_id, message_id) ON DELETE CASCADE","table":"app.messages","referenced_table":"app.messages","columns":["conversation_id","parent_message_id"],"referenced_columns":["conversation_id","message_id"]}],"triggers":[{"name":"trg_messages_validate","def":"CREATE TRIGGER trg_messages_validate BEFORE INSERT ON app.messages FOR EACH ROW EXECUTE FUNCTION app.messages_validate()"},{"name":"trg_messages_after_insert","def":"CREATE TRIGGER trg_messages_after_insert AFTER INSERT ON app.messages FOR EACH ROW EXECUTE FUNCTION app.messages_after_insert()"}]},{"name":"app.tool_calls","type":"BASE TABLE","comment":"Governance trail: what data/tool each assistant turn touched, under which store scope, with the exact SQL.","columns":[{"name":"tool_call_id","type":"uuid","nullable":false,"default":"gen_random_uuid()"},{"name":"message_id","type":"uuid","nullable":false},{"name":"tool_use_id","type":"varchar(64)","nullable":false},{"name":"tool_name","type":"varchar(60)","nullable":false},{"name":"input","type":"jsonb","nullable":false,"default":"'{}'::jsonb"},{"name":"output","type":"jsonb","nullable":true},{"name":"status","type":"varchar(10)","nullable":false},{"name":"sql_text","type":"text","nullable":true},{"name":"row_count","type":"integer","nullable":true},{"name":"data_scope","type":"varchar(8)[]","nullable":false,"default":"'{}'::character varying[]"},{"name":"duration_ms","type":"integer","nullable":true},{"name":"error_message","type":"text","nullable":true},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"clock_timestamp()"}],"indexes":[{"name":"tool_calls_pkey","def":"CREATE UNIQUE INDEX tool_calls_pkey ON app.tool_calls USING btree (tool_call_id)","table":"app.tool_calls","columns":["tool_call_id"]},{"name":"tool_calls_message_id_tool_use_id_key","def":"CREATE UNIQUE INDEX tool_calls_message_id_tool_use_id_key ON app.tool_calls USING btree (message_id, tool_use_id)","table":"app.tool_calls","columns":["message_id","tool_use_id"]},{"name":"ix_tool_calls_message","def":"CREATE INDEX ix_tool_calls_message ON app.tool_calls USING btree (message_id)","table":"app.tool_calls","columns":["message_id"]}],"constraints":[{"name":"tool_calls_status_check","type":"CHECK","def":"CHECK (((status)::text = ANY ((ARRAY['success'::character varying, 'error'::character varying, 'denied'::character varying])::text[])))","table":"app.tool_calls","referenced_table":"","columns":["status"]},{"name":"tool_calls_message_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE","table":"app.tool_calls","referenced_table":"app.messages","columns":["message_id"],"referenced_columns":["message_id"]},{"name":"tool_calls_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (tool_call_id)","table":"app.tool_calls","referenced_table":"","columns":["tool_call_id"]},{"name":"tool_calls_message_id_tool_use_id_key","type":"UNIQUE","def":"UNIQUE (message_id, tool_use_id)","table":"app.tool_calls","referenced_table":"","columns":["message_id","tool_use_id"]}]},{"name":"app.message_feedback","type":"BASE TABLE","columns":[{"name":"message_id","type":"uuid","nullable":false},{"name":"user_id","type":"uuid","nullable":false},{"name":"rating","type":"smallint","nullable":false},{"name":"reasons","type":"text[]","nullable":false,"default":"'{}'::text[]"},{"name":"comment","type":"text","nullable":true},{"name":"created_at","type":"timestamp with time zone","nullable":false,"default":"now()"}],"indexes":[{"name":"message_feedback_pkey","def":"CREATE UNIQUE INDEX message_feedback_pkey ON app.message_feedback USING btree (message_id, user_id)","table":"app.message_feedback","columns":["message_id","user_id"]}],"constraints":[{"name":"message_feedback_rating_check","type":"CHECK","def":"CHECK ((rating = ANY (ARRAY['-1'::integer, 1])))","table":"app.message_feedback","referenced_table":"","columns":["rating"]},{"name":"message_feedback_user_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE","table":"app.message_feedback","referenced_table":"app.users","columns":["user_id"],"referenced_columns":["user_id"]},{"name":"message_feedback_message_id_fkey","type":"FOREIGN KEY","def":"FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE","table":"app.message_feedback","referenced_table":"app.messages","columns":["message_id"],"referenced_columns":["message_id"]},{"name":"message_feedback_pkey","type":"PRIMARY KEY","def":"PRIMARY KEY (message_id, user_id)","table":"app.message_feedback","referenced_table":"","columns":["message_id","user_id"]}]},{"name":"app.v_conversation_list","type":"VIEW","columns":[{"name":"conversation_id","type":"uuid","nullable":true},{"name":"user_id","type":"uuid","nullable":true},{"name":"username","type":"varchar(60)","nullable":true},{"name":"persona_code","type":"varchar(40)","nullable":true},{"name":"title","type":"varchar(200)","nullable":true},{"name":"status","type":"varchar(10)","nullable":true},{"name":"is_pinned","type":"boolean","nullable":true},{"name":"created_at","type":"timestamp with time zone","nullable":true},{"name":"last_message_at","type":"timestamp with time zone","nullable":true},{"name":"message_count","type":"bigint","nullable":true}],"def":"CREATE VIEW v_conversation_list AS (\n SELECT c.conversation_id,\n    c.user_id,\n    u.username,\n    p.persona_code,\n    c.title,\n    c.status,\n    c.is_pinned,\n    c.created_at,\n    c.last_message_at,\n    ( SELECT count(*) AS count\n           FROM app.messages m\n          WHERE ((m.conversation_id = c.conversation_id) AND ((m.role)::text <> 'system'::text))) AS message_count\n   FROM ((app.conversations c\n     JOIN app.users u ON ((u.user_id = c.user_id)))\n     JOIN app.personas p ON ((p.persona_id = c.persona_id)))\n  WHERE ((c.status)::text <> 'deleted'::text)\n)","referenced_tables":["app.messages","app.conversations","app.users","app.personas"]}],"relations":[{"table":"tenant.dim_store","columns":["district_manager_employee_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_employee","parent_columns":["employee_id"],"parent_cardinality":"zero_or_one","def":"FOREIGN KEY (district_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED"},{"table":"tenant.dim_store","columns":["store_manager_employee_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_employee","parent_columns":["employee_id"],"parent_cardinality":"zero_or_one","def":"FOREIGN KEY (store_manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED"},{"table":"tenant.dim_employee","columns":["store_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_store","parent_columns":["store_id"],"parent_cardinality":"zero_or_one","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id) DEFERRABLE INITIALLY DEFERRED"},{"table":"tenant.dim_employee","columns":["manager_employee_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_employee","parent_columns":["employee_id"],"parent_cardinality":"zero_or_one","def":"FOREIGN KEY (manager_employee_id) REFERENCES tenant.dim_employee(employee_id) DEFERRABLE INITIALLY DEFERRED"},{"table":"tenant.fact_store_daily","columns":["store_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_store","parent_columns":["store_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"},{"table":"tenant.fact_sales_weekly","columns":["store_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_store","parent_columns":["store_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"},{"table":"tenant.fact_sales_weekly","columns":["sku"],"cardinality":"zero_or_more","parent_table":"tenant.dim_product","parent_columns":["sku"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)"},{"table":"tenant.fact_inventory_weekly","columns":["store_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_store","parent_columns":["store_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"},{"table":"tenant.fact_inventory_weekly","columns":["sku"],"cardinality":"zero_or_more","parent_table":"tenant.dim_product","parent_columns":["sku"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (sku) REFERENCES tenant.dim_product(sku)"},{"table":"tenant.fact_sales_plan","columns":["store_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_store","parent_columns":["store_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"},{"table":"app.personas","columns":["tenant_id"],"cardinality":"zero_or_more","parent_table":"app.tenants","parent_columns":["tenant_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"},{"table":"app.users","columns":["tenant_id"],"cardinality":"zero_or_more","parent_table":"app.tenants","parent_columns":["tenant_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"},{"table":"app.user_personas","columns":["persona_id"],"cardinality":"zero_or_more","parent_table":"app.personas","parent_columns":["persona_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (persona_id) REFERENCES app.personas(persona_id) ON DELETE CASCADE"},{"table":"app.user_personas","columns":["user_id"],"cardinality":"zero_or_more","parent_table":"app.users","parent_columns":["user_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"},{"table":"app.user_data_access","columns":["user_id"],"cardinality":"zero_or_more","parent_table":"app.users","parent_columns":["user_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"},{"table":"app.user_preferences","columns":["user_id"],"cardinality":"zero_or_one","parent_table":"app.users","parent_columns":["user_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"},{"table":"app.kpi_definitions","columns":["tenant_id"],"cardinality":"zero_or_more","parent_table":"app.tenants","parent_columns":["tenant_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"},{"table":"app.kpi_definitions","columns":["owner_persona_id"],"cardinality":"zero_or_more","parent_table":"app.personas","parent_columns":["persona_id"],"parent_cardinality":"zero_or_one","def":"FOREIGN KEY (owner_persona_id) REFERENCES app.personas(persona_id)"},{"table":"app.kpi_thresholds","columns":["kpi_id"],"cardinality":"zero_or_more","parent_table":"app.kpi_definitions","parent_columns":["kpi_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (kpi_id) REFERENCES app.kpi_definitions(kpi_id) ON DELETE CASCADE"},{"table":"app.persona_kpis","columns":["persona_id"],"cardinality":"zero_or_more","parent_table":"app.personas","parent_columns":["persona_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (persona_id) REFERENCES app.personas(persona_id) ON DELETE CASCADE"},{"table":"app.persona_kpis","columns":["kpi_id"],"cardinality":"zero_or_more","parent_table":"app.kpi_definitions","parent_columns":["kpi_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (kpi_id) REFERENCES app.kpi_definitions(kpi_id) ON DELETE CASCADE"},{"table":"app.user_kpis","columns":["user_id","persona_id"],"cardinality":"zero_or_more","parent_table":"app.user_personas","parent_columns":["user_id","persona_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (user_id, persona_id) REFERENCES app.user_personas(user_id, persona_id) ON DELETE CASCADE"},{"table":"app.user_kpis","columns":["kpi_id"],"cardinality":"zero_or_more","parent_table":"app.kpi_definitions","parent_columns":["kpi_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (kpi_id) REFERENCES app.kpi_definitions(kpi_id) ON DELETE CASCADE"},{"table":"app.conversations","columns":["tenant_id"],"cardinality":"zero_or_more","parent_table":"app.tenants","parent_columns":["tenant_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"},{"table":"app.conversations","columns":["user_id","persona_id"],"cardinality":"zero_or_more","parent_table":"app.user_personas","parent_columns":["user_id","persona_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (user_id, persona_id) REFERENCES app.user_personas(user_id, persona_id)"},{"table":"app.conversations","columns":["conversation_id","current_leaf_message_id"],"cardinality":"zero_or_more","parent_table":"app.messages","parent_columns":["conversation_id","message_id"],"parent_cardinality":"zero_or_one","def":"FOREIGN KEY (conversation_id, current_leaf_message_id) REFERENCES app.messages(conversation_id, message_id) DEFERRABLE INITIALLY DEFERRED"},{"table":"app.messages","columns":["conversation_id"],"cardinality":"zero_or_more","parent_table":"app.conversations","parent_columns":["conversation_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (conversation_id) REFERENCES app.conversations(conversation_id) ON DELETE CASCADE"},{"table":"app.messages","columns":["conversation_id","parent_message_id"],"cardinality":"zero_or_more","parent_table":"app.messages","parent_columns":["conversation_id","message_id"],"parent_cardinality":"zero_or_one","def":"FOREIGN KEY (conversation_id, parent_message_id) REFERENCES app.messages(conversation_id, message_id) ON DELETE CASCADE"},{"table":"app.tool_calls","columns":["message_id"],"cardinality":"zero_or_more","parent_table":"app.messages","parent_columns":["message_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE"},{"table":"app.message_feedback","columns":["user_id"],"cardinality":"zero_or_more","parent_table":"app.users","parent_columns":["user_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"},{"table":"app.message_feedback","columns":["message_id"],"cardinality":"zero_or_more","parent_table":"app.messages","parent_columns":["message_id"],"parent_cardinality":"exactly_one","def":"FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE"},{"table":"app.users","columns":["employee_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_employee","parent_columns":["employee_id"],"parent_cardinality":"zero_or_one","def":"Soft ref: users.employee_id -> tenant.dim_employee","virtual":true},{"table":"app.user_data_access","columns":["store_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_store","parent_columns":["store_id"],"parent_cardinality":"exactly_one","def":"Soft ref: user_data_access.store_id -> tenant.dim_store (RLS entitlement)","virtual":true},{"table":"app.kpi_thresholds","columns":["store_id"],"cardinality":"zero_or_more","parent_table":"tenant.dim_store","parent_columns":["store_id"],"parent_cardinality":"zero_or_one","def":"Soft ref: kpi_thresholds.store_id -> tenant.dim_store (NULL = district default)","virtual":true}]};
+
+// ---------------------------------------------------------------- model
+const SCHEMA_COLORS = ["#0f8b8d", "#6d4fd8", "#c2410c", "#2563eb", "#be185d", "#4d7c0f"];
+const schemaOf = n => { const i = n.indexOf("."); return i < 0 ? "public" : n.slice(0, i); };
+const shortOf = n => { const i = n.indexOf("."); return i < 0 ? n : n.slice(i + 1); };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const tables = DATA.tables.slice().sort((a, b) => a.name.localeCompare(b.name));
+const T = new Map(tables.map(t => [t.name, t]));
+const rels = DATA.relations.filter(r => T.has(r.table) && T.has(r.parent_table));
+const schemas = [...new Set(tables.map(t => schemaOf(t.name)))].sort();
+const schemaColor = s => SCHEMA_COLORS[schemas.indexOf(s) % SCHEMA_COLORS.length];
+
+for (const t of tables) {
+  t.columns = t.columns || []; t.constraints = t.constraints || []; t.indexes = t.indexes || [];
+  t._pk = new Set(); t._fk = new Map(); t._ref = new Set(); t._uq = new Set();
+  for (const c of t.constraints) {
+    if (c.type === "PRIMARY KEY") (c.columns || []).forEach(x => t._pk.add(x));
+    if (c.type === "UNIQUE" && (c.columns || []).length === 1) t._uq.add(c.columns[0]);
+  }
+  t._isView = /VIEW/i.test(t.type || "");
+}
+for (const r of rels) {
+  const c = T.get(r.table), p = T.get(r.parent_table);
+  r.columns.forEach(x => c._fk.set(x, r));
+  r.parent_columns.forEach(x => p._ref.add(x));
+}
+const isKey = (t, col) => t._pk.has(col) || t._fk.has(col) || t._ref.has(col) || t._uq.has(col);
+const neighbors = n => {
+  const s = new Set();
+  for (const r of rels) { if (r.table === n) s.add(r.parent_table); if (r.parent_table === n) s.add(r.table); }
+  s.delete(n); return s;
+};
+
+// ---------------------------------------------------------------- state
+const st = { mode: "all", schemas: new Set(schemas), sel: null, q: "", focus: null };
+const view = { x: 40, y: 40, k: 1 };
+const pos = new Map();
+const store = (() => { try { const s = window.localStorage; s.setItem("__t", "1"); s.removeItem("__t"); return s; } catch { return null; } })();
+const posKey = () => `erd-pos:${DATA.name}:${st.mode}`;
+const loadManual = () => { try { return JSON.parse(store?.getItem(posKey()) || "{}"); } catch { return {}; } };
+let manual = loadManual();
+const saveManual = () => { try { store?.setItem(posKey(), JSON.stringify(manual)); } catch {} };
+
+// ---------------------------------------------------------------- DOM
+const $ = id => document.getElementById(id);
+const stage = $("stage"), world = $("world"), svg = $("edges"), detail = $("detail");
+const SVGNS = "http://www.w3.org/2000/svg";
+const nodes = new Map();   // name -> {el, head, rows: Map(col -> rowEl)}
+const edgeEls = [];        // parallel to rels
+
+$("title").textContent = `${DATA.name} · schema explorer`;
+document.title = `${DATA.name} · schema explorer`;
+{
+  const nT = tables.filter(t => !t._isView).length, nV = tables.length - nT;
+  $("stats").textContent = `${schemas.length} schemas · ${nT} tables${nV ? ` · ${nV} views` : ""} · ${rels.length} relationships`;
+}
+
+function buildNodes() {
+  for (const t of tables) {
+    const el = document.createElement("div");
+    el.className = "tbl"; el.dataset.name = t.name;
+    el.style.setProperty("--sc", schemaColor(schemaOf(t.name)));
+    if (t.comment) el.title = t.comment;
+    const rows = new Map();
+    let html = `<div class="th"><span class="tn">${esc(shortOf(t.name))}</span><span class="ts">${esc(schemaOf(t.name))}</span>${t._isView ? '<span class="tv">VIEW</span>' : ""}</div><div class="cols">`;
+    for (const c of t.columns) {
+      const badge = t._pk.has(c.name) ? '<span class="k pk">PK</span>' : t._fk.has(c.name) ? '<span class="k fk">FK</span>' : "<span></span>";
+      const tip = [c.comment, t._fk.has(c.name) ? `→ ${t._fk.get(c.name).parent_table}` : ""].filter(Boolean).join("\n");
+      html += `<div class="col${isKey(t, c.name) ? " key" : ""}" data-col="${esc(c.name)}"${tip ? ` title="${esc(tip)}"` : ""}>${badge}<span class="cn${c.comment ? " hasc" : ""}">${esc(c.name)}</span><span class="ct">${esc(c.type)}${c.nullable ? "" : ' <span class="nn">nn</span>'}</span></div>`;
+    }
+    html += "</div>";
+    el.innerHTML = html;
+    el.querySelectorAll(".col").forEach(r => rows.set(r.dataset.col, r));
+    world.appendChild(el);
+    nodes.set(t.name, { el, head: el.querySelector(".th"), rows });
+  }
+}
+
+function buildEdges() {
+  for (const r of rels) {
+    const g = document.createElementNS(SVGNS, "g");
+    g.setAttribute("class", "edge" + (r.virtual ? " soft" : ""));
+    const hit = document.createElementNS(SVGNS, "path"); hit.setAttribute("class", "hit");
+    const vis = document.createElementNS(SVGNS, "path"); vis.setAttribute("class", "vis");
+    const title = document.createElementNS(SVGNS, "title");
+    title.textContent = `${r.table} (${r.columns.join(", ")}) → ${r.parent_table} (${r.parent_columns.join(", ")})` +
+      (r.virtual ? "\nSoft reference (not enforced by the database)" : "") + (r.def ? `\n${r.def}` : "");
+    g.append(hit, vis, title);
+    hit.addEventListener("click", e => { e.stopPropagation(); select(r.table); });
+    svg.appendChild(g);
+    edgeEls.push({ g, hit, vis });
+  }
+}
+
+// ---------------------------------------------------------------- visibility & layout
+function visibleNames() {
+  let names = tables.filter(t => st.schemas.has(schemaOf(t.name))).map(t => t.name);
+  if (st.focus) { const keep = new Set([st.focus, ...neighbors(st.focus)]); names = names.filter(n => keep.has(n)); }
+  return names;
+}
+const sizeOf = n => { const el = nodes.get(n).el; return { w: el.offsetWidth, h: el.offsetHeight }; };
+
+function autoLayout(names) {
+  const set = new Set(names);
+  const out = new Map(names.map(n => [n, []])), inn = new Map(names.map(n => [n, []]));
+  const adj = new Map(names.map(n => [n, new Set()]));
+  for (const r of rels) {
+    if (r.table === r.parent_table || !set.has(r.table) || !set.has(r.parent_table)) continue;
+    out.get(r.parent_table).push(r.table); inn.get(r.table).push(r.parent_table);
+    adj.get(r.table).add(r.parent_table); adj.get(r.parent_table).add(r.table);
+  }
+  // 1. Break cycles (DFS, skip back edges) -> DAG, parents point to children.
+  const state = new Map(), dag = new Map(names.map(n => [n, []])), post = [];
+  const dfs = n => {
+    state.set(n, 1);
+    for (const m of out.get(n)) { const s = state.get(m); if (s === 1) continue; dag.get(n).push(m); if (!s) dfs(m); }
+    state.set(n, 2); post.push(n);
+  };
+  [...names].sort((a, b) => inn.get(a).length - inn.get(b).length || out.get(b).length - out.get(a).length || a.localeCompare(b))
+    .forEach(n => { if (!state.get(n)) dfs(n); });
+  const topo = post.reverse();
+  // 2. Ranks: longest path from sources, then pull sources next to their nearest child.
+  const rank = new Map(names.map(n => [n, 0]));
+  for (const n of topo) for (const m of dag.get(n)) rank.set(m, Math.max(rank.get(m), rank.get(n) + 1));
+  const dagIn = new Map(names.map(n => [n, 0]));
+  for (const n of names) for (const m of dag.get(n)) dagIn.set(m, dagIn.get(m) + 1);
+  for (const n of [...topo].reverse()) {
+    if (dagIn.get(n) === 0 && dag.get(n).length) rank.set(n, Math.min(...dag.get(n).map(m => rank.get(m))) - 1);
+  }
+  const isolated = names.filter(n => adj.get(n).size === 0);
+  const linked = names.filter(n => adj.get(n).size > 0);
+  const minR = Math.min(0, ...linked.map(n => rank.get(n)));
+  const layers = [];
+  for (const n of linked) { const r = rank.get(n) - minR; (layers[r] ||= []).push(n); }
+  for (let i = 0; i < layers.length; i++) layers[i] ||= [];
+  layers.forEach(L => L.sort((a, b) => schemaOf(a).localeCompare(schemaOf(b)) || a.localeCompare(b)));
+  // 3. Order within layers: barycenter sweeps to reduce crossings.
+  const idx = new Map();
+  const reindex = () => layers.forEach(L => L.forEach((n, i) => idx.set(n, i / Math.max(1, L.length - 1))));
+  reindex();
+  for (let it = 0; it < 8; it++) {
+    const seq = it % 2 ? [...layers.keys()].reverse() : [...layers.keys()];
+    for (const li of seq) {
+      const L = layers[li];
+      const bc = new Map(L.map(n => {
+        const nb = [...adj.get(n)].filter(m => rank.get(m) !== rank.get(n));
+        return [n, nb.length ? nb.reduce((s, m) => s + idx.get(m), 0) / nb.length : idx.get(n)];
+      }));
+      L.sort((a, b) => bc.get(a) - bc.get(b));
+      L.forEach((n, i) => idx.set(n, i / Math.max(1, L.length - 1)));
+    }
+  }
+  if (isolated.length) layers.push(isolated.sort((a, b) => schemaOf(a).localeCompare(schemaOf(b)) || a.localeCompare(b)));
+  // 4. Coordinates: one column per layer, split tall layers into sub-columns.
+  const GX = 120, GY = 34;
+  const sizes = new Map(names.map(n => [n, sizeOf(n)]));
+  // Target roughly the viewport's aspect ratio so "Fit" shows a readable picture.
+  const area = names.reduce((s, n) => s + (sizes.get(n).w + GX) * (sizes.get(n).h + GY), 0);
+  const aspect = Math.max(1, stage.clientWidth / Math.max(1, stage.clientHeight));
+  const maxH = Math.max(600, Math.sqrt(area / aspect) * 1.1);
+  const columns = [];
+  for (const L of layers) {
+    let col = [], h = 0;
+    for (const n of L) {
+      const nh = sizes.get(n).h + GY;
+      if (col.length && h + nh > maxH) { columns.push(col); col = []; h = 0; }
+      col.push(n); h += nh;
+    }
+    if (col.length) columns.push(col);
+  }
+  let x = 0;
+  const res = new Map();
+  for (const col of columns) {
+    const w = Math.max(...col.map(n => sizes.get(n).w));
+    const h = col.reduce((s, n) => s + sizes.get(n).h, 0) + GY * (col.length - 1);
+    let y = -h / 2;
+    for (const n of col) { res.set(n, { x, y }); y += sizes.get(n).h + GY; }
+    x += w + GX;
+  }
+  return res;
+}
+
+// Lay out each schema as its own cluster, left to right: schemas that others reference come first.
+let clusterLabels = [];
+function clusterLayout(names) {
+  clusterLabels.forEach(l => l.remove()); clusterLabels = [];
+  const groups = new Map();
+  for (const n of names) { const s = schemaOf(n); if (!groups.has(s)) groups.set(s, []); groups.get(s).push(n); }
+  if (groups.size < 2 || st.focus) return autoLayout(names);
+  const outRefs = s => rels.filter(r => schemaOf(r.table) === s && schemaOf(r.parent_table) !== s && groups.has(schemaOf(r.parent_table))).length;
+  const order = [...groups.keys()].sort((a, b) => outRefs(a) - outRefs(b) || a.localeCompare(b));
+  const res = new Map();
+  let x = 0;
+  for (const s of order) {
+    const part = autoLayout(groups.get(s));
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [n, p] of part) { const { w, h } = sizeOf(n); x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x + w); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y + h); }
+    const dx = x - x0, dy = -(y0 + y1) / 2;
+    for (const [n, p] of part) res.set(n, { x: p.x + dx, y: p.y + dy });
+    const label = document.createElement("div");
+    label.className = "cluster"; label.style.setProperty("--sc", schemaColor(s));
+    label.style.left = x + "px"; label.style.top = (y0 + dy - 56) + "px";
+    label.innerHTML = `<span class="dot"></span>${esc(s)}<span class="cnt">${groups.get(s).length}</span>`;
+    world.appendChild(label); clusterLabels.push(label);
+    x += (x1 - x0) + 280;
+  }
+  return res;
+}
+
+function layout({ fit = true } = {}) {
+  const names = visibleNames(), vis = new Set(names);
+  for (const [n, { el }] of nodes) el.style.display = vis.has(n) ? "" : "none";
+  const auto = clusterLayout(names);
+  pos.clear();
+  for (const n of names) pos.set(n, (!st.focus && manual[n]) ? manual[n] : auto.get(n));
+  for (const n of names) place(n);
+  drawEdges();
+  highlight();
+  if (fit) fitView();
+}
+function place(n) { const p = pos.get(n), el = nodes.get(n).el; el.style.left = p.x + "px"; el.style.top = p.y + "px"; }
+
+// ---------------------------------------------------------------- edges
+function anchor(n, col, side) {
+  const p = pos.get(n), nd = nodes.get(n), row = nd.rows.get(col);
+  const y = row && row.offsetParent ? p.y + row.offsetTop + row.offsetHeight / 2 : p.y + nd.head.offsetHeight / 2;
+  return { x: side === "r" ? p.x + nd.el.offsetWidth : p.x, y };
+}
+function edgePath(r) {
+  const c = r.table, p = r.parent_table;
+  const cw = nodes.get(c).el.offsetWidth, pw = nodes.get(p).el.offsetWidth;
+  const pc = pos.get(c), pp = pos.get(p);
+  let cs, ps;
+  if (c === p) { cs = ps = "r"; }
+  else if (pc.x + cw < pp.x) { cs = "r"; ps = "l"; }
+  else if (pp.x + pw < pc.x) { cs = "l"; ps = "r"; }
+  else { cs = ps = (pc.x + cw / 2 <= pp.x + pw / 2) ? "l" : "r"; }
+  const a = anchor(c, r.columns[0], cs), b = anchor(p, r.parent_columns[0], ps);
+  const d1 = cs === "r" ? 1 : -1, d2 = ps === "r" ? 1 : -1;
+  const ax = a.x + d1 * 14, bx = b.x + d2 * 14;
+  const o = cs === ps ? Math.max(46, Math.abs(bx - ax) / 2 + 30) : Math.max(36, Math.abs(bx - ax) / 2);
+  let d = `M${a.x},${a.y}L${ax},${a.y}C${ax + d1 * o},${a.y} ${bx + d2 * o},${b.y} ${bx},${b.y}L${b.x},${b.y}`;
+  // child end: crow's foot for "many", bar for "one"
+  if (/more/.test(r.cardinality || "zero_or_more")) d += `M${a.x + d1 * 11},${a.y}L${a.x},${a.y - 5}M${a.x + d1 * 11},${a.y}L${a.x},${a.y + 5}`;
+  else d += `M${a.x + d1 * 7},${a.y - 5}L${a.x + d1 * 7},${a.y + 5}`;
+  // parent end: bar = exactly one, circle + bar = zero or one
+  d += `M${b.x + d2 * 5},${b.y - 5}L${b.x + d2 * 5},${b.y + 5}`;
+  if (r.parent_cardinality === "zero_or_one") { const cx = b.x + d2 * 11; d += `M${cx - 3},${b.y}a3,3 0 1,0 6,0a3,3 0 1,0 -6,0`; }
+  return d;
+}
+function drawEdges() {
+  rels.forEach((r, i) => {
+    const e = edgeEls[i], on = pos.has(r.table) && pos.has(r.parent_table);
+    e.g.style.display = on ? "" : "none";
+    if (!on) return;
+    const d = edgePath(r);
+    e.vis.setAttribute("d", d); e.hit.setAttribute("d", d);
+  });
+}
+
+// ---------------------------------------------------------------- highlight & search
+function matches(q) {
+  const hits = new Map(); // table -> Set(cols)
+  if (!q) return hits;
+  const s = q.toLowerCase();
+  for (const t of tables) {
+    const cols = new Set(t.columns.filter(c => c.name.toLowerCase().includes(s) || (c.comment || "").toLowerCase().includes(s)).map(c => c.name));
+    if (t.name.toLowerCase().includes(s) || (t.comment || "").toLowerCase().includes(s) || cols.size) hits.set(t.name, cols);
+  }
+  return hits;
+}
+function highlight() {
+  const hits = matches(st.q);
+  let lit = null;
+  if (st.sel) lit = new Set([st.sel, ...neighbors(st.sel)]);
+  else if (st.q) lit = new Set(hits.keys());
+  const litCols = new Map();
+  rels.forEach((r, i) => {
+    const on = !!st.sel && (r.table === st.sel || r.parent_table === st.sel);
+    edgeEls[i].g.classList.toggle("hi", on);
+    edgeEls[i].g.classList.toggle("dim", !!lit && !on);
+    if (on) {
+      (litCols.get(r.table) || litCols.set(r.table, new Set()).get(r.table)).add(r.columns[0]);
+      (litCols.get(r.parent_table) || litCols.set(r.parent_table, new Set()).get(r.parent_table)).add(r.parent_columns[0]);
+    }
+  });
+  for (const [n, nd] of nodes) {
+    nd.el.classList.toggle("dim", !!lit && !lit.has(n));
+    nd.el.classList.toggle("sel", n === st.sel);
+    const lc = litCols.get(n), hc = hits.get(n);
+    for (const [c, row] of nd.rows) {
+      row.classList.toggle("lit", !!lc && lc.has(c));
+      row.classList.toggle("hit", !!hc && hc.has(c));
+    }
+  }
+  renderList(hits);
+}
+
+// ---------------------------------------------------------------- sidebar
+function renderChips() {
+  $("chips").innerHTML = schemas.map(s =>
+    `<button class="chip" data-s="${esc(s)}" aria-pressed="${st.schemas.has(s)}" style="--sc:${schemaColor(s)}"><span class="dot"></span>${esc(s)}</button>`).join("");
+}
+function renderList(hits) {
+  const q = st.q;
+  let html = "";
+  for (const s of schemas) {
+    if (!st.schemas.has(s)) continue;
+    const items = tables.filter(t => schemaOf(t.name) === s && (!q || hits.has(t.name)));
+    if (!items.length) continue;
+    html += `<div class="grp-h" style="--sc:${schemaColor(s)}"><span class="dot"></span>${esc(s)}<span style="margin-left:auto;font-weight:400">${items.length}</span></div>`;
+    for (const t of items) {
+      const hc = hits.get(t.name);
+      const sub = q && hc && hc.size ? `<span class="sub">${[...hc].slice(0, 4).map(esc).join(", ")}${hc.size > 4 ? " …" : ""}</span>` : "";
+      html += `<button class="item${t.name === st.sel ? " active" : ""}" data-n="${esc(t.name)}"><span>${esc(shortOf(t.name))}${sub}</span>${t._isView ? '<span class="tag">VIEW</span>' : ""}<span class="meta">${t.columns.length}</span></button>`;
+    }
+  }
+  $("list").innerHTML = html || `<div class="empty">No tables match “${esc(q)}”.</div>`;
+}
+
+// ---------------------------------------------------------------- detail panel
+const tableLink = n => `<button class="link" data-goto="${esc(n)}">${esc(n)}</button>`;
+function renderDetail() {
+  const t = st.sel && T.get(st.sel);
+  detail.classList.toggle("on", !!t);
+  if (!t) { detail.innerHTML = ""; return; }
+  const s = schemaOf(t.name);
+  const parents = rels.filter(r => r.table === t.name);
+  const children = rels.filter(r => r.parent_table === t.name);
+  let h = `<div class="d-head" style="--sc:${schemaColor(s)}">
+    <div class="d-title"><h2>${esc(shortOf(t.name))}</h2><button class="x" data-close title="Close (Esc)">×</button></div>
+    <div class="d-sub"><span class="sname">${esc(s)}</span><span>${esc((t.type || "").toLowerCase())}</span><span>${t.columns.length} columns</span><span>${parents.length + children.length} relationships</span></div>
+    <div class="d-actions"><button class="btn" data-focus>${st.focus === t.name ? "Focused" : "Focus on related tables"}</button><button class="btn" data-center>Center on canvas</button></div>
+  </div><div class="d-body">`;
+  h += t.comment ? `<p class="d-desc">${esc(t.comment)}</p>` : `<p class="d-desc none">No description. Add one with COMMENT ON TABLE.</p>`;
+
+  h += `<h3>Columns</h3>`;
+  for (const c of t.columns) {
+    const fk = t._fk.get(c.name);
+    const badges = (t._pk.has(c.name) ? '<span class="k pk">PK</span> ' : "") + (fk ? '<span class="k fk">FK</span> ' : "") + (t._uq.has(c.name) ? '<span class="pill">UNIQUE</span>' : "");
+    h += `<div class="dc"><div class="dc-top"><span class="dc-name">${esc(c.name)}</span>${badges}<span class="dc-type">${esc(c.type)}<br><span class="dc-null">${c.nullable ? "nullable" : "not null"}</span></span></div>`;
+    if (fk) h += `<div class="dc-def">→ ${tableLink(fk.parent_table)}.${esc(fk.parent_columns.join(", "))}${fk.virtual ? '<span class="pill">soft</span>' : ""}</div>`;
+    if (c.default != null && c.default !== "") h += `<div class="dc-def">default ${esc(c.default)}</div>`;
+    if (c.comment) h += `<div class="dc-c">${esc(c.comment)}</div>`;
+    h += `</div>`;
+  }
+
+  const relRow = (r, out) => `<div class="rel">${out
+    ? `${esc(r.columns.join(", "))}<span class="arrow">→</span>${tableLink(r.parent_table)}.${esc(r.parent_columns.join(", "))}`
+    : `${tableLink(r.table)}.${esc(r.columns.join(", "))}<span class="arrow">→</span>${esc(r.parent_columns.join(", "))}`}${r.virtual ? '<span class="pill">soft</span>' : ""}</div>`;
+  h += `<h3>References (${parents.length})</h3>` + (parents.length ? parents.map(r => relRow(r, true)).join("") : `<div class="none">None</div>`);
+  h += `<h3>Referenced by (${children.length})</h3>` + (children.length ? children.map(r => relRow(r, false)).join("") : `<div class="none">None</div>`);
+
+  if (t._isView) {
+    const deps = (t.referenced_tables || []).filter(n => T.has(n));
+    if (deps.length) h += `<h3>Depends on</h3>` + deps.map(n => `<div class="rel">${tableLink(n)}</div>`).join("");
+    if (t.def) h += `<h3>Definition</h3><pre class="code">${esc(t.def)}</pre>`;
+  }
+  if (t.indexes.length) {
+    h += `<h3>Indexes (${t.indexes.length})</h3>` + t.indexes.map(i => `<div class="idx-name">${esc(i.name)}</div><pre class="code">${esc(i.def)}</pre>`).join("");
+  }
+  const cons = t.constraints.filter(c => c.type !== "PRIMARY KEY" && c.type !== "FOREIGN KEY");
+  if (cons.length) {
+    h += `<h3>Constraints (${cons.length})</h3>` + cons.map(c => `<div class="idx-name">${esc(c.name)} <span class="pill">${esc(c.type)}</span></div><pre class="code">${esc(c.def)}</pre>`).join("");
+  }
+  if ((t.triggers || []).length) {
+    h += `<h3>Triggers</h3>` + t.triggers.map(tr => `<div class="idx-name">${esc(tr.name)}</div><pre class="code">${esc(tr.def)}</pre>`).join("");
+  }
+  h += `</div>`;
+  detail.innerHTML = h;
+}
+
+// ---------------------------------------------------------------- view
+function applyView() {
+  world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`;
+  const g = 22 * view.k;
+  stage.style.backgroundSize = `${g}px ${g}px`;
+  stage.style.backgroundPosition = `${view.x}px ${view.y}px`;
+  $("zlabel").textContent = Math.round(view.k * 100) + "%";
+}
+function zoomAt(f, cx, cy) {
+  const k = Math.min(2.5, Math.max(0.08, view.k * f)), r = k / view.k;
+  view.x = cx - (cx - view.x) * r; view.y = cy - (cy - view.y) * r; view.k = k; applyView();
+}
+function bbox(names) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const n of names) {
+    const p = pos.get(n), { w, h } = sizeOf(n);
+    x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + w); y1 = Math.max(y1, p.y + h);
+  }
+  return { x0, y0, x1, y1 };
+}
+function fitView(names = [...pos.keys()]) {
+  if (!names.length) return;
+  const b = bbox(names), W = stage.clientWidth, H = stage.clientHeight, pad = 48;
+  view.k = Math.min(1.1, Math.max(0.08, Math.min((W - 2 * pad) / (b.x1 - b.x0), (H - 2 * pad) / (b.y1 - b.y0))));
+  view.x = (W - (b.x1 - b.x0) * view.k) / 2 - b.x0 * view.k;
+  view.y = (H - (b.y1 - b.y0) * view.k) / 2 - b.y0 * view.k;
+  applyView();
+}
+function centerOn(n) {
+  if (!pos.has(n)) return;
+  const p = pos.get(n), { w, h } = sizeOf(n);
+  view.k = Math.max(view.k, 0.75);
+  view.x = stage.clientWidth / 2 - (p.x + w / 2) * view.k;
+  view.y = stage.clientHeight / 2 - (p.y + Math.min(h, stage.clientHeight / view.k * 0.8) / 2) * view.k;
+  applyView();
+}
+
+// ---------------------------------------------------------------- actions
+function select(n, { center = false } = {}) {
+  st.sel = n && T.has(n) ? n : null;
+  if (st.sel && !st.schemas.has(schemaOf(st.sel))) { st.schemas.add(schemaOf(st.sel)); renderChips(); layout({ fit: false }); }
+  if (st.sel && st.focus && !pos.has(st.sel)) { st.focus = null; updateBanner(); layout({ fit: false }); }
+  highlight(); renderDetail();
+  if (st.sel && center) centerOn(st.sel);
+  const hash = st.sel ? "#" + encodeURIComponent(st.sel) : "";
+  if (location.hash !== hash) history.replaceState(null, "", hash || location.pathname + location.search);
+}
+function setFocus(n) {
+  st.focus = n; updateBanner(); layout();
+}
+function updateBanner() {
+  $("banner").classList.toggle("on", !!st.focus);
+  $("bannerText").innerHTML = st.focus ? `Showing <b class="mono">${esc(st.focus)}</b> and its ${neighbors(st.focus).size} related tables` : "";
+}
+function setMode(m) {
+  st.mode = m; manual = loadManual();
+  world.classList.toggle("m-keys", m === "keys"); world.classList.toggle("m-names", m === "names");
+  document.querySelectorAll("#modes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === m));
+  layout();
+}
+
+// ---------------------------------------------------------------- events
+let drag = null;
+stage.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || e.target.closest(".banner")) return;
+  if (e.target.closest(".edge")) return;
+  const tEl = e.target.closest(".tbl");
+  const n = tEl ? tEl.dataset.name : null;
+  drag = { sx: e.clientX, sy: e.clientY, moved: false, n, o: n ? { ...pos.get(n) } : { x: view.x, y: view.y } };
+  stage.setPointerCapture(e.pointerId);
+});
+stage.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  if (!drag.moved) { drag.moved = true; if (drag.n) nodes.get(drag.n).el.classList.add("dragging"); else stage.classList.add("panning"); }
+  if (drag.n) { pos.set(drag.n, { x: drag.o.x + dx / view.k, y: drag.o.y + dy / view.k }); place(drag.n); drawEdges(); }
+  else { view.x = drag.o.x + dx; view.y = drag.o.y + dy; applyView(); }
+});
+const endDrag = () => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  stage.classList.remove("panning");
+  if (d.n) nodes.get(d.n).el.classList.remove("dragging");
+  if (!d.moved) { select(d.n); return; }
+  if (d.n && !st.focus) { manual[d.n] = pos.get(d.n); saveManual(); }
+};
+stage.addEventListener("pointerup", endDrag);
+stage.addEventListener("pointercancel", endDrag);
+stage.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = stage.getBoundingClientRect();
+  if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
+  else if (e.deltaMode === 1) zoomAt(Math.exp(-e.deltaY * 0.08), e.clientX - r.left, e.clientY - r.top);
+  else { view.x -= e.deltaX; view.y -= e.deltaY; applyView(); }
+}, { passive: false });
+
+$("zin").onclick = () => zoomAt(1.2, stage.clientWidth / 2, stage.clientHeight / 2);
+$("zout").onclick = () => zoomAt(1 / 1.2, stage.clientWidth / 2, stage.clientHeight / 2);
+$("fit").onclick = () => fitView();
+$("relayout").onclick = () => { manual = {}; saveManual(); layout(); };
+$("unfocus").onclick = () => { setFocus(null); if (st.sel) centerOn(st.sel); };
+$("modes").onclick = e => { const b = e.target.closest("button"); if (b) setMode(b.dataset.mode); };
+$("chips").onclick = e => {
+  const b = e.target.closest(".chip"); if (!b) return;
+  const s = b.dataset.s;
+  if (st.schemas.has(s) && st.schemas.size > 1) st.schemas.delete(s); else st.schemas.add(s);
+  if (st.sel && !st.schemas.has(schemaOf(st.sel))) { st.sel = null; renderDetail(); }
+  renderChips(); layout();
+};
+$("list").onclick = e => { const b = e.target.closest(".item"); if (b) select(b.dataset.n, { center: true }); };
+$("q").addEventListener("input", e => { st.q = e.target.value.trim(); highlight(); });
+detail.addEventListener("click", e => {
+  const go = e.target.closest("[data-goto]");
+  if (go) { select(go.dataset.goto, { center: true }); return; }
+  if (e.target.closest("[data-close]")) select(null);
+  else if (e.target.closest("[data-focus]")) { setFocus(st.sel); renderDetail(); }
+  else if (e.target.closest("[data-center]")) centerOn(st.sel);
+});
+document.addEventListener("keydown", e => {
+  const inInput = e.target.matches("input, textarea");
+  if (e.key === "Escape") {
+    if (inInput && st.q) { e.target.value = ""; st.q = ""; highlight(); }
+    else if (st.sel) select(null);
+    else if (st.focus) setFocus(null);
+    if (inInput) e.target.blur();
+    return;
+  }
+  if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "/") { e.preventDefault(); $("q").focus(); }
+  else if (e.key === "f") fitView();
+  else if (e.key === "+" || e.key === "=") $("zin").click();
+  else if (e.key === "-") $("zout").click();
+});
+window.addEventListener("hashchange", () => select(decodeURIComponent(location.hash.slice(1)) || null, { center: true }));
+let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => !st.sel && fitView(), 150); });
+
+// ---------------------------------------------------------------- boot
+buildNodes();
+buildEdges();
+renderChips();
+layout();
+if (location.hash.length > 1) select(decodeURIComponent(location.hash.slice(1)), { center: true });
+</script>
+</body>
+</html>

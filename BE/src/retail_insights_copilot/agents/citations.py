@@ -1,0 +1,47 @@
+"""Citation bookkeeping shared by the specialists and the orchestrator.
+
+Every MCP tool result carries a `citation` (what data / which SOP section produced it). The
+collector gives each distinct source a short id ([D1] data, [S1] SOP) that the LLM cites inline;
+the ids are unique across one assistant turn, even when several agents contribute.
+"""
+
+from __future__ import annotations
+
+import json
+
+
+def citation_key(c: dict) -> str:
+    if c.get("kind") == "sop":
+        return f"sop:{c.get('sop_id')}:{c.get('section')}"
+    if c.get("kind") == "kpi":
+        return f"kpi:{c.get('kpi_code')}:{json.dumps(c.get('params', {}), sort_keys=True)}"
+    return f"sql:{' '.join(str(c.get('sql', '')).split())}"
+
+
+class CitationCollector:
+    def __init__(self, prefix: str, start: int = 1):
+        self.prefix, self.next = prefix, start
+        self.items: list[dict] = []
+        self._by_key: dict[str, dict] = {}
+
+    def add(self, citation: dict, agent: str, result: dict | None = None) -> str:
+        key = citation_key(citation)
+        if key in self._by_key:
+            return self._by_key[key]["id"]
+        item = {"id": f"{self.prefix}{self.next}", "agent": agent, **citation}
+        if result and result.get("rows"):
+            item["result"] = result
+        self.next += 1
+        self._by_key[key] = item
+        self.items.append(item)
+        return item["id"]
+
+
+def describe(c: dict) -> str:
+    """One line per source, as shown to the orchestrator LLM."""
+    if c.get("kind") == "sop":
+        return f"[{c['id']}] {c.get('title')} (SOP {c.get('sop_id')} v{c.get('version')})"
+    tables = ", ".join(c.get("tables", []))
+    res = c.get("result") or {}
+    cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""
+    return f"[{c['id']}] {c.get('title')} - tables: {tables}{cols}"

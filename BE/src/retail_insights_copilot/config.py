@@ -1,0 +1,85 @@
+"""All runtime settings, read once from the environment / repo-root .env."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BE_ROOT = Path(__file__).resolve().parents[2]      # .../BE
+REPO_ROOT = BE_ROOT.parent                         # .../retail-insights-copilot
+load_dotenv(REPO_ROOT / ".env")
+
+
+def _int(name: str, default: int) -> int:
+    return int(os.getenv(name, default))
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Postgres (admin = schema owner; agent_ro = least-privilege role used for LLM-generated SQL, RLS applies)
+    pg_host: str = os.getenv("POSTGRES_HOST", "localhost")
+    pg_port: int = _int("POSTGRES_PORT", 5433)
+    pg_db: str = os.getenv("POSTGRES_DB", "retail_copilot")
+    pg_user: str = os.getenv("POSTGRES_USER", "copilot_admin")
+    pg_password: str = os.getenv("POSTGRES_PASSWORD", "")
+    pg_agent_user: str = os.getenv("POSTGRES_AGENT_USER", "copilot_agent_ro")
+    pg_agent_password: str = os.getenv("POSTGRES_AGENT_PASSWORD", "")
+
+    redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6380/0")
+
+    # LLM gateway (OpenAI-compatible; same setup as the ai_engineering project)
+    llm_api_key: str = os.getenv("LLM_GATEWAY_API_KEY", "")
+    llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.llmgateway.io/v1")
+    llm_model: str = os.getenv("LLM_MODEL_ID", "openai/gpt-4.1-mini")
+    embedding_model: str = os.getenv("EMBEDDING_MODEL_ID", "openai/text-embedding-3-small")
+    embedding_dims: int = _int("EMBEDDING_DIMS", 1536)
+
+    # Service-to-service trust (API -> A2A agents -> MCP servers)
+    internal_token: str = os.getenv("INTERNAL_SERVICE_TOKEN", "")
+
+    # Service ports
+    api_port: int = _int("API_PORT", 8010)
+    mcp_tenant_port: int = _int("MCP_TENANT_DATA_PORT", 8101)
+    mcp_sop_port: int = _int("MCP_SOP_PORT", 8102)
+    a2a_data_port: int = _int("A2A_DATA_ANALYST_PORT", 9101)
+    a2a_sop_port: int = _int("A2A_SOP_ADVISOR_PORT", 9102)
+    a2a_viz_port: int = _int("A2A_VIZ_DESIGNER_PORT", 9103)
+
+    # Conversation continuity
+    chat_context_messages: int = _int("CHAT_CONTEXT_MESSAGES", 5)
+    chat_context_ttl_seconds: int = _int("CHAT_CONTEXT_TTL_SECONDS", 5 * 3600)
+
+    # Guardrails
+    sql_row_limit: int = _int("SQL_ROW_LIMIT", 500)
+    sql_timeout_ms: int = _int("SQL_TIMEOUT_MS", 10000)
+
+    @property
+    def mcp_tenant_url(self) -> str:
+        return f"http://127.0.0.1:{self.mcp_tenant_port}/mcp"
+
+    @property
+    def mcp_sop_url(self) -> str:
+        return f"http://127.0.0.1:{self.mcp_sop_port}/mcp"
+
+    @property
+    def a2a_agent_urls(self) -> dict[str, str]:
+        return {"data_analyst": f"http://127.0.0.1:{self.a2a_data_port}",
+                "sop_advisor": f"http://127.0.0.1:{self.a2a_sop_port}",
+                "viz_designer": f"http://127.0.0.1:{self.a2a_viz_port}"}
+
+    def pg_conninfo(self, role: str = "admin", app: str = "retail-insights-copilot") -> str:
+        from psycopg.conninfo import make_conninfo
+
+        user, pw = ((self.pg_user, self.pg_password) if role == "admin"
+                    else (self.pg_agent_user, self.pg_agent_password))
+        return make_conninfo(host=self.pg_host, port=self.pg_port, dbname=self.pg_db,
+                             user=user, password=pw, application_name=app)
+
+
+@lru_cache
+def settings() -> Settings:
+    return Settings()

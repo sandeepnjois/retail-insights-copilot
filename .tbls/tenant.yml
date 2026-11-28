@@ -1,0 +1,13 @@
+# tbls config: tenant schema (client operational data).
+# Regenerate with: scripts/gen_db_docs.sh   (DSN comes from .env via TBLS_DSN)
+name: "retail_copilot · tenant schema"
+docPath: docs/db/tenant
+include:
+  - tenant.*
+er:
+  format: svg
+  comment: true
+  distance: 1
+  hideDef: true
+format:
+  adjust: true

@@ -4,8 +4,10 @@
 # One governed definition per KPI. Intended to become the semantic layer the chat
 # assistant uses (so "conversion" always means the same thing for every user).
 #
-#  * sql      : DuckDB dialect against the silver tables in data/structured/.
-#               Named params: $start_date, $end_date (DATE). Weekly tables are
+#  * sql      : Portable SQL - runs on PostgreSQL (schema `tenant`) and on DuckDB over
+#               the CSVs. Table names are unqualified (Postgres: search_path = tenant).
+#               Named params :start_date, :end_date (DATE); each runner binds them in its
+#               own style ($name for DuckDB, %(name)s for psycopg). Weekly tables are
 #               included when the whole fiscal week falls inside the range.
 #               Every query returns one row per store_id; RLS will later restrict
 #               which store_ids a user can see.
@@ -49,19 +51,19 @@ kpis:
     sql: |
       WITH a AS (
         SELECT store_id, fiscal_week, SUM(net_sales) AS net_sales
-        FROM fact_store_daily GROUP BY ALL)
+        FROM fact_store_daily GROUP BY store_id, fiscal_week)
       SELECT a.store_id,
              ROUND(SUM(a.net_sales), 2)                           AS net_sales,
              ROUND(SUM(p.net_sales_plan), 2)                      AS net_sales_plan,
              ROUND(100.0 * SUM(a.net_sales) / SUM(p.net_sales_plan), 1) AS value
       FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
-      WHERE p.week_start_date >= $start_date AND p.week_end_date <= $end_date
+      WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date
       GROUP BY a.store_id ORDER BY a.store_id
     rollup_sql: |
-      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY ALL)
+      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY store_id, fiscal_week)
       SELECT ROUND(100.0 * SUM(a.ns) / SUM(p.net_sales_plan), 1) AS value
       FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
-      WHERE p.week_start_date >= $start_date AND p.week_end_date <= $end_date
+      WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date
 
   - id: SM_02
     name: Conversion Rate
@@ -88,11 +90,11 @@ kpis:
              SUM(transaction_count) AS transactions,
              ROUND(100.0 * SUM(transaction_count) / SUM(foot_traffic), 1) AS value
       FROM fact_store_daily
-      WHERE business_date BETWEEN $start_date AND $end_date
+      WHERE business_date BETWEEN :start_date AND :end_date
       GROUP BY store_id ORDER BY store_id
     rollup_sql: |
       SELECT ROUND(100.0 * SUM(transaction_count) / SUM(foot_traffic), 1) AS value
-      FROM fact_store_daily WHERE business_date BETWEEN $start_date AND $end_date
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
 
   - id: SM_03
     name: Average Transaction Value (ATV)
@@ -117,13 +119,13 @@ kpis:
     sql: |
       SELECT store_id,
              ROUND(SUM(net_sales) / SUM(transaction_count), 2)  AS value,
-             ROUND(SUM(units_sold)::DOUBLE / SUM(transaction_count), 2) AS upt
+             ROUND(SUM(units_sold)::numeric / SUM(transaction_count), 2) AS upt
       FROM fact_store_daily
-      WHERE business_date BETWEEN $start_date AND $end_date
+      WHERE business_date BETWEEN :start_date AND :end_date
       GROUP BY store_id ORDER BY store_id
     rollup_sql: |
       SELECT ROUND(SUM(net_sales) / SUM(transaction_count), 2) AS value
-      FROM fact_store_daily WHERE business_date BETWEEN $start_date AND $end_date
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
 
   - id: SM_04
     name: Out-of-Stock Rate
@@ -144,12 +146,12 @@ kpis:
              COUNT(*) * 7           AS total_sku_days,
              ROUND(100.0 * SUM(days_out_of_stock) / (COUNT(*) * 7), 1) AS value
       FROM fact_inventory_weekly
-      WHERE week_start_date >= $start_date AND week_end_date <= $end_date
+      WHERE week_start_date >= :start_date AND week_end_date <= :end_date
       GROUP BY store_id ORDER BY store_id
     rollup_sql: |
       SELECT ROUND(100.0 * SUM(days_out_of_stock) / (COUNT(*) * 7), 1) AS value
       FROM fact_inventory_weekly
-      WHERE week_start_date >= $start_date AND week_end_date <= $end_date
+      WHERE week_start_date >= :start_date AND week_end_date <= :end_date
 
   - id: SM_05
     name: Sales per Labor Hour (SPLH)
@@ -175,11 +177,11 @@ kpis:
              ROUND(SUM(scheduled_labor_hours), 1) AS scheduled_hours,
              ROUND(SUM(net_sales) / SUM(actual_labor_hours), 0) AS value
       FROM fact_store_daily
-      WHERE business_date BETWEEN $start_date AND $end_date
+      WHERE business_date BETWEEN :start_date AND :end_date
       GROUP BY store_id ORDER BY store_id
     rollup_sql: |
       SELECT ROUND(SUM(net_sales) / SUM(actual_labor_hours), 0) AS value
-      FROM fact_store_daily WHERE business_date BETWEEN $start_date AND $end_date
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
 
   # -----------------------------------------------------------------------------------
   # DISTRICT MANAGER KPIs
@@ -198,11 +200,11 @@ kpis:
     thresholds: {green: ">= 100.0", amber: "98.0 - 99.9", red: "< 98.0"}
     sop_refs: [SOP-DM-001]
     sql: |
-      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY ALL),
+      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY store_id, fiscal_week),
       s AS (
         SELECT a.store_id, SUM(a.ns) ns, SUM(p.net_sales_plan) pl
         FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
-        WHERE p.week_start_date >= $start_date AND p.week_end_date <= $end_date
+        WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date
         GROUP BY a.store_id)
       SELECT s.store_id, d.store_name,
              ROUND(s.ns, 2) AS net_sales, ROUND(s.pl, 2) AS net_sales_plan,
@@ -211,10 +213,10 @@ kpis:
              RANK() OVER (ORDER BY s.ns / s.pl DESC) AS rank_in_district
       FROM s JOIN dim_store d USING (store_id) ORDER BY s.store_id
     rollup_sql: |
-      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY ALL),
+      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY store_id, fiscal_week),
       s AS (SELECT a.store_id, SUM(a.ns) ns, SUM(p.net_sales_plan) pl
             FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
-            WHERE p.week_start_date >= $start_date AND p.week_end_date <= $end_date GROUP BY a.store_id)
+            WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date GROUP BY a.store_id)
       SELECT ROUND(100.0 * SUM(ns) / SUM(pl), 1) AS value,
              COUNT(*) FILTER (WHERE ns >= pl) AS stores_at_plan, COUNT(*) AS store_count
       FROM s
@@ -239,8 +241,8 @@ kpis:
       WITH a AS (
         SELECT store_id, fiscal_week, SUM(net_sales) ns, SUM(cogs) cogs
         FROM fact_sales_weekly
-        WHERE week_start_date >= $start_date AND week_end_date <= $end_date
-        GROUP BY ALL),
+        WHERE week_start_date >= :start_date AND week_end_date <= :end_date
+        GROUP BY store_id, fiscal_week),
       j AS (SELECT a.*, p.net_sales_plan, p.gross_margin_pct_plan FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week))
       SELECT store_id,
              ROUND(100.0 * (SUM(ns) - SUM(cogs)) / SUM(ns), 2) AS value,
@@ -250,7 +252,7 @@ kpis:
       FROM j GROUP BY store_id ORDER BY store_id
     rollup_sql: |
       SELECT ROUND(100.0 * (SUM(net_sales) - SUM(cogs)) / SUM(net_sales), 2) AS value
-      FROM fact_sales_weekly WHERE week_start_date >= $start_date AND week_end_date <= $end_date
+      FROM fact_sales_weekly WHERE week_start_date >= :start_date AND week_end_date <= :end_date
 
   - id: DM_03
     name: Shrink % of Sales
@@ -269,17 +271,17 @@ kpis:
       WITH sh AS (
         SELECT store_id, SUM(shrink_retail_value) shrink_retail, SUM(shrink_units) shrink_units
         FROM fact_inventory_weekly
-        WHERE week_start_date >= $start_date AND week_end_date <= $end_date GROUP BY store_id),
+        WHERE week_start_date >= :start_date AND week_end_date <= :end_date GROUP BY store_id),
       sa AS (
         SELECT store_id, SUM(net_sales) ns FROM fact_sales_weekly
-        WHERE week_start_date >= $start_date AND week_end_date <= $end_date GROUP BY store_id)
+        WHERE week_start_date >= :start_date AND week_end_date <= :end_date GROUP BY store_id)
       SELECT store_id, sh.shrink_units, ROUND(sh.shrink_retail, 2) AS shrink_retail_value,
              ROUND(100.0 * sh.shrink_retail / sa.ns, 2) AS value
       FROM sh JOIN sa USING (store_id) ORDER BY store_id
     rollup_sql: |
       SELECT ROUND(100.0 *
-        (SELECT SUM(shrink_retail_value) FROM fact_inventory_weekly WHERE week_start_date >= $start_date AND week_end_date <= $end_date) /
-        (SELECT SUM(net_sales) FROM fact_sales_weekly WHERE week_start_date >= $start_date AND week_end_date <= $end_date), 2) AS value
+        (SELECT SUM(shrink_retail_value) FROM fact_inventory_weekly WHERE week_start_date >= :start_date AND week_end_date <= :end_date) /
+        (SELECT SUM(net_sales) FROM fact_sales_weekly WHERE week_start_date >= :start_date AND week_end_date <= :end_date), 2) AS value
 
   - id: DM_04
     name: Labor Cost % of Sales
@@ -300,11 +302,11 @@ kpis:
              ROUND(SUM(net_sales), 2)  AS net_sales,
              ROUND(100.0 * SUM(labor_cost) / SUM(net_sales), 1) AS value
       FROM fact_store_daily
-      WHERE business_date BETWEEN $start_date AND $end_date
+      WHERE business_date BETWEEN :start_date AND :end_date
       GROUP BY store_id ORDER BY store_id
     rollup_sql: |
       SELECT ROUND(100.0 * SUM(labor_cost) / SUM(net_sales), 1) AS value
-      FROM fact_store_daily WHERE business_date BETWEEN $start_date AND $end_date
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
 
   - id: DM_05
     name: Annualized Employee Turnover
@@ -324,18 +326,18 @@ kpis:
       WITH e AS (SELECT * FROM dim_employee WHERE store_id IS NOT NULL),
       c AS (
         SELECT store_id,
-          COUNT(*) FILTER (WHERE hire_date <= $start_date AND (termination_date IS NULL OR termination_date > $start_date)) AS hc_start,
-          COUNT(*) FILTER (WHERE hire_date <= $end_date   AND (termination_date IS NULL OR termination_date > $end_date))   AS hc_end,
-          COUNT(*) FILTER (WHERE termination_date BETWEEN $start_date AND $end_date) AS terminations,
-          COUNT(*) FILTER (WHERE hire_date BETWEEN $start_date AND $end_date)        AS new_hires
+          COUNT(*) FILTER (WHERE hire_date <= :start_date AND (termination_date IS NULL OR termination_date > :start_date)) AS hc_start,
+          COUNT(*) FILTER (WHERE hire_date <= :end_date   AND (termination_date IS NULL OR termination_date > :end_date))   AS hc_end,
+          COUNT(*) FILTER (WHERE termination_date BETWEEN :start_date AND :end_date) AS terminations,
+          COUNT(*) FILTER (WHERE hire_date BETWEEN :start_date AND :end_date)        AS new_hires
         FROM e GROUP BY store_id)
       SELECT *, ROUND(100.0 * terminations / ((hc_start + hc_end) / 2.0)
-                      * 365.0 / (DATE_DIFF('day', $start_date, $end_date) + 1), 0) AS value
+                      * 365.0 / ((:end_date - :start_date) + 1), 0) AS value
       FROM c ORDER BY store_id
     rollup_sql: |
       WITH e AS (SELECT * FROM dim_employee WHERE store_id IS NOT NULL)
-      SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE termination_date BETWEEN $start_date AND $end_date)
-        / ((COUNT(*) FILTER (WHERE hire_date <= $start_date AND (termination_date IS NULL OR termination_date > $start_date))
-          + COUNT(*) FILTER (WHERE hire_date <= $end_date AND (termination_date IS NULL OR termination_date > $end_date))) / 2.0)
-        * 365.0 / (DATE_DIFF('day', $start_date, $end_date) + 1), 0) AS value
+      SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE termination_date BETWEEN :start_date AND :end_date)
+        / ((COUNT(*) FILTER (WHERE hire_date <= :start_date AND (termination_date IS NULL OR termination_date > :start_date))
+          + COUNT(*) FILTER (WHERE hire_date <= :end_date AND (termination_date IS NULL OR termination_date > :end_date))) / 2.0)
+        * 365.0 / ((:end_date - :start_date) + 1), 0) AS value
       FROM e

@@ -1,0 +1,107 @@
+import { useEffect, useState } from 'react'
+import { api } from '../api'
+import type { Block, Step, ToolCallAudit } from '../types'
+
+export const AGENT_NAMES: Record<string, string> = {
+  copilot: 'Copilot',
+  data_analyst: 'Data Analyst',
+  sop_advisor: 'SOP Advisor',
+  viz_designer: 'Visualization Designer',
+}
+const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', sop_advisor: '§', viz_designer: '◔' }
+
+function StatusDot({ status }: { status: Step['status'] | string }) {
+  return <span className={`dot dot-${status === 'success' ? 'done' : status}`} aria-label={status} />
+}
+
+/** Live view: delegation steps (Copilot -> agent) with each agent's MCP tool calls nested under them. */
+export function LiveActivity({ steps, running }: { steps: Step[]; running: boolean }) {
+  const [open, setOpen] = useState(true)
+  useEffect(() => { if (!running) setOpen(false) }, [running])
+  if (!steps.length) {
+    return running ? <div className="activity thinking"><span className="spinner" /> Thinking…</div> : null
+  }
+  const roots = steps.filter((s) => !s.parent_id)
+  const agents = [...new Set(roots.map((s) => s.target).filter(Boolean))] as string[]
+  const toolCount = steps.filter((s) => s.parent_id).length
+  return (
+    <div className={`activity ${running ? 'is-running' : ''}`}>
+      <button type="button" className="activity-head" onClick={() => setOpen(!open)}>
+        {running ? <span className="spinner" /> : <span className="check">✓</span>}
+        <span>
+          {running ? 'Working' : 'Worked'} with {agents.map((a) => AGENT_NAMES[a] ?? a).join(' + ') || 'agents'}
+          <span className="muted"> · {toolCount} tool call{toolCount === 1 ? '' : 's'}</span>
+        </span>
+        <span className="chev">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && (
+        <ol className="steps">
+          {roots.map((r) => (
+            <li key={r.id} className={`step agent-${r.target}`}>
+              <div className="step-row">
+                <StatusDot status={r.status} />
+                <span className="agent-badge">{AGENT_ICON[r.target ?? ''] ?? '•'} {AGENT_NAMES[r.target ?? ''] ?? r.target}</span>
+                <span className="step-label">{r.status === 'running' ? 'working…' : r.status === 'error' ? 'failed' : 'replied'}</span>
+                {r.duration_ms ? <span className="muted small">{(r.duration_ms / 1000).toFixed(1)}s</span> : null}
+              </div>
+              {r.detail && <div className="step-detail">“{r.detail}”</div>}
+              <ul className="substeps">
+                {steps.filter((s) => s.parent_id === r.id).map((s) => (
+                  <li key={s.id} className="substep">
+                    <StatusDot status={s.status} />
+                    <code className="tool">{s.tool}</code>
+                    <span className="step-label">{s.label}</span>
+                    {s.source_ids?.length ? <span className="src-ids">{s.source_ids.join(' ')}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+/** History view: which agents answered (from tool_use blocks); full audit trail on demand. */
+export function HistoryActivity({ blocks, messageId }: { blocks: Block[]; messageId: string }) {
+  const [open, setOpen] = useState(false)
+  const [trace, setTrace] = useState<ToolCallAudit[] | null>(null)
+  const uses = blocks.filter((b) => b.type === 'tool_use') as Extract<Block, { type: 'tool_use' }>[]
+  if (!uses.length) return null
+  const agents = [...new Set(uses.map((u) => u.name.replace(/^ask_/, '')))]
+  const toggle = async () => {
+    setOpen(!open)
+    if (!trace) setTrace(await api.toolCalls(messageId).catch(() => []))
+  }
+  return (
+    <div className="activity">
+      <button type="button" className="activity-head" onClick={toggle}>
+        <span className="check">✓</span>
+        <span>Worked with {agents.map((a) => AGENT_NAMES[a] ?? a.replace(/_/g, ' ')).join(' + ')}</span>
+        <span className="chev">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && (
+        <ul className="audit">
+          {trace === null && <li className="muted">Loading audit trail…</li>}
+          {trace?.length === 0 && <li className="muted">No audit records for this message.</li>}
+          {trace?.map((t) => (
+            <li key={t.tool_use_id} className={`audit-row agent-${t.agent_name}`}>
+              <div className="step-row">
+                <StatusDot status={t.status} />
+                <span className="agent-badge">{AGENT_NAMES[t.agent_name] ?? t.agent_name}</span>
+                <code className="tool">{t.tool_name}</code>
+                <span className="muted small">
+                  {t.row_count != null ? `${t.row_count} rows · ` : ''}{t.duration_ms != null ? `${t.duration_ms} ms` : ''}
+                  {t.data_scope?.length ? ` · scope ${t.data_scope.join(',')}` : ''}
+                </span>
+              </div>
+              {t.sql_text && <details><summary>SQL</summary><pre>{t.sql_text}</pre></details>}
+              {t.error_message && <div className="error-text small">{t.error_message}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}

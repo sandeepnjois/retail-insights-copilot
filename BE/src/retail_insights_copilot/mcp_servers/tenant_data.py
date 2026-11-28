@@ -1,0 +1,283 @@
+"""MCP server: tenant-data. Governed, row-level-secured access to the client's operational data.
+
+Tools (the LLM chooses among them):
+  get_data_catalog  tables, columns, keys and business descriptions (from Postgres COMMENTs)
+  list_kpis         the caller's KPIs with definitions and targets
+  run_kpi           compute a governed KPI (SQL from app.kpi_definitions) for a date range
+  run_kpi_by_week   the same governed KPI, per fiscal week (trends, best/worst weeks)
+  run_sql           run one read-only SELECT written by the agent (guarded + RLS)
+
+Every result carries a `citation` describing exactly what data produced it.
+
+Run:  uv run python -m retail_insights_copilot.mcp_servers.tenant_data     (http://127.0.0.1:8101/mcp)
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import date, timedelta
+
+from retail_insights_copilot.kpis import to_psycopg
+from retail_insights_copilot.mcp_servers.common import (Context, caller, jsonable, new_server, pools,
+                                                        scoped_query, serve, settings)
+from retail_insights_copilot.security.sql_guard import SqlRejected, check_sql
+
+DATA_PERIOD = {"fiscal_year": 2026, "quarter": 3, "fiscal_weeks": "27-39",
+               "start_date": "2026-08-02", "end_date": "2026-10-31",
+               "calendar": "NRF 4-5-4; weeks run Sunday-Saturday. August = wk 27-30, September = wk 31-35, "
+                           "October = wk 36-39."}
+
+mcp = new_server(
+    "tenant-data",
+    instructions="Read-only access to Cascade Ridge Outfitters' retail operational data (sales, traffic, "
+                 "inventory, labor, plan, employees) for the stores the caller may see. Prefer run_kpi for "
+                 "governed KPIs; use get_data_catalog before writing SQL for run_sql.",
+)
+
+_catalog_cache: dict | None = None
+
+
+async def _catalog(ctx: Context) -> dict:
+    global _catalog_cache
+    if _catalog_cache:
+        return _catalog_cache
+    async with pools(ctx).meta.connection() as conn:
+        tables = await (await conn.execute("""
+            SELECT c.relname AS name, obj_description(c.oid, 'pg_class') AS description,
+                   c.relrowsecurity AS store_scoped
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'tenant' AND c.relkind = 'r' AND c.relname NOT LIKE 'sop\\_%%'
+            ORDER BY c.relname""")).fetchall()
+        cols = await (await conn.execute("""
+            SELECT c.relname AS table_name, a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type,
+                   col_description(c.oid, a.attnum) AS description, a.attnotnull AS not_null
+            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'tenant' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+            ORDER BY c.relname, a.attnum""")).fetchall()
+        keys = await (await conn.execute("""
+            SELECT rel.relname AS table_name, con.contype AS kind, pg_get_constraintdef(con.oid) AS definition
+            FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid
+            JOIN pg_namespace n ON n.oid = rel.relnamespace
+            WHERE n.nspname = 'tenant' AND con.contype IN ('p', 'f')""")).fetchall()
+    by_table: dict[str, dict] = {t["name"]: {**t, "columns": [], "primary_key": None, "foreign_keys": []}
+                                 for t in tables}
+    for c in cols:
+        if c["table_name"] in by_table:
+            col = {"name": c["name"], "type": c["type"]}
+            if c["description"]:
+                col["description"] = c["description"]
+            by_table[c["table_name"]]["columns"].append(col)
+    for k in keys:
+        if k["table_name"] in by_table:
+            t = by_table[k["table_name"]]
+            if k["kind"] == "p":
+                t["primary_key"] = k["definition"]
+            else:
+                t["foreign_keys"].append(k["definition"])
+    _catalog_cache = {
+        "schema": "tenant",
+        "dialect": "PostgreSQL 17",
+        "data_period": DATA_PERIOD,
+        "tables": list(by_table.values()),
+        "guidance": [
+            "Tables with store_scoped=true are filtered to the caller's stores automatically (row-level security).",
+            "GRAIN: fact_store_daily = 1 row per store per day (store totals). fact_sales_weekly and "
+            "fact_inventory_weekly = 1 row per store per SKU per week (40 SKUs). fact_sales_plan = 1 row per store "
+            "per week.",
+            "FAN-OUT TRAP: never join fact_sales_weekly / fact_inventory_weekly directly to fact_sales_plan (the plan "
+            "would be summed 40 times). Aggregate actuals to (store_id, fiscal_week) in a CTE first, or use "
+            "fact_store_daily for store totals.",
+            "For a KPI by week, prefer the run_kpi_by_week tool over hand-written SQL.",
+            "Ratios must be ratio-of-sums, e.g. SUM(transaction_count)::numeric / SUM(foot_traffic).",
+            "Out-of-stock rate = SUM(days_out_of_stock) / (COUNT(*) * 7) on fact_inventory_weekly.",
+        ],
+    }
+    return _catalog_cache
+
+
+async def _allowed_tables(ctx: Context) -> set[str]:
+    return {t["name"] for t in (await _catalog(ctx))["tables"]}
+
+
+@mcp.tool()
+async def get_data_catalog(ctx: Context) -> dict:
+    """Describe the tenant database: every table and column with its business meaning, keys and
+    join paths, the data period and SQL guidance. Call this before writing SQL for run_sql."""
+    await caller(ctx)
+    return await _catalog(ctx)
+
+
+@mcp.tool()
+async def list_kpis(ctx: Context) -> dict:
+    """List the caller's KPIs: code, name, definition, formula, unit, direction (higher/lower is better),
+    targets per store and related SOPs. Use the code with run_kpi."""
+    scope = await caller(ctx)
+    async with pools(ctx).meta.connection() as conn:
+        rows = await (await conn.execute("""
+            SELECT d.kpi_code, d.kpi_name, d.description, d.formula, d.unit, d.direction, d.grain,
+                   d.sop_refs, v.kpi_role, v.store_id, v.green_threshold, v.red_threshold, v.display_order
+            FROM app.v_user_kpi_targets v JOIN app.kpi_definitions d USING (kpi_id)
+            WHERE v.user_id = %s AND v.persona_code = %s
+            ORDER BY v.display_order, v.store_id""", (scope.user_id, scope.persona))).fetchall()
+        others = await (await conn.execute("""
+            SELECT kpi_code, kpi_name FROM app.kpi_definitions
+            WHERE is_active AND kpi_code <> ALL(%s) ORDER BY kpi_code""",
+            ([r["kpi_code"] for r in rows],))).fetchall()
+    kpis: dict[str, dict] = {}
+    for r in rows:
+        k = kpis.setdefault(r["kpi_code"], {
+            "kpi_code": r["kpi_code"], "name": r["kpi_name"], "role": r["kpi_role"],
+            "description": r["description"], "formula": r["formula"], "unit": r["unit"],
+            "direction": r["direction"], "grain": r["grain"], "sop_refs": r["sop_refs"], "targets": {}})
+        k["targets"][r["store_id"]] = {"green": jsonable(r["green_threshold"]), "red": jsonable(r["red_threshold"])}
+    return {"persona": scope.persona, "stores": list(scope.stores), "kpis": list(kpis.values()),
+            "other_kpis_available": [dict(o) for o in others],
+            "status_rule": "higher_is_better: >= green is GREEN, < red is RED, else AMBER; "
+                           "lower_is_better: <= green is GREEN, > red is RED, else AMBER."}
+
+
+@mcp.tool()
+async def run_kpi(ctx: Context, kpi_code: str, start_date: date = date(2026, 8, 2),
+                  end_date: date = date(2026, 10, 31)) -> dict:
+    """Compute a governed KPI per store (plus the rollup across the caller's stores) for a date range,
+    with GREEN/AMBER/RED status against target. Weekly KPIs include whole fiscal weeks inside the range.
+
+    Args:
+        kpi_code: e.g. "SM_01" (Net Sales vs Plan) or "DM_03" (Shrink % of Sales). See list_kpis.
+        start_date: first day of the range (default: start of FY2026 Q3, 2026-08-02).
+        end_date: last day of the range (default: end of FY2026 Q3, 2026-10-31).
+    """
+    scope = await caller(ctx)
+    async with pools(ctx).meta.connection() as conn:
+        d = await (await conn.execute("""
+            SELECT kpi_id, kpi_code, kpi_name, unit, direction, evaluate_on, formula, sql_template,
+                   rollup_sql_template, source_tables
+            FROM app.kpi_definitions WHERE kpi_code = %s AND is_active""", (kpi_code.upper(),))).fetchone()
+    if not d:
+        raise ValueError(f"Unknown KPI '{kpi_code}'. Call list_kpis for valid codes.")
+    if start_date > end_date:
+        raise ValueError("start_date must be on or before end_date.")
+    params = {"start_date": start_date, "end_date": end_date}
+    t0 = time.perf_counter()
+    _, rows, _ = await scoped_query(pools(ctx).agent, scope, to_psycopg(d["sql_template"]), params)
+    _, rollup, _ = await scoped_query(pools(ctx).agent, scope, to_psycopg(d["rollup_sql_template"]), params)
+    ms = int((time.perf_counter() - t0) * 1000)
+    field = d["evaluate_on"]
+    async with pools(ctx).meta.connection() as conn:
+        for r in rows:
+            r["status"] = (await (await conn.execute("SELECT app.kpi_status(%s, %s::varchar, %s::numeric) s",
+                           (d["kpi_id"], r["store_id"], r.get(field)))).fetchone())["s"]
+        roll = rollup[0] if rollup else {}
+        if roll.get("value") is not None and len(scope.stores) > 1:
+            roll["status"] = (await (await conn.execute("SELECT app.kpi_status(%s, NULL, %s::numeric) s",
+                              (d["kpi_id"], roll["value"]))).fetchone())["s"]
+    return {
+        "kpi": {"code": d["kpi_code"], "name": d["kpi_name"], "unit": d["unit"], "direction": d["direction"],
+                "formula": d["formula"], "status_evaluated_on": field},
+        "period": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
+        "by_store": rows,
+        "rollup_across_your_stores": roll,
+        "citation": {"kind": "kpi", "kpi_code": d["kpi_code"], "title": f"{d['kpi_code']} {d['kpi_name']}",
+                     "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": to_psycopg(d["sql_template"]),
+                     "params": {k: v.isoformat() for k, v in params.items()}, "row_count": len(rows),
+                     "scope": list(scope.stores), "duration_ms": ms},
+    }
+
+
+FY_START = date(2026, 2, 1)
+
+
+@mcp.tool()
+async def run_kpi_by_week(ctx: Context, kpi_code: str, first_week: int = 27, last_week: int = 39) -> dict:
+    """Compute a governed KPI for each fiscal week (per store, with GREEN/AMBER/RED status). Use this for
+    trends and "which weeks were worst/best" questions.
+
+    Args:
+        kpi_code: e.g. "SM_01". See list_kpis.
+        first_week: first fiscal week (27-39 are loaded; FY2026 Q3).
+        last_week: last fiscal week.
+    """
+    scope = await caller(ctx)
+    if not 1 <= first_week <= last_week <= 53:
+        raise ValueError("Weeks must satisfy 1 <= first_week <= last_week <= 53 (data loaded: 27-39).")
+    async with pools(ctx).meta.connection() as conn:
+        d = await (await conn.execute("""
+            SELECT kpi_id, kpi_code, kpi_name, unit, direction, evaluate_on, sql_template, source_tables
+            FROM app.kpi_definitions WHERE kpi_code = %s AND is_active""", (kpi_code.upper(),))).fetchone()
+        if not d:
+            raise ValueError(f"Unknown KPI '{kpi_code}'. Call list_kpis for valid codes.")
+        th = {r["store_id"]: r for r in await (await conn.execute(
+            "SELECT store_id, green_threshold, red_threshold FROM app.kpi_thresholds WHERE kpi_id = %s",
+            (d["kpi_id"],))).fetchall()}
+
+    def status(store: str, v) -> str | None:
+        t = th.get(store) or th.get(None)
+        if v is None or not t:
+            return None
+        g, r = float(t["green_threshold"]), float(t["red_threshold"])
+        if d["direction"] == "higher_is_better":
+            return "GREEN" if v >= g else "RED" if v < r else "AMBER"
+        return "GREEN" if v <= g else "RED" if v > r else "AMBER"
+
+    sql_text = to_psycopg(d["sql_template"])
+    t0 = time.perf_counter()
+    weeks = []
+    for w in range(first_week, last_week + 1):
+        ws = FY_START + timedelta(days=(w - 1) * 7)
+        _, rows, _ = await scoped_query(pools(ctx).agent, scope, sql_text,
+                                        {"start_date": ws, "end_date": ws + timedelta(days=6)})
+        for r in rows:
+            weeks.append({"fiscal_week": w, "week_start": ws.isoformat(), "store_id": r["store_id"],
+                          "value": r.get("value"), "status": status(r["store_id"], r.get(d["evaluate_on"])),
+                          **{k: v for k, v in r.items() if k not in ("store_id", "value")}})
+    ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "kpi": {"code": d["kpi_code"], "name": d["kpi_name"], "unit": d["unit"], "direction": d["direction"]},
+        "weeks": weeks,
+        "citation": {"kind": "kpi", "kpi_code": d["kpi_code"],
+                     "title": f"{d['kpi_code']} {d['kpi_name']} by fiscal week (wk {first_week}-{last_week})",
+                     "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": sql_text,
+                     "params": {"weeks": f"{first_week}-{last_week}"}, "row_count": len(weeks),
+                     "scope": list(scope.stores), "duration_ms": ms},
+    }
+
+
+@mcp.tool()
+async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
+    """Run ONE read-only PostgreSQL SELECT against the tenant schema and return the rows.
+
+    Row-level security limits results to the caller's stores automatically, so you do not need to
+    filter by store unless the question asks for specific stores. Results are capped (see row_limit).
+    If the query is rejected or fails, read the error, fix the SQL and try again.
+
+    Args:
+        sql: A single SELECT (CTEs allowed). Tables from get_data_catalog; unqualified or tenant.<table>.
+        purpose: One short sentence describing what this query answers (shown to the user).
+    """
+    scope = await caller(ctx)
+    try:
+        checked = check_sql(sql, await _allowed_tables(ctx))
+    except SqlRejected as e:
+        raise ValueError(f"Query rejected: {e}") from e
+    t0 = time.perf_counter()
+    try:
+        cols, rows, truncated = await scoped_query(pools(ctx).agent, scope, checked.sql,
+                                                   limit=settings().sql_row_limit)
+    except Exception as e:  # noqa: BLE001 - surface DB errors to the LLM so it can self-correct
+        msg = getattr(getattr(e, "diag", None), "message_primary", None) or str(e)
+        raise ValueError(f"Query failed in PostgreSQL: {msg}") from e
+    ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
+        "row_limit": settings().sql_row_limit,
+        "citation": {"kind": "sql", "title": purpose, "tables": checked.tables, "sql": checked.sql,
+                     "row_count": len(rows), "scope": list(scope.stores), "duration_ms": ms},
+    }
+
+
+def main() -> None:
+    serve(mcp, settings().mcp_tenant_port)
+
+
+if __name__ == "__main__":
+    main()

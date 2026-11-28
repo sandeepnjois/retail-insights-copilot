@@ -46,7 +46,7 @@ Benchmark: the industry average shrink for specialty retail is about 1.4–1.6% 
 1. High-theft-tier SKUs are merchandised in **locked or alarmed fixtures** or within sight of the
    cash wrap. GPS watches and satellite messengers are kept **behind glass**; associates hand them
    to the customer.
-2. High-theft-tier on-hand is capped at **3.5 weeks of supply** (see SOP-SM-001 §4).
+2. High-theft-tier on-hand is capped at **3.5 weeks of supply** (see SOP-SM-001 Section 4).
 3. Receiving: every carton containing high-theft-tier SKUs is **scan-verified against the ASN**
    before it goes to the floor.
 4. Fitting rooms and footwear benches are kept within associate sight lines at all times.
@@ -63,7 +63,7 @@ Benchmark: the industry average shrink for specialty retail is about 1.4–1.6% 
 | Store shrink amber (1.51–2.00%) for the fiscal month | Shrink action plan in the monthly P&L review; LP self-audit checklist | Store Manager |
 | Store shrink red (> 2.00%) for the fiscal month | **LP store audit within 10 business days**; DM visit; weekly shrink review in WBR | DM + LP Investigator |
 | High-theft-tier shrink > 5.0% | Move SKUs to locked fixtures immediately; review SKU depth with Allocation | Store Manager → DM |
-| Red for 2 consecutive fiscal months | Store goes to Tier 3 (SOP-DM-001 §5); RVP and LP Director informed | District Manager |
+| Red for 2 consecutive fiscal months | Store goes to Tier 3 (SOP-DM-001 Section 5); RVP and LP Director informed | District Manager |
 
 ## 5. Margin Governance
 

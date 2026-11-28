@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, getUser, setUser } from './api'
 import { ChatView } from './components/ChatView'
+import { HelpPanel } from './components/HelpPanel'
 import { Landing } from './components/Landing'
 import { Sidebar } from './components/Sidebar'
 import type { Conversation, DevUser, Me } from './types'
@@ -19,7 +20,17 @@ export default function App() {
   const [cursor, setCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(true)
   const [loadingConvs, setLoadingConvs] = useState(false)
-  const [activeId, setActiveId] = useState<string | null>(null)
+  const [activeId, setActiveIdState] = useState<string | null>(() => location.hash.match(/^#\/c\/([\w-]+)/)?.[1] ?? null)
+  const setActiveId = (id: string | null) => {          // deep link: #/c/<conversation id>
+    setActiveIdState(id)
+    history.replaceState(null, '', id ? `#/c/${id}` : location.pathname)
+  }
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ric.sidebar') === 'collapsed')
+  const [helpOpen, setHelpOpen] = useState(false)
+  const toggleSidebar = () => setCollapsed((c) => {
+    localStorage.setItem('ric.sidebar', c ? 'expanded' : 'collapsed')
+    return !c
+  })
 
   useEffect(() => {
     api.users().then((u) => {
@@ -41,7 +52,7 @@ export default function App() {
   // (Re)load identity + sessions whenever the signed-in persona changes
   useEffect(() => {
     if (!user) return
-    setMe(null); setActiveId(null); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
+    setMe(null); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
     api.me().then(setMe).catch((e) => setError(e.message))
     api.conversations(null, 50, true).then((p) => setPinned(p.items)).catch(() => setPinned([]))
     loadMore(true)
@@ -49,7 +60,7 @@ export default function App() {
   }, [user])
 
   const enter = (u: string) => { setUser(u); setUserState(u) }
-  const signOut = () => { setUser(''); setUserState(''); setMe(null) }
+  const signOut = () => { setUser(''); setUserState(''); setMe(null); setActiveId(null) }
   const all = [...pinned, ...recent]
   const active = all.find((c) => c.conversation_id === activeId)
   const patch = (id: string, p: Partial<Conversation>) => {
@@ -63,11 +74,14 @@ export default function App() {
   if (!me) return <div className="fatal muted">Loading…</div>
 
   return (
-    <div className={`app ${me.access_level === 'DISTRICT' ? 'persona-dm' : 'persona-sm'}`}>
+    <div className={`app ${me.access_level === 'DISTRICT' ? 'persona-dm' : 'persona-sm'} ${collapsed ? 'sidebar-collapsed' : ''}`}>
       <Sidebar
         me={me} pinned={pinned} recent={recent} hasMore={hasMore} loading={loadingConvs}
         loadMore={() => loadMore()} activeId={activeId} onSelect={setActiveId} onNew={() => setActiveId(null)}
         onSwitchPersona={signOut}
+        onHelp={() => setHelpOpen(true)}
+        collapsed={collapsed}
+        onToggleCollapse={toggleSidebar}
         onPin={async (c) => {
           const next = !c.is_pinned
           await api.pinConversation(c.conversation_id, next)
@@ -98,6 +112,7 @@ export default function App() {
           return c ? [{ ...c, last_message_at: new Date().toISOString() }, ...list.filter((x) => x !== c)] : list
         })}
       />
+      {helpOpen && <HelpPanel me={me} onClose={() => setHelpOpen(false)} />}
     </div>
   )
 }

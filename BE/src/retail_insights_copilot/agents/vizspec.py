@@ -129,6 +129,14 @@ def validate_spec(spec: dict, sources: dict[str, list[str]],
         if isinstance(node.get("resolve"), dict) and node["resolve"].get("scale", {}).get("y") == "independent":
             errors.append(f"{path}: dual y-axes are not allowed. Use two charts, or facet/repeat instead.")
 
+    # Presentation belongs to the app theme: drop literal colours the model put on marks
+    for _, node in _walk(s):
+        m = node.get("mark")
+        if isinstance(m, dict):
+            for k in ("color", "fill", "stroke"):
+                if isinstance(m.get(k), str):
+                    m.pop(k)
+
     s = {"$schema": SCHEMA_URL, **s}
     if "facet" not in s and "repeat" not in s and "concat" not in s and "hconcat" not in s and "vconcat" not in s:
         s.setdefault("width", "container")

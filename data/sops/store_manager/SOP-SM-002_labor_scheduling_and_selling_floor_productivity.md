@@ -66,7 +66,7 @@ flagship carries more fixed coverage hours.
 - Overtime above **2% of weekly hours** requires Store Manager approval. Above **5%** requires DM
   approval.
 - Sustained overtime (3+ consecutive weeks) because of open positions → raise a hiring requisition
-  and inform the DM (see SOP-DM-001 §6, people risk).
+  and inform the DM (see SOP-DM-001 Section 6, people risk).
 
 ## 5. Turning Floor Coverage into Conversion and ATV
 
@@ -88,7 +88,7 @@ conversion uplift from assisted selling.
 | Traffic flat, conversion down | OOS, coverage gaps, long checkout queues | Check SM_04 (OOS) and the schedule against traffic by hour |
 | Traffic up, conversion down | Under-coverage at peak, promo browsers | Move hours to the peak; add a cash wrap |
 | Conversion up, ATV down | Promo-driven single-item baskets | Reinforce "Add"; set up bundle displays |
-| SPLH down, sales at plan | Over-scheduling | Rebuild the schedule against the traffic curve (§4.2) |
+| SPLH down, sales at plan | Over-scheduling | Rebuild the schedule against the traffic curve (Section 4.2) |
 
 ## 6. Weekly Review (Store Manager, every Monday)
 1. Compare scheduled against actual labor hours, and actual against budget.

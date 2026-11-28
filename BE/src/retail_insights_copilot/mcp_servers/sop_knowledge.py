@@ -3,12 +3,14 @@
 Tools:
   list_sops        SOP documents the caller may read, with their sections
   search_sops      hybrid semantic + keyword search; returns the best-matching sections
-  get_sop_section  the full text of one section (e.g. SOP-SM-001 §5.4), including subsections
+  get_sop_section  the full text of one section (e.g. SOP-SM-001 Section 5.4), including subsections
 
 Run:  uv run python -m retail_insights_copilot.mcp_servers.sop_knowledge     (http://127.0.0.1:8102/mcp)
 """
 
 from __future__ import annotations
+
+import re
 
 import numpy as np
 
@@ -52,7 +54,7 @@ LIMIT %(k)s
 
 
 def _cite(r: dict) -> dict:
-    sec = f" §{r['section_number']}" if r.get("section_number") else ""
+    sec = f" Section {r['section_number']}" if r.get("section_number") else ""
     return {"kind": "sop", "sop_id": r["sop_id"], "section": r.get("section_number"),
             "title": f"{r['sop_id']}{sec} {r['section_title']}", "heading_path": r["heading_path"],
             "sop_title": r["sop_title"], "version": r.get("version"),
@@ -76,7 +78,7 @@ async def list_sops(ctx: Context) -> dict:
 @mcp.tool()
 async def search_sops(ctx: Context, query: str, top_k: int = 5) -> dict:
     """Find the SOP sections most relevant to a question (semantic + keyword hybrid search).
-    Returns section text with ids you can cite, e.g. "SOP-SM-001 §5.4".
+    Returns section text with ids you can cite, e.g. "SOP-SM-001 Section 5.4".
 
     Args:
         query: A natural-language question or topic, e.g. "what to do when a vendor delay causes out of stocks".
@@ -101,7 +103,7 @@ async def get_sop_section(ctx: Context, sop_id: str, section: str) -> dict:
         section: section number, e.g. "5.4" or "4".
     """
     scope = await caller(ctx)
-    section = section.strip().lstrip("§").rstrip(".")
+    section = re.sub(r"^(section|sec\.?|§)\s*", "", section.strip(), flags=re.I).rstrip(".")
     _, rows, _ = await scoped_query(pools(ctx).agent, scope, """
         SELECT c.sop_id, d.title AS sop_title, d.version, c.section_number, c.section_title, c.heading_path, c.content
         FROM sop_chunks c JOIN sop_documents d USING (sop_id)

@@ -1,7 +1,7 @@
 """SOP ingestion: parse markdown SOPs, chunk by section, embed, store in tenant.sop_*.
 
 Chunking follows the document's own structure, because SOP answers are cited by section
-("SOP-SM-001 §5.4"):
+("SOP-SM-001 Section 5.4"):
   * a `##` section with `###` subsections -> its intro text (if any) + one chunk per subsection
   * a `##` section without subsections    -> one chunk
 Each chunk is embedded together with its document title and heading path, so a section

@@ -22,5 +22,13 @@ export const ThumbDownIcon = ({ size = 15, className }: P) =>
   svg(size, className, <><path d="M7 13V4H4v9h3z" /><path d="M7 13l4 7a2 2 0 0 0 3-1.7V14h5a2 2 0 0 0 2-2.3l-1.2-6A2 2 0 0 0 17.8 4H7" /></>)
 export const TableIcon = ({ size = 15, className }: P) =>
   svg(size, className, <><rect x="3.5" y="5" width="17" height="14" rx="2" /><path d="M3.5 10h17M9.5 10v9" /></>)
+export const HelpIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <><circle cx="12" cy="12" r="9" /><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6" /><path d="M12 17h.01" /></>)
+export const SidebarIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M9.5 4.5v15" /></>)
+export const ExpandIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><path d="M4 9V4h5" /><path d="M20 9V4h-5" /><path d="M4 15v5h5" /><path d="M20 15v5h-5" /></>)
+export const PlusIcon =({ size = 17, className }: P) => svg(size, className, <path d="M12 5v14M5 12h14" />)
+export const CloseIcon = ({ size = 17, className }: P) => svg(size, className, <path d="M6 6l12 12M18 6L6 18" />)
 export const ChartIcon = ({ size = 15, className }: P) =>
   svg(size, className, <><path d="M4 20h16" /><path d="M7 16v-5M12 16V7M17 16v-8" /></>)

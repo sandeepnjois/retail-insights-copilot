@@ -108,6 +108,12 @@ async def me(request: Request, user: User) -> dict:
             "suggestions": SUGGESTIONS.get(persona, [])}
 
 
+@app.get("/api/me/kpi-definitions")
+async def my_kpi_definitions(request: Request, user: User) -> list[dict]:
+    """Help panel: the user's KPIs with definitions, formulas and targets."""
+    return await repo(request).kpi_definitions(user["user_id"], user["default_persona"])
+
+
 @app.get("/api/me/kpis")
 async def my_kpis(request: Request, user: User) -> list[dict]:
     """Pinned KPI scorecard for the welcome screen. The API itself acts as an MCP host here."""

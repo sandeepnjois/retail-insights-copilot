@@ -8,7 +8,7 @@ export const AGENT_NAMES: Record<string, string> = {
   sop_advisor: 'SOP Advisor',
   viz_designer: 'Visualization Designer',
 }
-const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', sop_advisor: '§', viz_designer: '◔' }
+const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', sop_advisor: '❏', viz_designer: '◔' }
 
 function StatusDot({ status }: { status: Step['status'] | string }) {
   return <span className={`dot dot-${status === 'success' ? 'done' : status}`} aria-label={status} />

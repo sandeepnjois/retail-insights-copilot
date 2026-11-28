@@ -1,4 +1,4 @@
-import type { Conversation, DevUser, KpiCard, Me, Message, ToolCallAudit } from './types'
+import type { Conversation, DevUser, KpiCard, KpiDef, Me, Message, ToolCallAudit } from './types'
 
 // Dev "session": the persona the user entered as on the landing page (stand-in for real SSO).
 const SESSION_KEY = 'ric.session'
@@ -36,6 +36,7 @@ export const api = {
   users: () => req<DevUser[]>('/users'),
   me: () => req<Me>('/me'),
   kpis: () => req<KpiCard[]>('/me/kpis'),
+  kpiDefinitions: () => req<KpiDef[]>('/me/kpi-definitions'),
   conversations: (cursor?: string | null, limit = 20, pinned?: boolean) =>
     req<{ items: Conversation[]; next_cursor: string | null }>(
       `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}` +

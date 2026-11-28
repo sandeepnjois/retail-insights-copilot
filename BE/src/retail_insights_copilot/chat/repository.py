@@ -128,6 +128,35 @@ class ChatRepository:
                 ORDER BY uk.display_order""", (user_id, persona_code))).fetchall()
         return [dict(r) for r in rows]
 
+    async def kpi_definitions(self, user_id: str, persona_code: str) -> list[dict]:
+        """The user's KPIs with definition, formula, unit, direction and targets (per store when they differ)."""
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute("""
+                SELECT DISTINCT ON (uk.display_order) d.kpi_code, d.kpi_name, d.description, d.formula, d.unit,
+                       d.direction, d.grain, d.evaluate_on, d.source_tables, d.sop_refs, uk.kpi_role, uk.is_pinned,
+                       uk.display_order
+                FROM app.user_kpis uk JOIN app.kpi_definitions d USING (kpi_id)
+                JOIN app.personas p ON p.persona_id = uk.persona_id
+                WHERE uk.user_id = %s AND p.persona_code = %s AND uk.is_visible
+                ORDER BY uk.display_order""", (user_id, persona_code))).fetchall()
+            targets = await (await conn.execute("""
+                SELECT kpi_code, store_id, green_threshold, red_threshold FROM app.v_user_kpi_targets
+                WHERE user_id = %s AND persona_code = %s ORDER BY kpi_code, store_id""",
+                (user_id, persona_code))).fetchall()
+        by_kpi: dict[str, list[dict]] = {}
+        for t in targets:
+            by_kpi.setdefault(t["kpi_code"], []).append(
+                {"store_id": t["store_id"], "green": float(t["green_threshold"]), "red": float(t["red_threshold"])})
+        out = []
+        for r in rows:
+            ts = by_kpi.get(r["kpi_code"], [])
+            uniform = len({(t["green"], t["red"]) for t in ts}) <= 1
+            out.append({**{k: v for k, v in r.items() if k != "display_order"},
+                        "unit": "bps" if r["evaluate_on"] == "variance_bps" else r["unit"],
+                        "targets": ([{"store_id": None, "green": ts[0]["green"], "red": ts[0]["red"]}] if ts and uniform
+                                    else ts)})
+        return out
+
     # -- conversations -----------------------------------------------------------------------
     async def list_conversations(self, user_id: str, limit: int = 20, cursor: str | None = None,
                                  pinned: bool | None = None) -> dict:

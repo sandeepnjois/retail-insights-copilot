@@ -31,7 +31,7 @@ seasonal SKUs until they are formally exited through a clearance event.
 | **OOS Rate (KPI SM_04)** | OOS SKU-days ÷ total SKU-days × 100. |
 | **Weeks of Supply (WOS)** | End on-hand units ÷ forecast weekly unit sales. |
 | **Phantom inventory** | System shows on-hand > 0 but no units can be found. Must be corrected via cycle count. |
-| **Gap scan** | Handheld scan of empty or low pegs and shelves, done at the times set in §5.2. |
+| **Gap scan** | Handheld scan of empty or low pegs and shelves, done at the times set in Section 5.2. |
 
 ## 4. Standards & Thresholds
 
@@ -61,7 +61,7 @@ pegs and shelves must be filled to at least 50% capacity at store open.
   (`NO-STOCK`, `IN-TRANSIT`, `DAMAGED`, `LOCATION-ERROR`).
 
 ### 5.3 Weekly — Replenishment review (Monday)
-1. Review the **OOS Rate** for last week by category against §4.
+1. Review the **OOS Rate** for last week by category against Section 4.
 2. For any SKU with WOS < 2.0, confirm that an open order exists (`on_order_units > 0`). If no order
    exists, raise a manual replenishment request to the Allocation team by **Tuesday 12:00**.
 3. For any SKU that was OOS **3 or more days** last week, document the root cause in the weekly
@@ -79,7 +79,7 @@ When Merchandising or Allocation announces a supply disruption (vendor delay, DC
 4. **Ship-to-home:** offer ship-from-DC or transfer from another store for any customer who asks
    for an OOS item. Log each one as a `SAVE` in the POS.
 5. **Price adjustments are not a recovery tool.** Service-recovery discounts above the store's
-   standard authority (see SOP-DM-002 §5.3) require DM approval. Recovering a sale with a discount
+   standard authority (see SOP-DM-002 Section 5.3) require DM approval. Recovering a sale with a discount
    swaps a lost-sales problem for a margin problem.
 6. Report the expected impact on Net Sales vs Plan in the next weekly business review (WBR).
 
@@ -96,7 +96,7 @@ When Merchandising or Allocation announces a supply disruption (vendor delay, DC
   replenishment review.
 - **Inventory Specialist** — does the gap scans, cycle counts and receiving, and keeps the
   replenishment log.
-- **Department Leads** — keep their department's floor presentation at the standards in §4.
+- **Department Leads** — keep their department's floor presentation at the standards in Section 4.
 - **District Manager** — reviews OOS in the WBR and escalates systemic issues to Merchandising.
 
 ## 7. Records
@@ -105,6 +105,6 @@ The replenishment log, cycle count results and gap-scan exceptions are kept for 
 ## 8. Revision History
 | Version | Date | Change |
 |---|---|---|
-| 3.2 | 2026-03-01 | Added §5.4.5. Discounts are not a recovery tool. |
+| 3.2 | 2026-03-01 | Added Section 5.4.5. Discounts are not a recovery tool. |
 | 3.1 | 2025-08-15 | Weekend gap-scan cadence increased to 3 per day. |
 | 3.0 | 2024-02-01 | OOS definition expanded to include on-shelf gaps. |

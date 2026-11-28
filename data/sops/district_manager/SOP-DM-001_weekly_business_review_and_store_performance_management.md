@@ -40,7 +40,7 @@ always **ratios of sums**, never an average of store percentages.
 | DM_05 Annualized Turnover | ≤ 60% | 61 – 90% | > 90% |
 
 Store operating KPIs (conversion, ATV, OOS, SPLH) are reviewed **as drivers** of the
-results above, using the store-specific targets in SOP-SM-002 §3 and SOP-SM-001 §4.
+results above, using the store-specific targets in SOP-SM-002 Section 3 and SOP-SM-001 Section 4.
 
 ## 4. WBR Agenda (Store 1:1)
 1. **Results (5 min):** Net sales vs plan for the week and quarter-to-date, and the store's rank
@@ -71,7 +71,7 @@ Each store is assigned a tier at every WBR from its **rolling 4-week** results.
 A store remains in Tier 3 for at least 4 weeks after it meets Tier 2 criteria again.
 
 ### 5.1 Store Performance Improvement Plan (PIP)
-- Root cause analysis for every red KPI, built on the WBR driver tree (§4).
+- Root cause analysis for every red KPI, built on the WBR driver tree (Section 4).
 - **30/60/90-day** milestones with measurable targets.
 - Weekly progress check in the WBR. Escalate to the RVP if the 30-day milestone is missed.
 - A store PIP is not an individual disciplinary action. Individual performance management follows
@@ -87,7 +87,7 @@ A store remains in Tier 3 for at least 4 weeks after it meets Tier 2 criteria ag
 - Sustained overtime caused by vacancies is reviewed together with Labor Cost % (DM_04).
 
 ## 7. Supply-Driven Misses
-When a sales miss is caused by a documented vendor or DC disruption (see SOP-SM-001 §5.4):
+When a sales miss is caused by a documented vendor or DC disruption (see SOP-SM-001 Section 5.4):
 - The DM quantifies the lost sales (affected SKUs × expected demand) in the District WBR.
 - The miss is still reported against plan. **Plans are not re-based in season.**
 - The store is assessed on its **recovery execution**: substitution, ship-to-home saves, size-run

@@ -88,6 +88,21 @@ export interface DevUser {
   kpis: string[]
 }
 
+export interface KpiDef {
+  kpi_code: string
+  kpi_name: string
+  description: string
+  formula: string
+  unit: 'percent' | 'usd' | 'bps' | 'count' | 'ratio'
+  direction: 'higher_is_better' | 'lower_is_better'
+  grain: string
+  source_tables: string[]
+  sop_refs: string[]
+  kpi_role: 'primary' | 'driver'
+  is_pinned: boolean
+  targets: { store_id: string | null; green: number; red: number }[]
+}
+
 export interface KpiCard {
   kpi_code: string
   name: string

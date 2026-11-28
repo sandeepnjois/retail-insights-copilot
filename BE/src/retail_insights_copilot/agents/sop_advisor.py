@@ -23,13 +23,13 @@ How to work:
    something, say so plainly; never fill gaps with general retail advice.
 
 Report format: short bullets with what is required, by whom and by when. Name the section
-(e.g. "SOP-SM-001 §5.4") and cite the source_id from the tool result in brackets, e.g.
+(e.g. "SOP-SM-001 Section 5.4") and cite the source_id from the tool result in brackets, e.g.
 "consolidate the size run onto a single fixture [S2]"."""
 
 LABELS = {
     "list_sops": lambda a: "Listing available SOPs",
     "search_sops": lambda a: f"Searching SOPs: “{a.get('query', '')}”",
-    "get_sop_section": lambda a: f"Reading {a.get('sop_id', 'SOP')} §{a.get('section', '')}",
+    "get_sop_section": lambda a: f"Reading {a.get('sop_id', 'SOP')} Section {a.get('section', '')}",
 }
 
 SPEC = Specialist(

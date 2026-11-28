@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Conversation, Me } from '../types'
-import { BackIcon, PinIcon } from './Icons'
+import { BackIcon, HelpIcon, PinIcon, PlusIcon, SidebarIcon } from './Icons'
 
 function group(c: Conversation): string {
   const t = new Date(c.last_message_at ?? c.created_at)
@@ -125,6 +125,9 @@ export function Sidebar(props: {
   onRename: (c: Conversation, title: string) => void
   onDelete: (c: Conversation) => void
   onSwitchPersona: () => void
+  onHelp: () => void
+  collapsed: boolean
+  onToggleCollapse: () => void
 }) {
   const { recent, pinned, hasMore, loading, loadMore, me } = props
   const listRef = useRef<HTMLDivElement>(null)
@@ -148,20 +151,55 @@ export function Sidebar(props: {
               onRename={(t) => props.onRename(c, t)} onAskDelete={() => setConfirm(c)} />
   )
 
+  const back = (
+    <button type="button" className="icon-btn back" onClick={props.onSwitchPersona} title="Back to profiles"
+            aria-label="Back to profiles"><BackIcon /></button>
+  )
+  const toggle = (
+    <button type="button" className="icon-btn" onClick={props.onToggleCollapse}
+            title={props.collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={props.collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!props.collapsed}>
+      <SidebarIcon />
+    </button>
+  )
+  const help = (
+    <button type="button" className="icon-btn" onClick={props.onHelp} title="KPI guide" aria-label="KPI guide">
+      <HelpIcon />
+    </button>
+  )
+  const avatar = <span className={`account-avatar ${isDm ? 'dm' : 'sm'}`} title={me.display_name}>{initials(me.display_name)}</span>
+
+  if (props.collapsed) {
+    return (
+      <aside className={`sidebar is-collapsed ${isDm ? 'theme-dm' : 'theme-sm'}`}>
+        <div className="rail">
+          {back}
+          {toggle}
+          <button type="button" className="icon-btn" onClick={props.onNew} title="New chat" aria-label="New chat">
+            <PlusIcon />
+          </button>
+          <div className="rail-spacer" />
+          {help}
+          {avatar}
+        </div>
+      </aside>
+    )
+  }
+
   let lastGroup = ''
   return (
     <aside className={`sidebar ${isDm ? 'theme-dm' : 'theme-sm'}`}>
       <div className="brand">
-        <button type="button" className="back" onClick={props.onSwitchPersona} title="Back to profiles"
-                aria-label="Back to profiles"><BackIcon /></button>
+        {back}
         <span className="logo">◆</span>
-        <div>
+        <div className="brand-text">
           <div className="brand-name">Retail Insights Copilot</div>
           <div className="brand-sub">Cascade Ridge Outfitters</div>
         </div>
+        {toggle}
       </div>
 
-      <button type="button" className="new-chat" onClick={props.onNew}>＋ New chat</button>
+      <button type="button" className="new-chat" onClick={props.onNew}><PlusIcon size={15} /> New chat</button>
 
       <div className="conv-list" ref={listRef}>
         {pinned.length > 0 && <div className="conv-group">Pinned</div>}
@@ -180,11 +218,12 @@ export function Sidebar(props: {
       </div>
 
       <div className="account">
-        <span className={`account-avatar ${isDm ? 'dm' : 'sm'}`}>{initials(me.display_name)}</span>
+        {avatar}
         <div className="account-who">
           <div className="account-name">{me.display_name}</div>
-          <div className="muted small">{me.personas[0]?.display_name} · {me.stores.map((s) => s.store_id).join(', ')}</div>
+          <div className="account-role">{me.personas[0]?.display_name}</div>
         </div>
+        {help}
       </div>
 
       {confirm && (

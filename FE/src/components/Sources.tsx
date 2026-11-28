@@ -41,7 +41,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
                   className={`source ${isSop ? 'source-sop' : 'source-data'} ${highlight === id ? 'is-hl' : ''} ${c.cited === false ? 'is-uncited' : ''}`}>
                 <div className="source-top">
                   {c.id && <span className={`cite cite-${c.id[0]}`}>{c.id}</span>}
-                  <span className="source-title">{c.title ?? `${c.source} §${c.section}`}</span>
+                  <span className="source-title">{(c.title ?? `${c.source} Section ${c.section}`).replace(/§\s?/g, 'Section ')}</span>
                   {c.agent && <span className="muted small">via {AGENT_NAMES[c.agent] ?? c.agent}</span>}
                 </div>
                 {isSop ? (

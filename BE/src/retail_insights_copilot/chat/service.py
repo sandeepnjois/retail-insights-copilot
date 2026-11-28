@@ -6,6 +6,9 @@
                   ─► persist final message + citations + tool-call audit ─► update Redis window
                   ─► auto-title on the first exchange ─► release lock
 
+Each turn is one MLflow trace (root span `chat_turn`; see observability.py). Its id is saved on the
+assistant message as metadata.trace_id, which links the admin screen and feedback to the trace.
+
 The turn runs as a background task feeding a queue; the SSE response only *observes* it. If the
 browser disconnects mid-answer the turn still completes and is saved (as ChatGPT and Claude do).
 """
@@ -14,10 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import time
 from collections.abc import AsyncIterator
 
+from retail_insights_copilot import observability as obs
 from retail_insights_copilot.chat.context_cache import ConversationContext
 from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.config import settings
@@ -32,6 +37,13 @@ class TurnRejected(Exception):
     def __init__(self, status: int, detail: str):
         super().__init__(detail)
         self.status, self.detail = status, detail
+
+
+def clean_title(raw: str) -> str:
+    """A title is one short plain line: drop code fences/blocks and anything after them, quotes, markdown."""
+    t = raw.split("```", 1)[0].strip().splitlines()[0] if raw.strip() else ""
+    t = re.sub(r"[`*_#>\"]", "", t).strip(" .:-")
+    return t[:80]
 
 
 def sse(event: str, data: dict) -> str:
@@ -82,6 +94,16 @@ class ChatService:
 
     async def _run(self, user: dict, conv: dict, text: str, parent_message_id: str | None, emit, lock: str) -> None:
         cid, persona = conv["conversation_id"], conv["persona_code"]
+        with obs.span("chat_turn", "AGENT", inputs={"question": text},
+                      attributes={"conversation_id": cid, "user.username": user["username"], "user.persona": persona,
+                                  "user.stores": ",".join(s["store_id"] for s in user["stores"])}) as root:
+            obs.tag_trace(session_id=cid, user=user["username"], request_preview=text[:300],
+                          tags={"persona": persona, "conversation_id": cid, "user_id": user["user_id"]})
+            await self._turn(user, conv, text, parent_message_id, emit, lock, root)
+
+    async def _turn(self, user: dict, conv: dict, text: str, parent_message_id: str | None, emit, lock: str,
+                    root) -> None:
+        cid, persona = conv["conversation_id"], conv["persona_code"]
         t0 = time.perf_counter()
         assistant = None
         try:
@@ -97,7 +119,9 @@ class ChatService:
                                       user_msg["message_id"])
             assistant = await self.repo.insert_message(
                 cid, user_msg["message_id"], "assistant", [], status="streaming", model=settings().llm_model,
-                metadata={"context_source": window.source, "context_messages": len(window.messages)})
+                metadata={"context_source": window.source, "context_messages": len(window.messages),
+                          **({"trace_id": root.trace_id} if root.trace_id else {})})
+            obs.tag_trace(tags={"message_id": assistant["message_id"]})
             await emit("turn.started", {"conversation_id": cid, "user_message": user_msg,
                                         "assistant_message_id": assistant["message_id"],
                                         "context": {"source": window.source, "messages": len(window.messages),
@@ -118,6 +142,11 @@ class ChatService:
                 metadata={"agents": agents, "llm_calls": result.usage.get("llm_calls", 0),
                           "citations": len(result.citations), "charts": len(result.charts)})
             await self.repo.insert_tool_calls(assistant["message_id"], result.tool_calls)
+            root.set_outputs({"answer": result.answer, "stop_reason": result.stop_reason, "agents": agents,
+                              "sources": [c["id"] for c in result.citations],
+                              "cited": [c["id"] for c in result.citations if c.get("cited")],
+                              "charts": [c.get("title") for c in result.charts], "usage": result.usage})
+            obs.tag_trace(response_preview=result.answer[:300])
             await self.context.append(cid, {"id": final["message_id"], "role": "assistant", "text": result.answer},
                                       final["message_id"])
             await emit("answer.completed", {"message": final})
@@ -128,6 +157,7 @@ class ChatService:
                 await emit("conversation.title", {"conversation_id": cid, "title": title})
         except Exception as e:  # noqa: BLE001
             log.exception("turn failed in conversation %s", cid)
+            obs.fail(root, e)
             if assistant:
                 await self.repo.complete_message(
                     assistant["message_id"],
@@ -148,7 +178,6 @@ class ChatService:
                 messages=[{"role": "system", "content": "Write a 3-6 word title for this chat. No quotes, no "
                                                         "trailing punctuation. Title case."},
                           {"role": "user", "content": f"Question: {question}\nAnswer: {answer[:600]}"}])
-            title = (r.choices[0].message.content or "").strip().strip('"').strip()
-            return title[:80] or question[:60]
+            return clean_title(r.choices[0].message.content or "") or question[:60]
         except Exception:  # noqa: BLE001
             return question[:60]

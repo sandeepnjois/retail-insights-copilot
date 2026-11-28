@@ -1,0 +1,146 @@
+# Retail Insights Copilot - developer commands
+#
+# First time:   make setup        (env file, Python + Node deps)
+#               make infra db     (Postgres + Redis, load tenant data + SOPs + app schema)
+# Every day:    make up           (infra + all backend services + UI; Ctrl-C stops the app)
+#               make stop         (stop app processes; `make infra-down` stops containers too)
+#
+# `make help` lists everything.
+
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+ROOT   := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+BE     := $(ROOT)/BE
+FE     := $(ROOT)/FE
+API    ?= http://127.0.0.1:8010
+MLFLOW ?= http://127.0.0.1:5050
+UI     ?= http://localhost:5173
+USER_  ?= daniel.okafor
+Q      ?= How did my store do against plan last quarter?
+
+# Process patterns for `make stop` (this repo's processes only)
+BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_copilot)
+FE_PROCS := $(FE)/node_modules/.bin/vite
+
+.PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo data validate \
+        up backend frontend stop restart status health chat mlflow ui-build docs logs-db psql redis-cli clean
+
+help: ## Show this help
+	@printf "\nRetail Insights Copilot\n\n"
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
+	@printf "\nFirst run:  make setup && make infra db && make up\n\n"
+
+# ---------------------------------------------------------------------------------------------
+# Setup
+# ---------------------------------------------------------------------------------------------
+setup: env deps ## First-time setup: .env + Python (uv) + Node dependencies
+
+env: ## Create .env from .env.example if missing (then fill in secrets)
+	@if [ -f $(ROOT)/.env ]; then echo ".env exists"; else \
+	  cp $(ROOT)/.env.example $(ROOT)/.env; \
+	  echo "Created .env from .env.example - set POSTGRES_PASSWORD, POSTGRES_AGENT_PASSWORD,"; \
+	  echo "INTERNAL_SERVICE_TOKEN and LLM_GATEWAY_API_KEY before continuing."; fi
+
+deps: ## Install backend (uv) and frontend (npm) dependencies
+	cd $(BE) && uv sync
+	cd $(FE) && npm install
+
+# ---------------------------------------------------------------------------------------------
+# Infrastructure (Docker): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow (agent traces) on :5050
+# ---------------------------------------------------------------------------------------------
+infra: ## Start Postgres + Redis + MLflow containers and wait until healthy
+	cd $(ROOT) && docker compose up -d --wait
+
+infra-down: ## Stop the containers (data is kept)
+	cd $(ROOT) && docker compose down
+
+infra-reset: ## Delete containers AND the Postgres volume (asks first); re-run `make db` after
+	@read -p "This deletes all Postgres data, including chat history. Type 'yes' to continue: " a; \
+	  [ "$$a" = "yes" ] && cd $(ROOT) && docker compose down -v || echo "Cancelled."
+
+# ---------------------------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------------------------
+db: db-tenant db-app ## Load everything: tenant data + SOP embeddings + RLS, then app schema + seeds
+
+db-tenant: ## (Re)load tenant schema: CSVs, SOP knowledge base (embeddings), RLS + agent role
+	cd $(BE) && uv run python scripts/load_tenant_data.py
+
+db-app: ## Migrate + seed the app schema (non-destructive; keeps chat history)
+	cd $(BE) && uv run python scripts/load_app_data.py
+
+db-demo: ## Same as db-app, plus (re)create the demo conversations
+	cd $(BE) && uv run python scripts/load_app_data.py --demo
+
+data: ## Regenerate the synthetic CSV dataset (deterministic) and validate it
+	cd $(BE) && uv run python scripts/generate_data.py && uv run python scripts/validate_data.py
+
+validate: ## Integrity checks + KPI scorecard over the CSVs
+	cd $(BE) && uv run python scripts/validate_data.py
+
+# ---------------------------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------------------------
+up: infra ## Start infra, all backend services and the UI together (Ctrl-C stops the app)
+	@$(MAKE) --no-print-directory stop >/dev/null 2>&1 || true
+	@echo "Starting backend services and UI ... (Ctrl-C to stop)"
+	@trap 'kill 0' INT TERM EXIT; \
+	  (cd $(BE) && uv run python scripts/run_backend.py) & \
+	  for i in $$(seq 1 120); do curl -sf $(API)/api/health >/dev/null && break; sleep 0.5; done; \
+	  (cd $(FE) && npm run dev -- --clearScreen false) & \
+	  sleep 2; printf "\n  UI      \033[1m$(UI)\033[0m  (Platform Admin tile = governance screen)\n  API     $(API)/api/health\n  MLflow  $(MLFLOW)  (agent traces)\n\n"; \
+	  wait
+
+backend: ## Run only the backend (2 MCP servers, 3 A2A agents, API) in the foreground
+	cd $(BE) && uv run python scripts/run_backend.py
+
+frontend: ## Run only the UI dev server (Vite) in the foreground
+	cd $(FE) && npm run dev
+
+stop: ## Stop backend services and the UI dev server started from this repo
+	-@pkill -f "$(BE_PROCS)" && echo "backend stopped" || echo "backend not running"
+	-@pkill -f "$(FE_PROCS)" && echo "UI stopped" || echo "UI not running"
+
+restart: stop ## Restart everything (same as `make up`)
+	@$(MAKE) --no-print-directory up
+
+status: ## Show containers, service ports and API health
+	@cd $(ROOT) && docker compose ps --format '  {{.Name}}  {{.Status}}' 2>/dev/null || true
+	@for p in 5050:mlflow 8101:mcp-tenant 8102:mcp-sop 9101:a2a-data 9102:a2a-sop 9103:a2a-viz 8010:api 5173:ui; do \
+	  port=$${p%%:*}; name=$${p##*:}; \
+	  if lsof -nP -iTCP:$$port -sTCP:LISTEN >/dev/null 2>&1; then s="\033[32mup\033[0m"; else s="\033[31mdown\033[0m"; fi; \
+	  printf "  %-11s :%-5s $$s\n" $$name $$port; done
+	@printf "  health      "; curl -s $(API)/api/health || echo "API not reachable"; echo
+
+health: ## Call the API health endpoint
+	@curl -s $(API)/api/health; echo
+
+chat: ## Ask a question from the terminal: make chat Q="..." USER_=laura.mitchell
+	cd $(BE) && uv run python scripts/chat_cli.py --user $(USER_) "$(Q)"
+
+mlflow: ## Open the MLflow UI (one trace per chat turn, across all agents and MCP servers)
+	@curl -sf $(MLFLOW)/health >/dev/null || { echo "MLflow is not running - start it with: make infra"; exit 1; }
+	open $(MLFLOW) 2>/dev/null || echo "MLflow UI: $(MLFLOW)"
+
+# ---------------------------------------------------------------------------------------------
+# Tools
+# ---------------------------------------------------------------------------------------------
+ui-build: ## Type-check and build the UI for production (FE/dist)
+	cd $(FE) && npm run build
+
+docs: ## Regenerate schema docs (docs/db) from the live database
+	cd $(ROOT) && scripts/gen_db_docs.sh
+
+psql: ## Open psql in the Postgres container
+	docker exec -it ric-postgres sh -c 'psql -U $$POSTGRES_USER -d $$POSTGRES_DB'
+
+redis-cli: ## Open redis-cli in the Redis container
+	docker exec -it ric-redis redis-cli
+
+logs-db: ## Follow Postgres and Redis container logs
+	cd $(ROOT) && docker compose logs -f
+
+clean: ## Remove build outputs and caches (keeps .env, data and containers)
+	rm -rf $(FE)/dist
+	find $(BE) -name __pycache__ -type d -prune -exec rm -rf {} +

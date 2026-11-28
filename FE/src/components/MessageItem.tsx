@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { api } from '../api'
 import type { ChartBlock, CitationBlock, Message, Step } from '../types'
 import { HistoryActivity, LiveActivity } from './AgentActivity'
 import { Chart } from './Chart'
-import { CheckIcon, CopyIcon, ThumbDownIcon, ThumbUpIcon } from './Icons'
+import { CheckIcon, CopyIcon, SpeakerIcon, StopIcon, ThumbDownIcon, ThumbUpIcon } from './Icons'
+import { recording, speaker } from '../voice'
 import { Markdown } from './Markdown'
 import { Sources } from './Sources'
 
@@ -18,6 +19,26 @@ export function UserMessage({ message }: { message: Message }) {
   )
 }
 
+/** Read-aloud toggle for one answer (one shared player across the app). */
+function ReadAloud({ messageId, root }: { messageId: string; root: RefObject<HTMLDivElement | null> }) {
+  const [state, setState] = useState<'idle' | 'loading' | 'playing'>('idle')
+  const [dictating, setDictating] = useState(recording.active)       // mic in use -> no read-aloud
+  useEffect(() => speaker.subscribe((id, s) => setState(id === messageId ? s : 'idle')), [messageId])
+  useEffect(() => recording.subscribe(setDictating), [])
+  const active = state !== 'idle'
+  return (
+    <>
+    <button type="button" className={`icon-btn ${active ? 'on' : ''}`}
+            title={dictating && !active ? 'Finish dictation to read aloud' : active ? 'Stop reading' : 'Read aloud'} aria-label={active ? 'Stop reading' : 'Read aloud'}
+            aria-pressed={active} disabled={dictating && !active}
+            onClick={() => (active ? speaker.stop() : root.current && speaker.play(messageId, root.current))}>
+      {state === 'loading' ? <span className="spinner" /> : state === 'playing' ? <StopIcon size={13} /> : <SpeakerIcon />}
+    </button>
+    {active && <span className="read-hint" role="status">Reading aloud · click any sentence to jump</span>}
+    </>
+  )
+}
+
 export function AssistantMessage({ message, live }: {
   message: Message
   live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[] }
@@ -26,6 +47,7 @@ export function AssistantMessage({ message, live }: {
   const [highlight, setHighlight] = useState<string | null>(null)
   const [rating, setRating] = useState<1 | -1 | null>(null)
   const [copied, setCopied] = useState(false)
+  const textRef = useRef<HTMLDivElement>(null)
   const citations = message.content.filter((b) => b.type === 'citation') as CitationBlock[]
   const charts = live ? live.charts : (message.content.filter((b) => b.type === 'chart') as ChartBlock[])
   const text = live ? live.draft : textOf(message)
@@ -45,7 +67,7 @@ export function AssistantMessage({ message, live }: {
       <div className="assistant-body">
         {live ? <LiveActivity steps={live.steps} running={live.running} />
               : <HistoryActivity blocks={message.content} messageId={message.message_id} />}
-        {text ? <Markdown text={text} onCite={cite} /> : null}
+        <div ref={textRef}>{text ? <Markdown text={text} onCite={cite} /> : null}</div>
         {live?.running && text && <span className="caret" />}
         {charts.map((c) => <Chart key={c.id} chart={c} sources={citations.filter((s) => c.source_ids?.includes(s.id ?? ''))} />)}
         {!live && (
@@ -62,6 +84,7 @@ export function AssistantMessage({ message, live }: {
                 {copied ? <CheckIcon /> : <CopyIcon />}
                 {copied && <span className="copied-tip" role="status">Copied!</span>}
               </button>
+              {message.status === 'complete' && <ReadAloud messageId={message.message_id} root={textRef} />}
               <button type="button" className={`icon-btn ${rating === 1 ? 'on' : ''}`} title="Good response"
                       aria-label="Good response" onClick={() => rate(1)}><ThumbUpIcon /></button>
               <button type="button" className={`icon-btn ${rating === -1 ? 'on' : ''}`} title="Bad response"

@@ -31,6 +31,7 @@ from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import BaseModel, Field
 
+from retail_insights_copilot import observability as obs
 from retail_insights_copilot.agents.citations import describe
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
@@ -55,6 +56,9 @@ Rules
    conversion, ATV, out-of-stock rate by category, and sales by category.
 2. The agents do NOT see this chat. Give each one a complete, self-contained request: who/which store, which
    period, which metric, and what you need back. Resolve "it", "that week" etc. from the conversation first.
+   Periods: pass them in the user's words ("September", "last quarter", "week 31"); do NOT convert months into
+   week numbers or dates yourself, the Data Analyst maps them. For reference, the fiscal calendar (NRF 4-5-4) is
+   August = fiscal weeks 27-30, September = weeks 31-35 (5 weeks, 2026-08-30 to 2026-10-03), October = 36-39.
 3. Greetings, thanks, or questions about your own previous answer need no agents.
 4. Never state a number or a policy that an agent did not return, in this turn or earlier in this conversation.
 5. CITATIONS ARE MANDATORY. Put the source id the agent returned in square brackets right after each number
@@ -66,12 +70,28 @@ Rules
    section headings such as "### Key drivers", "### What the SOP requires", "### Recommended actions", each with
    tight bullets or a compact table. Use only the sections that add value. Be concise and specific; don't
    repeat agent findings word for word.
-   Make the key information pop: in the opening sentence, bold (**...**) the direct answer, i.e. the headline
-   figure(s) and the verdict (e.g. "S101 reached **95.4% of plan**, **below target**"). In bullets, bold at most
-   the one figure or phrase that matters most. Never bold whole sentences.
-8. VISUALS are automatic: whenever the Data Analyst returns tabular data, a Visualization Designer agent decides
-   whether a chart helps and designs it; it is shown under your answer. Don't offer or describe charts, and
-   never write chart ids like [C1].
+   Make the answer easy to spot: bold (**...**) exactly what the user asked for, i.e. the specific number(s) and
+   the specific phrase/verdict that answers the question (e.g. "S101 reached **95.4% of plan**, **below target**").
+   Be selective: typically 1-4 bolds in the whole answer, mostly in the opening 2-3 sentences; at most one per
+   bullet, and only where it helps scanning. Don't bold every number, labels, or whole sentences.
+   Reference SOPs as "SOP-SM-001 Section 5.4" (or "Sections 4.2 and 4.3"); never use the § sign.
+   DATA CARDS: every result the Data Analyst returns (sources listed with "chartable columns") is shown to the user
+   automatically as an interactive data card (table and chart) right under your text. So do NOT write markdown
+   tables of those results and do NOT list their rows in prose. Your text is the narrative: the direct answer in
+   one sentence with the headline figure, then (only if useful) the insight, drivers, SOP requirements, actions.
+     BAD:  "The top three were Sock (2,017 units), Bottle (1,176 units) and Headlamp (574 units)..." or a table of them
+     GOOD: "Here are the top and bottom 3 SKUs at S101 for September: **hiking socks** led with **2,017 units**,
+            about 2x the next SKU, while the slowest movers were big-ticket items under 40 units."
+   A markdown table is fine only when it combines information no single result holds (e.g. store values next to
+   SOP thresholds and the required action).
+9. FINAL CHECK before you answer: if your text lists the items of a result (names with their values, one after
+   another, in a sentence, bullets or a table), delete that list and keep only the headline figure and insight.
+   Name things the way people know them: product name first, SKU in a table column or in parentheses.
+   Format numbers for reading: thousands separators (2,017), currency with $ ($39,331), percentages with %.
+8. VISUALS are automatic: whenever the Data Analyst returns tabular data, a Visualization Designer agent designs
+   the chart and the app shows it with your answer. This also applies when the user asks for a chart or graph:
+   just answer with the data. Do not mention charts or visuals in your text at all ("the chart below shows..."),
+   and NEVER write chart configs, JSON, code, Vega/Chart.js specs or chart ids like [C1].
 """
 
 
@@ -96,6 +116,36 @@ class TurnResult:
     charts: list[dict] = field(default_factory=list)
     stop_reason: str = "end_turn"
     model: str = ""
+
+
+_CHART_KEYS = re.compile(r'"(chart_type|datasets|encoding|mark|\$schema|labels|backgroundColor|scales|layer)"')
+_CHART_TALK = re.compile(
+    r"(?i)[^.\n|]*?(?:\b(?:I(?:'ll| will| am going to)|Let me|Here is|Here's)\b[^.\n|]{0,80}\b(?:chart|graph|visual|plot)"
+    r"|\b(?:chart|graph|visuali[sz]ation|plot)s?\b[^.\n|]{0,40}\b(?:below|above)\b"
+    r"|\b(?:see|view)\b[^.\n|]{0,60}\b(?:chart|graph|visual)s?\b)[^.\n|]*[.:!]?")
+
+
+def strip_chart_config(text: str) -> str:
+    """Safety net: remove chart specs / JSON the model wrote into prose (charts come from the viz agent)."""
+    text = re.sub(r"```(?:json|vega|vega-lite|javascript|js)?\s*\{.*?\}\s*```", "", text, flags=re.S)
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "{":
+            depth, j = 0, i
+            while j < len(text):
+                depth += {"{": 1, "}": -1}.get(text[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            block = text[i:j + 1]
+            if depth == 0 and _CHART_KEYS.search(block):
+                i = j + 1
+                continue
+        out.append(text[i])
+        i += 1
+    text = _CHART_TALK.sub("", "".join(out))
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def _text(content) -> str:
@@ -133,9 +183,18 @@ class Copilot:
                     counters[p] = start + 100
                 t0 = time.perf_counter()
                 try:
-                    reply = await asyncio.wait_for(agent.ask(request, {
-                        "user": user, "conversation_id": conversation_id, "message_id": message_id,
-                        "citation_start": start, "today": date.today().isoformat()}, emit, step), timeout=240)
+                    with obs.span(agent.tool_name, "TOOL", inputs={"request": request},
+                                  attributes={"a2a.agent": agent.card.name, "a2a.citation_start": start}) as sp:
+                        reply = await asyncio.wait_for(agent.ask(request, {
+                            "user": user, "conversation_id": conversation_id, "message_id": message_id,
+                            "citation_start": start, "today": date.today().isoformat(),
+                            "trace_context": obs.propagation_headers()}, emit, step), timeout=240)
+                        sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
+                        sp.set_outputs({"state": reply.state, "findings": reply.text,
+                                        "sources": [c["id"] for c in reply.data.get("citations", [])],
+                                        "usage": reply.data.get("usage")})
+                        if reply.state != "completed":
+                            sp.set_status("ERROR")
                 except Exception as e:  # noqa: BLE001 - the orchestrator must still answer
                     log.exception("agent %s failed", agent.key)
                     await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "error",
@@ -170,8 +229,12 @@ class Copilot:
                 if viz_agent and chartable and len(viz_jobs) < 2:
                     viz_jobs.append(asyncio.create_task(run_viz(viz_agent, request, chartable, reply.text)))
                 sources = "\n".join(describe(c) for c in found) or "(no sources)"
+                carded = [c["id"] for c in found if len((c.get("result") or {}).get("rows") or []) >= 2]
+                note = (f"\n\nNOTE: the rows of {', '.join(carded)} are shown to the user as data cards under your "
+                        "answer. Do not list those rows or repeat their values in your text; summarise the insight."
+                        if carded else "")
                 return (f"{agent.card.name} findings:\n{reply.text}\n\nSources you may cite (keep the ids in "
-                        f"your answer, e.g. [{found[0]['id'] if found else 'D1'}]):\n{sources}")
+                        f"your answer, e.g. [{found[0]['id'] if found else 'D1'}]):\n{sources}{note}")
 
             skills = "; ".join(f"{sk.name}: {sk.description}" for sk in agent.card.skills)
             return StructuredTool.from_function(coroutine=ask, name=agent.tool_name, args_schema=AskInput,
@@ -196,10 +259,21 @@ class Copilot:
             payload = [{"id": c["id"], "title": c.get("title"), "columns": c["result"]["columns"],
                         "rows": c["result"]["rows"][:200]} for c in srcs]
             try:
-                reply = await asyncio.wait_for(agent.ask(request, {"user": user, "sources": payload}, emit, step),
-                                               timeout=120)
+                with obs.span(agent.tool_name, "TOOL", inputs={"request": request,
+                                                                   "source_ids": [c["id"] for c in srcs]},
+                              attributes={"a2a.agent": agent.card.name}) as sp:
+                    reply = await asyncio.wait_for(agent.ask(request, {
+                        "user": user, "sources": payload, "trace_context": obs.propagation_headers()}, emit, step),
+                        timeout=120)
+                    sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
+                    sp.set_outputs({"state": reply.state, "result": reply.text,
+                                    "charts": [c.get("title") for c in reply.data.get("charts", [])]})
             except Exception as e:  # noqa: BLE001 - a chart is optional; never fail the turn for it
                 log.warning("viz designer failed: %s", e)
+                tool_calls.append({"tool_use_id": step, "tool_name": agent.tool_name, "agent_name": "copilot",
+                                   "input": {"source_ids": [c["id"] for c in srcs]}, "status": "error",
+                                   "error_message": f"{type(e).__name__}: {e}"[:1000],
+                                   "duration_ms": int((time.perf_counter() - t0) * 1000)})
                 await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "error",
                                           "target": agent.key, "label": f"{agent.card.name} unavailable"})
                 return
@@ -233,7 +307,7 @@ class Copilot:
             "" if tools else "\nNOTE: no specialist agents are reachable right now; say you can't access data.")
 
         async def copilot(state: MessagesState):
-            return {"messages": [await bound.ainvoke(state["messages"])]}
+            return {"messages": [await obs.ainvoke_llm(bound, state["messages"], "Copilot", tools)]}
 
         g = StateGraph(MessagesState)
         g.add_node("copilot", copilot)
@@ -286,12 +360,22 @@ class Copilot:
 
         if viz_jobs:   # charts are designed in parallel with the answer; collect them before closing the turn
             await asyncio.wait(viz_jobs, timeout=120)
+        covered = {sid for ch in charts for sid in ch.get("source_ids", [])}
+        for c in citations:                          # every result with rows gets a data card (table-only if no chart)
+            rows = (c.get("result") or {}).get("rows") or []
+            if c["id"] not in covered and len(rows) >= 2:
+                block = {"type": "chart", "id": f"C{len(charts) + 1}", "format": "table", "spec": None,
+                         "title": c.get("title") or c["id"], "description": "", "source_ids": [c["id"]],
+                         "default_view": "table"}
+                charts.append(block)
+                await emit("chart", {"chart": block})
         answer = _text(final.content).strip() if final else ""
         if not answer:
             stop_reason = "fallback"
             final = await self._wrap_up(model, msgs, blocks, emit)
             answer = _text(final.content).strip() or "I couldn't produce an answer this time. Please try again."
 
+        answer = strip_chart_config(answer)
         used = set(re.findall(r"\[([DS]\d+)\]", answer))
         for c in citations:
             c["cited"] = c["id"] in used
@@ -306,10 +390,13 @@ class Copilot:
             "Say clearly if something could not be determined.\n\n" + (gathered or "(no findings were returned)"))]
         await emit("answer.reset", {})
         out = None
-        async for piece in model.astream(prompt):
-            out = piece if out is None else out + piece
-            if _text(piece.content):
-                await emit("answer.delta", {"text": _text(piece.content)})
+        with obs.llm_span("Copilot (wrap-up)", prompt) as h:
+            async for piece in model.astream(prompt):
+                out = piece if out is None else out + piece
+                if _text(piece.content):
+                    await emit("answer.delta", {"text": _text(piece.content)})
+            if out is not None:
+                h.record(out)
         return AIMessage(content=_text(out.content) if out else "")
 
 

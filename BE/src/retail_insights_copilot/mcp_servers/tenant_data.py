@@ -88,6 +88,10 @@ async def _catalog(ctx: Context) -> dict:
             "would be summed 40 times). Aggregate actuals to (store_id, fiscal_week) in a CTE first, or use "
             "fact_store_daily for store totals.",
             "For a KPI by week, prefer the run_kpi_by_week tool over hand-written SQL.",
+            "Months are fiscal (4-5-4): August = fiscal_week 27-30, September = 31-35, October = 36-39. Filter by "
+            "fiscal_week (or fact_store_daily.fiscal_month), never by calendar dates.",
+            "Top-N and bottom-N in one query: use ROW_NUMBER() OVER (...) in a CTE; if you use UNION, wrap each "
+            "SELECT that has ORDER BY/LIMIT in parentheses.",
             "Ratios must be ratio-of-sums, e.g. SUM(transaction_count)::numeric / SUM(foot_traffic).",
             "Out-of-stock rate = SUM(days_out_of_stock) / (COUNT(*) * 7) on fact_inventory_weekly.",
         ],

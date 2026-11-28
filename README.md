@@ -7,7 +7,8 @@ conversation history.
 
 > **Status: Phase 1 — working chat system.** React chat UI → FastAPI (SSE) → LangGraph Copilot
 > orchestrator → A2A specialist agents → MCP servers → Postgres (row-level security, pgvector), with
-> Redis for conversation context. See [Chat system](#chat-system).
+> Redis for conversation context. See [Chat system](#chat-system). An **admin / governance** screen
+> shows usage and an MLflow trace of every chat turn. See [Governance & agent observability](#governance--agent-observability).
 
 ## Business Scenario
 **Cascade Ridge Outfitters** is a fictional specialty outdoor retailer. The data covers the
@@ -40,13 +41,14 @@ retail-insights-copilot/
 │   │   ├── fact_store_daily.csv  fact_sales_weekly.csv
 │   │   └── fact_inventory_weekly.csv  fact_sales_plan.csv
 │   ├── security/user_access.csv    # user → store entitlements (RLS)
+│   ├── security/app_roles.csv      # application roles (platform_admin) incl. admin-only users
 │   ├── kpis/kpi_catalog.yaml       # 10 governed KPI definitions with SQL + thresholds
 │   └── sops/
 │       ├── store_manager/          # SOP-SM-001 Inventory & OOS · SOP-SM-002 Labor & Productivity
 │       └── district_manager/       # SOP-DM-001 WBR & Performance · SOP-DM-002 Shrink & Margin
 ├── BE/                             # backend (uv project, Python 3.12)
 │   ├── db/tenant/                  # 001 schema · 002 SOP knowledge base (pgvector) · 003 RLS + agent role
-│   ├── db/app/                     # 001-004 migrations + seed/personas.yaml (prompts, pinned KPIs)
+│   ├── db/app/                     # 001-005 migrations + seed/personas.yaml (prompts, pinned KPIs)
 │   ├── scripts/                    # generate/validate data, loaders, run_backend.py, chat_cli.py
 │   └── src/retail_insights_copilot/
 │       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit
@@ -55,15 +57,28 @@ retail-insights-copilot/
 │       ├── agents/                 # A2A specialists: data_analyst, sop_advisor (LangGraph + MCP)
 │       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search)
 │       ├── security/               # service auth + user scope, SQL guard
+│       ├── admin/                  # governance API: usage dashboard, chat turns, turn + trace detail
+│       ├── observability.py        # MLflow tracing across API, A2A agents and MCP servers
 │       └── rag/sops.py             # SOP chunking + embedding
 ├── FE/                             # React 19 + Vite + TypeScript chat UI
+├── infra/mlflow/                   # MLflow tracking server image (adds the Postgres driver)
 ├── scripts/                        # repo tooling: gen_db_docs.sh, erd/
-└── docker-compose.yml              # Postgres 17 + pgvector, Redis 7
+└── docker-compose.yml              # Postgres 17 + pgvector, Redis 7, MLflow 3.18
 ```
 
 ## Quick Start
+Everything is wrapped in the root [Makefile](Makefile) (`make help` lists all targets):
 ```bash
-docker compose up -d --wait                    # Postgres (pgvector) :5433 + Redis :6380
+make setup          # .env from .env.example (fill in secrets + LLM key), uv + npm dependencies
+make infra db       # Postgres + Redis, then load tenant data, SOP embeddings, RLS and the app schema
+make up             # all backend services + UI  ->  http://localhost:5173   (Ctrl-C stops)
+make status         # containers, service ports, API health
+make stop           # stop app processes        (make infra-down stops the containers)
+make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from the terminal
+```
+The same steps without make:
+```bash
+docker compose up -d --wait                    # Postgres (pgvector) :5433 + Redis :6380 + MLflow :5050
 cp .env.example .env                           # fill in passwords + LLM_GATEWAY_API_KEY
 cd BE && uv sync
 uv run python scripts/load_tenant_data.py      # data + SOP embeddings + RLS
@@ -125,6 +140,7 @@ scripts/gen_db_docs.sh diff   # exit non-zero if docs/db is out of date with the
 tenants ─< personas ─< persona_kpis >─ kpi_definitions ─< kpi_thresholds
    │           │                            │
    └─< users ─< user_personas ─< user_kpis ─┘
+         ├─< user_roles         (feature access, e.g. platform_admin; independent of personas)
          ├─< user_data_access   (user → store_id; source of truth for RLS)
          ├── user_preferences   (custom instructions, response style)
          └─< conversations ─< messages ─< tool_calls        (audit: exact SQL + store scope)
@@ -150,7 +166,8 @@ The chat model works like Claude and ChatGPT:
 ```
  FE (React)  ──REST + SSE──►  API :8010 (FastAPI)
                                 │  ├─ Redis: last 5 messages per conversation, sliding 5h TTL
-                                │  └─ Postgres app.*: conversations, message tree, tool-call audit
+                                │  ├─ Postgres app.*: conversations, message tree, tool-call audit
+                                │  └─ MLflow :5050: one trace per turn (every service below sends its spans)
                                 ▼
                      Copilot orchestrator (LangGraph; the LLM decides which agents to use)
                         ├──A2A (SSE)──► Data Analyst :9101 ──MCP──► tenant-data :8101 ──RLS──► tenant.*
@@ -192,6 +209,19 @@ them inline.
 visually distinct: district in indigo, store in green. In the sidebar, Pinned chats sit above Recent
 (lazy-loaded). Each chat has a ⋮ menu with Pin/Unpin, Rename (inline) and Delete (with confirmation).
 
+**Voice: speech-to-text and text-to-speech.** Both go through the same LLM gateway; the models are set
+in `.env` (`STT_MODEL_ID`, `TTS_MODEL_ID`, `TTS_VOICE`).
+- **Dictation (STT):** the mic button in the message box records in the browser, which encodes 16 kHz
+  mono WAV itself, so the format is the same in every browser. `POST /api/voice/transcribe` sends it to
+  `grok-stt-1-0`. The transcript goes into the box for review; nothing is sent automatically.
+- **Read aloud (TTS):** the speaker button on an answer calls `POST /api/voice/speak {message_id, part}`,
+  using `gpt-4o-mini-tts` with the "coral" voice.
+  - It only speaks the caller's own saved answers, never arbitrary text.
+  - The server turns the answer into a speakable script: no citation ids or markdown, and tables are
+    summarised as "on screen".
+  - The script is split into sentence-aligned parts. The first part plays after about 3s while the
+    next is fetched.
+
 **Citations.** Every MCP result carries a citation: tables plus SQL for data, SOP id plus section for
 policy. Each one gets an id (`[D1]`, `[S2]`) that the model cites inline. The UI renders the ids as
 chips that open the sources panel (tables, generated SQL, SOP excerpts). Citations are collected from
@@ -231,4 +261,65 @@ uv run python scripts/chat_cli.py --conversation <id> "Why, and what does the SO
 
 **Model.** `LLM_MODEL_ID` in `.env` (default `openai/gpt-4.1-mini`, via llmgateway.io).
 `openai/gpt-4.1` gave noticeably better root-cause analysis in testing, at higher cost.
+
+## Governance & agent observability
+
+A **Platform Admin** tile on the landing page opens the governance screen. Admin access is an
+application *role* (`app.user_roles`, seeded from `data/security/app_roles.csv`), not a persona: an admin
+has no data scope and no chats. Every `/api/admin/*` route checks the `platform_admin` role.
+
+**Usage** (Postgres, `app.v_chat_turns`: one row per assistant reply and the question it answers):
+- **Filters:** time range, user and persona.
+- **Totals:** chat turns, conversations, users, latency (avg, p50, p95), failed turns, turns with tool
+  errors, 👍/👎, tokens, and the share of turns that have a trace.
+- **Turns per day**, stacked by persona.
+- **By user:** select a row to see that user's turns.
+- **Agents & tools:** calls, errors, average and p95 latency per agent and tool, from the tool-call audit.
+
+**Agent traces.** Every chat turn, newest first. You can filter to failed turns, turns with tool errors,
+or turns rated 👎. Opening a turn shows:
+- **Trace:** a span waterfall across all services. Select a span to see its inputs, outputs, attributes
+  and errors. LLM calls are shown as the chat sent to the model, with its tool calls and token usage.
+- **Answer & sources:** what the user saw, which sources were cited, and the assessments on the trace.
+- **Audit log:** `app.tool_calls`, with the exact SQL and store scope of each data access.
+
+There are links to the trace and to the whole conversation in the MLflow UI. Deep links work, e.g.
+`#/admin/traces/<assistant message id>`.
+
+### How tracing works ([observability.py](BE/src/retail_insights_copilot/observability.py))
+```
+chat_turn                              [API]   question in; answer, sources, charts out
+├─ Copilot · LLM                               messages, tool calls, tokens
+├─ ask_data_analyst                            delegation; W3C traceparent in the A2A message metadata
+│   └─ Data Analyst                    [A2A]
+│       ├─ Data Analyst · LLM
+│       ├─ run_sql                             the result as the agent saw it (summarised)
+│       │   └─ mcp.run_sql             [MCP]   traceparent in the MCP request `_meta`; resolved store
+│       │                                      scope, full result, SQL
+│       └─ Data Analyst · LLM
+├─ ask_sop_advisor → SOP Advisor → LLM, search_sops → mcp.search_sops, …
+├─ ask_viz_designer → Visualization Designer → LLM, submit_chart (validation verdict)
+└─ Copilot · LLM                               the final answer
+```
+- **One trace per turn.** Each of the six processes sends its own spans to the same MLflow server, which
+  joins them by trace id.
+- **Linking.** The trace id is stored on the assistant message (`metadata.trace_id`). MLflow sessions
+  are conversations and MLflow users are usernames.
+- **Feedback.** 👍/👎 is attached to the trace as a `user_rating` assessment from that user. A changed
+  vote overrides the earlier one, so ratings can drive evaluation in MLflow.
+- **Explicit spans.** LLM and tool spans are created explicitly, not through LangChain autolog.
+  Autolog's inline tracer nests each LangGraph step under the previous one, and without inline mode our
+  cross-service spans can't attach to the tool call that made them.
+- **Remote spans.** MLflow's helper for remote spans drops them when the request scope closes before
+  the background exporter runs, and when parallel calls share a trace. `continue_trace` flushes before
+  closing and reference-counts parallel calls.
+- **Safe to turn off.** Tracing is on when `MLFLOW_TRACKING_URI` is set (default
+  `http://127.0.0.1:5050`) and the server answers at startup. Otherwise every helper is a no-op.
+  Spans are exported in the background, so tracing doesn't add latency to a turn.
+
+**MLflow server.** `make infra` starts it on `127.0.0.1:5050`, from [infra/mlflow](infra/mlflow/). It
+has no authentication, so it is bound to localhost. Its metadata lives in its own `mlflow` database on
+the same Postgres, created on first start. `make mlflow` opens the UI. Traces contain prompts, tenant
+data rows and SQL, so put the server behind the same access controls as the database in any shared
+deployment.
 

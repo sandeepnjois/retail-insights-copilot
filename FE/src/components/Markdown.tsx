@@ -1,9 +1,25 @@
-import { Children, isValidElement, type ReactNode } from 'react'
+import { Children, isValidElement, useRef, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { downloadCsv } from '../csv'
+import { DownloadIcon } from './Icons'
 
-const CITE = /\[([DS]\d+)\](?!\()/g
-const LABEL = /^[A-Z][^.!?\n]{2,48}:$/        // e.g. "Recommended actions:"
+const CITE = /\[([DS]\d+)\](?!\()/g                                   // [D1] / [S2] -> source chips
+const LABEL = /^[A-Z][^.!?\n]{2,48}:$/                                // "Recommended actions:" -> section header
+const SOP_BRACKET = /\[([^[\]]*SOP-[A-Z]{2}-\d{3}[^[\]]*)\](?!\()/g    // "[SOP-SM-002 Sections 4.2, 4.3]"
+const SOP_PLAIN = /\bSOP-[A-Z]{2}-\d{3}(?:,?\s+Sections?\s+\d+(?:\.\d+)*(?:\s*(?:,|and|&|to|-|–)\s*\d+(?:\.\d+)*)*)?/g
+const LINK = /(\[[^\]]*\]\([^)]*\))/                                  // existing markdown links stay intact
+
+/** Normalise SOP references and turn them into reference links the renderer shows in italics. */
+function prepare(text: string): string {
+  const t = text
+    .replace(/§§\s?/g, 'Sections ')                     // older answers used section signs
+    .replace(/§\s?/g, 'Section ')
+    .replace(/\b(Sections?)\s+(?:Sections?\s+)+/g, '$1 ')  // "Section Section 4.2" -> "Section 4.2"
+    .replace(CITE, '[$1](#cite-$1)')
+    .replace(SOP_BRACKET, '[$1](#ref)')
+  return t.split(LINK).map((seg) => (LINK.test(seg) ? seg : seg.replace(SOP_PLAIN, '[$&](#ref-inline)'))).join('')
+}
 
 function plain(node: ReactNode): string {
   return Children.toArray(node).map((c) =>
@@ -11,12 +27,38 @@ function plain(node: ReactNode): string {
       : isValidElement<{ children?: ReactNode }>(c) ? plain(c.props.children) : '').join('')
 }
 
-const Section = ({ children }: { children: ReactNode }) => <div className="md-section" role="heading" aria-level={3}>{children}</div>
+const Section = ({ children }: { children: ReactNode }) => (
+  <div className="md-section" role="heading" aria-level={3}><span>{children}</span></div>
+)
 
-/** Markdown answer: [D1]/[S2] become citation chips; headings and "Label:" lines become section headers. */
+/** A markdown table with a CSV download (citation chips are left out of the exported cells). */
+function DownloadableTable({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLTableElement>(null)
+  const download = () => {
+    const t = ref.current
+    if (!t) return
+    const cell = (c: Element) => {
+      const clone = c.cloneNode(true) as Element
+      clone.querySelectorAll('.cite').forEach((n) => n.remove())
+      return (clone.textContent ?? '').replace(/\s+/g, ' ').trim()
+    }
+    const columns = [...t.querySelectorAll('thead th')].map(cell)
+    const rows = [...t.querySelectorAll('tbody tr')].map((tr) =>
+      Object.fromEntries([...tr.querySelectorAll('td')].map((td, i) => [columns[i] ?? `col${i + 1}`, cell(td)])))
+    downloadCsv('summary-table.csv', columns, rows)
+  }
+  return (
+    <div className="md-table">
+      <button type="button" className="icon-btn md-table-dl" onClick={download} title="Download table (CSV)"
+              aria-label="Download table as CSV"><DownloadIcon size={14} /></button>
+      <div className="table-wrap"><table ref={ref}>{children}</table></div>
+    </div>
+  )
+}
+
+/** Markdown answer: [D1]/[S2] become source chips, SOP references read as italic citations, headings and
+ *  "Label:" lines become section headers, and tables can be downloaded. */
 export function Markdown({ text, onCite }: { text: string; onCite?: (id: string) => void }) {
-  // "§4.3" -> "Section 4.3" (older answers used the section sign)
-  const linked = text.replace(/§\s?/g, 'Section ').replace(CITE, '[$1](#cite-$1)')
   return (
     <div className="md">
       <ReactMarkdown
@@ -28,25 +70,26 @@ export function Markdown({ text, onCite }: { text: string; onCite?: (id: string)
           h4: ({ children }) => <Section>{children}</Section>,
           p: ({ children }) => {
             const t = plain(children).trim()
-            // A short standalone label line ("Recommended actions:" / "**What the SOP requires**") is a section header
             const kids = Children.toArray(children)
             const boldOnly = kids.length === 1 && isValidElement(kids[0]) && kids[0].type === 'strong' && t.length <= 50
             if (LABEL.test(t) || boldOnly) return <Section>{t.replace(/:$/, '')}</Section>
             return <p>{children}</p>
           },
-          a: ({ href, children }) =>
-            href?.startsWith('#cite-') ? (
-              <button type="button" className={`cite cite-${href.slice(6, 7)}`} onClick={() => onCite?.(href.slice(6))}
-                      title="Show source">
-                {children}
-              </button>
-            ) : (
-              <a href={href} target="_blank" rel="noreferrer">{children}</a>
-            ),
-          table: ({ children }) => <div className="table-wrap"><table>{children}</table></div>,
+          a: ({ href, children }) => {
+            if (href?.startsWith('#cite-')) {
+              return (
+                <button type="button" className={`cite cite-${href.slice(6, 7)}`} onClick={() => onCite?.(href.slice(6))}
+                        title="Show source">{children}</button>
+              )
+            }
+            if (href === '#ref') return <em className="ref">[{children}]</em>
+            if (href === '#ref-inline') return <em className="ref">{children}</em>
+            return <a href={href} target="_blank" rel="noreferrer">{children}</a>
+          },
+          table: ({ children }) => <DownloadableTable>{children}</DownloadableTable>,
         }}
       >
-        {linked}
+        {prepare(text)}
       </ReactMarkdown>
     </div>
   )

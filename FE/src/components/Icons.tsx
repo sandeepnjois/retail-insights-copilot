@@ -32,3 +32,9 @@ export const PlusIcon =({ size = 17, className }: P) => svg(size, className, <pa
 export const CloseIcon = ({ size = 17, className }: P) => svg(size, className, <path d="M6 6l12 12M18 6L6 18" />)
 export const ChartIcon = ({ size = 15, className }: P) =>
   svg(size, className, <><path d="M4 20h16" /><path d="M7 16v-5M12 16V7M17 16v-8" /></>)
+export const MicIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0" /><path d="M12 17.5V21" /></>)
+export const SpeakerIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M15.5 9a4 4 0 0 1 0 6" /><path d="M18 6.5a7.5 7.5 0 0 1 0 11" /></>)
+export const StopIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />)

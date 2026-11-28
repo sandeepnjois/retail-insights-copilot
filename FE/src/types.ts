@@ -25,11 +25,12 @@ export type CitationBlock = {
 export type ChartBlock = {
   type: 'chart'
   id: string
-  format?: 'vega-lite'
+  format?: 'vega-lite' | 'table'
   agent?: string
   title: string
   description?: string
-  spec?: Record<string, unknown>      // Vega-Lite v6, authored by the Visualization Designer agent
+  spec?: Record<string, unknown> | null   // Vega-Lite v6 by the Visualization Designer; null = table-only card
+  default_view?: 'table' | 'chart'       // chosen by the Visualization Designer
   source_ids?: string[]               // data sources whose rows are attached at render time
 }
 export type Block = TextBlock | ToolUseBlock | ToolResultBlock | CitationBlock | ChartBlock
@@ -138,4 +139,70 @@ export interface ToolCallAudit {
   data_scope: string[]
   duration_ms: number | null
   error_message: string | null
+}
+
+// ---- admin / governance -------------------------------------------------------------------
+export interface AdminUser { username: string; display_name: string; roles: string[] }
+
+export type TurnOnly = '' | 'errors' | 'negative' | 'tool_errors' | 'traced'
+export interface AdminFilters { from: string; to: string; user: string; persona: string; only: TurnOnly }
+
+export interface UsageTotals {
+  turns: number; conversations: number; users: number
+  avg_latency_ms: number | null; p50_latency_ms: number | null; p95_latency_ms: number | null
+  errors: number; turns_with_tool_errors: number; thumbs_up: number; thumbs_down: number
+  input_tokens: number; output_tokens: number; tool_calls: number; tool_errors: number; traced: number
+  first_at: string | null; last_at: string | null
+}
+export interface UsageDay { day: string; persona_code: string; persona_name: string; turns: number; errors: number; avg_latency_ms: number | null }
+export interface UsageUser {
+  username: string; display_name: string; persona_code: string; persona_name: string
+  turns: number; conversations: number; errors: number; turns_with_tool_errors: number
+  avg_latency_ms: number | null; thumbs_up: number; thumbs_down: number; tokens: number; last_at: string
+}
+export interface UsageTool { agent_name: string; tool_name: string; calls: number; errors: number; avg_ms: number | null; p95_ms: number | null; avg_rows: number | null }
+export interface UsageOverview {
+  totals: UsageTotals; by_day: UsageDay[]; by_user: UsageUser[]; by_tool: UsageTool[]
+  tracing: { enabled: boolean; experiment_url: string | null }
+}
+
+export interface TurnRow {
+  message_id: string; conversation_id: string; conversation_title: string | null; conversation_status: string
+  username: string; display_name: string; persona_code: string; persona_name: string
+  question: string; asked_at: string; completed_at: string | null; status: string; model: string | null
+  stop_reason: string | null; latency_ms: number | null; input_tokens: number | null; output_tokens: number | null
+  agents: string[]; llm_calls: number; trace_id: string | null; feedback_rating: -1 | 1 | null
+  feedback_comment: string | null; tool_calls: number; tool_errors: number; mlflow_url?: string | null
+}
+
+export interface TraceSpan {
+  span_id: string; parent_id: string | null; name: string; type: string; service: string | null; model: string | null
+  start_ms: number; duration_ms: number; status: string; status_message: string | null
+  inputs: unknown; outputs: unknown
+  token_usage: { input_tokens?: number; output_tokens?: number; total_tokens?: number } | null
+  attributes: Record<string, unknown>; events: { name: string; attributes: Record<string, unknown> }[]
+}
+export interface Trace {
+  trace_id: string; state: string; request_time: number; duration_ms: number | null
+  tags: Record<string, string>; services: string[]
+  token_usage: { input_tokens: number; output_tokens: number; total_tokens: number; llm_calls: number }
+  assessments: { name: string; value: unknown; source: string | null; rationale: string | null }[]
+  spans: TraceSpan[]; mlflow_url: string | null
+}
+export interface AuditCall {
+  tool_use_id: string; agent_name: string; tool_name: string; a2a_task_id: string | null
+  input: Record<string, unknown>; output: unknown; status: string; sql_text: string | null; row_count: number | null
+  data_scope: string[]; duration_ms: number | null; error_message: string | null; created_at: string
+}
+export interface TurnDetail extends TurnRow {
+  answer: string
+  error: { type?: string; message?: string } | null
+  sources: { id: string; kind?: string; agent?: string; title?: string; cited?: boolean; sql?: string; row_count?: number
+             sop_id?: string; section?: string; tables?: string[]; scope?: string[] }[]
+  charts: { id: string; title: string; format: string }[]
+  audit: AuditCall[]
+  trace: Trace | null
+  trace_status: 'ok' | 'pending' | 'untraced' | 'tracing_off' | 'unavailable'
+  trace_error?: string
+  mlflow_session_url?: string | null
 }

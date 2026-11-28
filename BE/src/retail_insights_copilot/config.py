@@ -34,9 +34,12 @@ class Settings:
     # LLM gateway (OpenAI-compatible; same setup as the ai_engineering project)
     llm_api_key: str = os.getenv("LLM_GATEWAY_API_KEY", "")
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.llmgateway.io/v1")
-    llm_model: str = os.getenv("LLM_MODEL_ID", "openai/gpt-4.1-mini")
+    llm_model: str = os.getenv("LLM_MODEL_ID", "openai/gpt-4.1")
     embedding_model: str = os.getenv("EMBEDDING_MODEL_ID", "openai/text-embedding-3-small")
     embedding_dims: int = _int("EMBEDDING_DIMS", 1536)
+    stt_model: str = os.getenv("STT_MODEL_ID", "grok-stt-1-0")          # speech -> text
+    tts_model: str = os.getenv("TTS_MODEL_ID", "gpt-4o-mini-tts")       # text -> speech
+    tts_voice: str = os.getenv("TTS_VOICE", "coral")
 
     # Service-to-service trust (API -> A2A agents -> MCP servers)
     internal_token: str = os.getenv("INTERNAL_SERVICE_TOKEN", "")
@@ -52,6 +55,12 @@ class Settings:
     # Conversation continuity
     chat_context_messages: int = _int("CHAT_CONTEXT_MESSAGES", 5)
     chat_context_ttl_seconds: int = _int("CHAT_CONTEXT_TTL_SECONDS", 5 * 3600)
+
+    # Observability: MLflow tracing (one trace per chat turn across API, A2A agents and MCP servers).
+    # MLFLOW_TRACKING_URI= (empty) turns tracing off. The UI URL is the browser-facing address, if different.
+    mlflow_tracking_uri: str = os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5050")
+    mlflow_experiment: str = os.getenv("MLFLOW_EXPERIMENT", "retail-insights-copilot")
+    mlflow_ui_url: str = os.getenv("MLFLOW_UI_URL", "")
 
     # Guardrails
     sql_row_limit: int = _int("SQL_ROW_LIMIT", 500)

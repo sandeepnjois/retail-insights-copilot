@@ -7,6 +7,10 @@
                                                    │    every tool call -> A2A status update (SSE)
                                                    ▼ 4. artifact: findings text + data (citations, trace)
 
+Tracing: the run is one `<Agent name>` span that continues the orchestrator's trace (W3C
+`traceparent` from the message metadata); LangGraph autolog adds the LLM and tool spans, and each
+MCP call forwards the trace context in its `_meta` so the MCP server's span joins the same trace.
+
 There is no fixed workflow: the graph is just "think -> maybe call tools -> think", and the
 model chooses which MCP tools to call, in what order, and when it has enough to answer.
 """
@@ -18,6 +22,7 @@ import logging
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -38,6 +43,7 @@ from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from starlette.applications import Starlette
 
+from retail_insights_copilot import observability as obs
 from retail_insights_copilot.agents.citations import CitationCollector
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.llm import chat_model
@@ -71,6 +77,9 @@ class Specialist:
     citation_prefix: str         # D / S
     skills: list[AgentSkill] = field(default_factory=list)
     labels: dict = field(default_factory=dict)  # tool name -> callable(args) -> progress label
+    # Context loaded through an MCP tool before the LLM starts (e.g. the data catalog), appended to the prompt
+    preload_tool: str | None = None
+    preload_format: Callable[[dict], str] | None = None
 
     def card(self) -> AgentCard:
         return AgentCard(
@@ -113,15 +122,23 @@ class SpecialistExecutor(AgentExecutor):
         question = context.get_user_input()
         await updater.start_work(updater.new_agent_message(
             [new_text_part(f"{self.spec.name} is working on it")], metadata={"event": "started"}))
-        try:
-            answer, payload = await self._run(question, meta, updater, task.id)
-            await updater.add_artifact([new_text_part(answer), new_data_part(payload)], name="findings")
-            await updater.complete()
-        except Exception as e:  # noqa: BLE001 - report failure as a task state, the caller decides
-            log.exception("%s failed", self.spec.key)
-            await updater.failed(updater.new_agent_message(
-                [new_text_part(f"{self.spec.name} could not complete the request: {e}")],
-                metadata={"event": "failed", "error": str(e)[:500]}))
+        user = meta.get("user") or {}
+        with obs.continue_trace(meta.get("trace_context"), self.spec.name, "AGENT", inputs={"request": question},
+                                attributes={"agent": self.spec.key, "a2a.task_id": task.id,
+                                            "user.persona": user.get("persona"),
+                                            "user.stores": ",".join(user.get("stores", []))}) as sp:
+            try:
+                answer, payload = await self._run(question, meta, updater, task.id)
+                sp.set_outputs({"findings": answer, "sources": [c["id"] for c in payload["citations"]],
+                                "tool_calls": len(payload["tool_trace"]), "usage": payload["usage"]})
+                await updater.add_artifact([new_text_part(answer), new_data_part(payload)], name="findings")
+                await updater.complete()
+            except Exception as e:  # noqa: BLE001 - report failure as a task state, the caller decides
+                log.exception("%s failed", self.spec.key)
+                obs.fail(sp, e)
+                await updater.failed(updater.new_agent_message(
+                    [new_text_part(f"{self.spec.name} could not complete the request: {e}")],
+                    metadata={"event": "failed", "error": str(e)[:500]}))
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         raise NotImplementedError
@@ -141,11 +158,16 @@ class SpecialistExecutor(AgentExecutor):
             stores=", ".join(user.get("stores", [])) or "none", today=meta.get("today", date.today().isoformat()))
 
         async with client.session(self.spec.key) as session:
-            tools = [self._wrap(t, collector, trace, updater, task_id) for t in await load_mcp_tools(session)]
+            if self.spec.preload_tool and self.spec.preload_format:
+                pre = await session.call_tool(self.spec.preload_tool, {}, meta=obs.propagation_headers() or None)
+                if not pre.isError:
+                    data = pre.structuredContent or json.loads(pre.content[0].text)
+                    system += "\n\n" + self.spec.preload_format(data)
+            tools = [self._wrap(t, session, collector, trace, updater, task_id) for t in await load_mcp_tools(session)]
             model = chat_model().bind_tools(tools)
 
             async def agent(state: MessagesState):
-                return {"messages": [await model.ainvoke(state["messages"])]}
+                return {"messages": [await obs.ainvoke_llm(model, state["messages"], self.spec.name, tools)]}
 
             g = StateGraph(MessagesState)
             g.add_node("agent", agent)
@@ -167,11 +189,24 @@ class SpecialistExecutor(AgentExecutor):
         return answer, {"agent": self.spec.key, "citations": collector.items, "tool_trace": trace,
                         "usage": usage, "model": settings().llm_model}
 
-    def _wrap(self, tool, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str):
-        """Wrap an MCP tool: stream progress over A2A, register citations, record an audit trace."""
+    def _wrap(self, tool, session, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str):
+        """Wrap an MCP tool: stream progress over A2A, register citations, record an audit trace.
+        The call goes straight through the MCP session so the trace context can ride in `_meta`."""
         spec = self.spec
 
         async def run(**kwargs):
+            # the span shows the call as the agent saw it; the MCP server's own span nests inside
+            with obs.span(tool.name, "TOOL", inputs=kwargs, attributes={"agent": spec.key}) as sp:
+                result, error = await call(**kwargs)
+                if error is not None:
+                    sp.set_outputs({"error": error})
+                    sp.set_status("ERROR")
+                    return error
+                sp.set_outputs(result)
+                return json.dumps(result, default=str)
+
+        async def call(**kwargs) -> tuple[dict | None, str | None]:
+            """Returns (result summarised for the LLM, None) or (None, error text)."""
             step_id = f"{spec.key}-{uuid.uuid4().hex[:8]}"
             label = spec.labels.get(tool.name, lambda a: tool.name.replace("_", " "))(kwargs)
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
@@ -179,12 +214,16 @@ class SpecialistExecutor(AgentExecutor):
                 metadata={"event": "tool_call", "step_id": step_id, "tool": tool.name, "label": label,
                           "input": json.loads(json.dumps(kwargs, default=str))}))
             t0 = time.perf_counter()
-            raw = _text_of(await tool.ainvoke(kwargs))
+            res = await session.call_tool(tool.name, kwargs, meta=obs.propagation_headers() or None)
+            raw = "\n".join(c.text for c in res.content if getattr(c, "type", None) == "text")
             ms = int((time.perf_counter() - t0) * 1000)
-            try:
-                data, error = json.loads(raw), None
-            except json.JSONDecodeError:
-                data, error = None, raw
+            if res.isError:
+                data, error = None, raw or f"{tool.name} failed"
+            else:
+                try:
+                    data, error = json.loads(raw), None
+                except json.JSONDecodeError:
+                    data, error = None, raw
             source_ids: list[str] = []
             sql_text, row_count = None, None
             if data is not None:
@@ -209,7 +248,10 @@ class SpecialistExecutor(AgentExecutor):
                 metadata={"event": "tool_result", "step_id": step_id, "tool": tool.name,
                           "status": "error" if error else "success", "row_count": row_count,
                           "source_ids": source_ids, "duration_ms": ms, "error": (error or "")[:300]}))
-            return json.dumps(_summarise_for_llm(data), default=str) if data is not None else raw
+            if data is None:
+                return None, raw
+            obs.annotate({"source_ids": ",".join(source_ids), "row_count": row_count})
+            return _summarise_for_llm(data), None
 
         return StructuredTool.from_function(coroutine=run, name=tool.name, description=tool.description,
                                             args_schema=tool.args_schema)
@@ -221,6 +263,7 @@ def serve(spec: Specialist) -> None:
 
 def serve_agent(spec: Specialist, executor: AgentExecutor) -> None:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=f"[{spec.key}] %(levelname)s %(message)s")
+    obs.init_tracing(f"a2a-{spec.key}")
     card = spec.card()
     handler = DefaultRequestHandler(agent_executor=executor, task_store=InMemoryTaskStore(), agent_card=card)
     app = Starlette(routes=[*create_agent_card_routes(card), *create_jsonrpc_routes(handler, rpc_url="/")])

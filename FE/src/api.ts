@@ -1,4 +1,7 @@
-import type { Conversation, DevUser, KpiCard, KpiDef, Me, Message, ToolCallAudit } from './types'
+import type {
+  AdminFilters, AdminUser, Conversation, DevUser, KpiCard, KpiDef, Me, Message, ToolCallAudit, TurnDetail, TurnRow,
+  UsageOverview,
+} from './types'
 
 // Dev "session": the persona the user entered as on the landing page (stand-in for real SSO).
 const SESSION_KEY = 'ric.session'
@@ -53,6 +56,51 @@ export const api = {
   feedback: (messageId: string, rating: 1 | -1) =>
     req<void>(`/messages/${messageId}/feedback`, { method: 'POST', body: JSON.stringify({ rating }) }),
   toolCalls: (messageId: string) => req<ToolCallAudit[]>(`/messages/${messageId}/tool-calls`),
+}
+
+const filterQuery = (f: Partial<AdminFilters>, extra: Record<string, string | number | null | undefined> = {}) => {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries({ ...f, ...extra })) if (v !== '' && v != null) q.set(k, String(v))
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+
+/** Governance screen (platform_admin role). */
+export const adminApi = {
+  admins: () => req<AdminUser[]>('/admins'),
+  overview: (f: Partial<AdminFilters>) => req<UsageOverview>(`/admin/overview${filterQuery(f)}`),
+  turns: (f: Partial<AdminFilters>, cursor?: string | null, limit = 50) =>
+    req<{ items: TurnRow[]; next_cursor: string | null }>(`/admin/turns${filterQuery(f, { cursor, limit })}`),
+  turn: (messageId: string) => req<TurnDetail>(`/admin/turns/${messageId}`),
+}
+
+/** Speech -> text: upload a recording, get the transcript. */
+export async function transcribe(audio: Blob): Promise<string> {
+  const form = new FormData()
+  form.append('audio', audio, 'speech.wav')
+  const res = await fetch('/api/voice/transcribe', { method: 'POST', headers: { 'X-User': currentUser }, body: form })
+  if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).detail ?? 'Transcription failed')
+  return (await res.json()).text as string
+}
+
+/** Text -> speech for one part of an assistant message. */
+export async function speakPart(messageId: string, part: number): Promise<{ audio: Blob; parts: number }> {
+  const res = await fetch('/api/voice/speak', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User': currentUser },
+    body: JSON.stringify({ message_id: messageId, part }),
+  })
+  if (!res.ok) throw new ApiError(res.status, 'Speech failed')
+  return { audio: await res.blob(), parts: Number(res.headers.get('X-Voice-Parts') ?? '1') }
+}
+
+/** Text -> speech for one on-screen sentence of an assistant message (server verifies it belongs to it). */
+export async function speakText(messageId: string, text: string): Promise<Blob> {
+  const res = await fetch('/api/voice/speak', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User': currentUser },
+    body: JSON.stringify({ message_id: messageId, text }),
+  })
+  if (!res.ok) throw new ApiError(res.status, 'Speech failed')
+  return res.blob()
 }
 
 export type TurnEvent =

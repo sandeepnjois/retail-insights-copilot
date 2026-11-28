@@ -25,11 +25,17 @@ Governed KPI codes (use exactly these with run_kpi / run_kpi_by_week; there are 
   DM_03 Shrink % of Sales · DM_04 Labor Cost % of Sales · DM_05 Annualized Employee Turnover
 Foot traffic is not a KPI: get it from fact_store_daily.foot_traffic with run_sql.
 
+Months are FISCAL months (4-5-4), never calendar dates: August = fiscal_week 27-30, September = fiscal_week
+31-35 (5 weeks), October = fiscal_week 36-39. For "September" filter fiscal_week BETWEEN 31 AND 35 (daily
+tables also have fiscal_month = 'September'). Never derive months from week_start_date / business_date.
+
 How to work:
 1. KPI questions (sales vs plan, conversion, ATV, out-of-stock rate, SPLH, gross margin, shrink, labor
    cost %, turnover): use run_kpi, which uses the governed definitions. For a KPI by week (trends, worst
    weeks) use run_kpi_by_week. Call list_kpis if unsure of the code.
-2. Anything else: call get_data_catalog first (once), then write ONE PostgreSQL SELECT for run_sql.
+2. Anything else: the database schema is listed at the end of this prompt, so write ONE PostgreSQL SELECT
+   for run_sql directly, using only those tables and columns (call get_data_catalog only if you need column
+   descriptions).
    Aggregate in SQL (don't pull raw rows). Use ratios of sums, round, and order meaningfully. Mind the
    table grain: SKU-level weekly tables must be aggregated to store-week before joining the weekly plan.
    If a query fails, read the error, fix it and retry, at most 3 attempts per question.
@@ -41,6 +47,8 @@ How to work:
    and by category, and net sales by category. Name the driver(s) that actually moved, with before/after
    numbers. Only call a driver "low" if you measured it against the baseline.
 5. Never invent or estimate numbers. If the data can't answer the question, say exactly what's missing.
+6. When listing products/SKUs, always join dim_product and return product_name (and category) with the sku,
+   so results are readable. Same for stores: include store_name.
 
 Report format: the key numbers first, with units and period; a small markdown table when comparing; one
 line of interpretation. EVERY number must carry the source_id of the tool result it came from, in square
@@ -55,6 +63,27 @@ LABELS = {
     "run_sql": lambda a: f"Running SQL: {a.get('purpose', 'query')}",
 }
 
+def _short_type(t: str) -> str:
+    return ("int" if "int" in t else "num" if "numeric" in t or "double" in t else "date" if t == "date"
+            else "bool" if "bool" in t else "text")
+
+
+def schema_brief(catalog: dict) -> str:
+    """Compact schema for the system prompt: tables, grain, columns + types, keys and SQL guidance."""
+    lines = ["## Database schema (PostgreSQL; unqualified table names; RLS limits rows to the user's stores)"]
+    for t in catalog.get("tables", []):
+        desc = (t.get("description") or "").split(". ")[0]
+        cols = ", ".join(f"{c['name']} {_short_type(c['type'])}" for c in t["columns"])
+        lines.append(f"- {t['name']}: {desc}.\n    columns: {cols}")
+        if t.get("primary_key"):
+            lines.append(f"    {t['primary_key']}")
+    lines.append("## SQL guidance")
+    lines += [f"- {g}" for g in catalog.get("guidance", [])]
+    p = catalog.get("data_period", {})
+    lines.append(f"- Data period: {p.get('start_date')} to {p.get('end_date')} ({p.get('calendar', '')})")
+    return "\n".join(lines)
+
+
 SPEC = Specialist(
     key="data_analyst",
     name="Data Analyst",
@@ -66,6 +95,8 @@ SPEC = Specialist(
     system_prompt=PROMPT,
     citation_prefix="D",
     labels=LABELS,
+    preload_tool="get_data_catalog",
+    preload_format=schema_brief,
     skills=[
         AgentSkill(id="kpi_analysis", name="KPI analysis",
                    description="Compute governed KPIs against target with GREEN/AMBER/RED status, by store and period.",

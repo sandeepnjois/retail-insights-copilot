@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { theme, useDarkMode } from '../chartTheme'
 import { downloadCsv, slug } from '../csv'
 import type { ChartBlock, CitationBlock } from '../types'
 import { ChartIcon, CloseIcon, DownloadIcon, ExpandIcon, InfoIcon, TableIcon } from './Icons'
@@ -11,54 +12,6 @@ import { ChartIcon, CloseIcon, DownloadIcon, ExpandIcon, InfoIcon, TableIcon } f
  *   - External data loading is disabled; vega + vega-lite are lazy-loaded on first chart.
  *   - Full-screen view adds zoom (buttons / wheel / keys) and drag-to-pan.
  */
-
-const PALETTE = {
-  light: { series: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17'],
-           surface: '#ffffff', ink: '#1d1d1b', ink2: '#55534e', muted: '#8a877f', grid: '#ecebe7', axis: '#6f6c65' },
-  dark: { series: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'],
-          surface: '#1e1f1c', ink: '#ecebe6', ink2: '#c3c1b9', muted: '#8d8b84', grid: '#2b2c28', axis: '#9a978f' },
-}
-
-function theme(dark: boolean, large = false) {
-  const c = dark ? PALETTE.dark : PALETTE.light
-  const font = 'Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif'
-  const fs = large ? 1.15 : 1
-  return {
-    background: 'transparent',
-    font,
-    padding: { left: 6, right: 12, top: 8, bottom: 6 },
-    view: { stroke: null },
-    range: { category: c.series },
-    mark: { tooltip: true, color: c.series[0] },     // hover layer by default; single series = slot 1
-    axis: { labelColor: c.axis, titleColor: c.ink2, labelFontSize: 11.5 * fs, titleFontSize: 12 * fs, titleFontWeight: 500,
-            gridColor: c.grid, gridWidth: 1, domainColor: c.grid, tickColor: c.grid,
-            labelPadding: 8, titlePadding: 14 },          // breathing room between ticks, labels and titles
-    axisX: { grid: false, labelAngle: 0, labelOverlap: 'greedy', labelLimit: 140, labelSeparation: 10 },
-    axisY: { domain: false, ticks: false, labelLimit: 200 },
-    legend: { labelColor: c.ink2, titleColor: c.ink2, labelFontSize: 12 * fs, titleFontSize: 12 * fs, orient: 'top',
-              symbolStrokeWidth: 2, padding: 6, rowPadding: 6 },
-    title: { color: c.ink, fontSize: 13.5, fontWeight: 600, anchor: 'start', subtitleColor: c.muted, offset: 10 },
-    header: { labelColor: c.ink2, titleColor: c.ink2 },
-    line: { strokeWidth: 2, strokeCap: 'round', strokeJoin: 'round' },
-    point: { size: 64, filled: true, stroke: c.surface, strokeWidth: 2 },
-    bar: { cornerRadiusEnd: 4 },
-    rule: { color: c.ink2, strokeWidth: 1.25, opacity: 0.8 },
-    text: { color: c.ink2, fontSize: 11 * fs },
-    scale: { bandPaddingInner: 0.35 },
-  }
-}
-
-function useDarkMode() {
-  const q = '(prefers-color-scheme: dark)'
-  const [dark, setDark] = useState(() => window.matchMedia(q).matches)
-  useEffect(() => {
-    const m = window.matchMedia(q)
-    const on = () => setDark(m.matches)
-    m.addEventListener('change', on)
-    return () => m.removeEventListener('change', on)
-  }, [])
-  return dark
-}
 
 type VegaView = { toImageURL: (type: string, scale?: number) => Promise<string> }
 
@@ -230,14 +183,52 @@ function FullscreenChart({ chart, sources, about, onClose }: {
   )
 }
 
+const NUMERIC = /^-?\d+(\.\d+)?$/
+const ACRONYMS = new Set(['sku', 'id', 'oos', 'atv', 'upt', 'splh', 'kpi', 'sop', 'pct'])
+const header = (col: string) =>
+  col.split('_').map((w) => (ACRONYMS.has(w) ? w.toUpperCase() : (w[0]?.toUpperCase() ?? '') + w.slice(1))).join(' ')
+
+function cellText(col: string, v: unknown): string {
+  if (v == null) return ''
+  if (typeof v === 'number' || (typeof v === 'string' && NUMERIC.test(v))) {
+    if (/(^|_)(id|week|year|quarter)$/.test(col)) return String(v)          // identifiers: no separators
+    const n = Number(v)
+    const money = /(sales|cost|value|revenue|price|plan|cogs|amount)/.test(col) && !/(pct|percent|units|count)/.test(col)
+    const s = n.toLocaleString(undefined, { maximumFractionDigits: Math.abs(n) >= 100 ? 0 : 2,
+                                            minimumFractionDigits: money && Math.abs(n) < 100 ? 2 : 0 })
+    return money ? `$${s}` : s
+  }
+  return String(v)
+}
+
+/** Readable result table: human headers, formatted and right-aligned numbers. */
+function DataTable({ columns, rows }: { columns: string[]; rows: Record<string, unknown>[] }) {
+  const numeric = columns.map((c) => rows.length > 0 && rows.every((r) =>
+    r[c] == null || typeof r[c] === 'number' || (typeof r[c] === 'string' && NUMERIC.test(r[c] as string))))
+  return (
+    <div className="table-wrap preview">
+      <table>
+        <thead><tr>{columns.map((c, i) => <th key={c} className={numeric[i] ? 'num' : ''}>{header(c)}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((r, j) => (
+            <tr key={j}>{columns.map((c, i) => <td key={c} className={numeric[i] ? 'num' : ''}>{cellText(c, r[c])}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/** One data card per result: Table / Chart tabs, default chosen by the Visualization Designer. */
 export function Chart({ chart, sources }: { chart: ChartBlock; sources: CitationBlock[] }) {
   const host = useRef<HTMLDivElement>(null)
-  const [view, setView] = useState<'chart' | 'table'>('chart')
+  const hasChart = !!chart.spec
+  const [view, setView] = useState<'chart' | 'table'>(hasChart ? (chart.default_view ?? 'chart') : 'table')
   const [full, setFull] = useState(false)
   const data = sources.filter((s) => s.id && s.result)
-  const { viewRef, error } = useVega(host, chart, sources, { active: view === 'chart' })
+  const { viewRef, error } = useVega(host, chart, sources, { active: hasChart && view === 'chart' })
 
-  if (!chart.spec) return null          // legacy chart blocks (pre Vega-Lite) are not rendered
+  if (!hasChart && !data.length) return null       // legacy blocks without spec or data
 
   const name = slug(chart.title)
   const exportCsv = () => {
@@ -250,18 +241,22 @@ export function Chart({ chart, sources }: { chart: ChartBlock; sources: Citation
       <div className="chart-top">
         <figcaption className="chart-title">{chart.title}</figcaption>
         <div className="chart-tools">
-          <button type="button" className={`icon-btn ${view === 'chart' ? 'on' : ''}`} onClick={() => setView('chart')}
-                  title="Chart" aria-label="Chart view"><ChartIcon /></button>
           <button type="button" className={`icon-btn ${view === 'table' ? 'on' : ''}`} onClick={() => setView('table')}
                   title="Table" aria-label="Table view" disabled={!data.length}><TableIcon /></button>
+          {hasChart && (
+            <button type="button" className={`icon-btn ${view === 'chart' ? 'on' : ''}`} onClick={() => setView('chart')}
+                    title="Chart" aria-label="Chart view"><ChartIcon /></button>
+          )}
           {view === 'chart'
             ? <ImageDownload view={() => viewRef.current} name={name} />
             : <button type="button" className="icon-btn" onClick={exportCsv} title="Download CSV" aria-label="Download CSV">
                 <DownloadIcon />
               </button>}
-          <button type="button" className="icon-btn" onClick={() => setFull(true)} title="Full screen"
-                  aria-label="Full screen" disabled={view !== 'chart'}><ExpandIcon /></button>
-          <span className="info" tabIndex={0} aria-label="About this chart">
+          {hasChart && (
+            <button type="button" className="icon-btn" onClick={() => setFull(true)} title="Full screen"
+                    aria-label="Full screen" disabled={view !== 'chart'}><ExpandIcon /></button>
+          )}
+          <span className="info" tabIndex={0} aria-label="About this data">
             <InfoIcon />
             <span className="info-pop" role="tooltip">{about}</span>
           </span>
@@ -273,18 +268,7 @@ export function Chart({ chart, sources }: { chart: ChartBlock; sources: Citation
           {error && <div className="error-text small">Couldn't render this chart: {error}</div>}
         </>
       ) : (
-        data.map((s) => (
-          <div key={s.id} className="table-wrap preview">
-            <table>
-              <thead><tr>{s.result!.columns.map((k) => <th key={k}>{k}</th>)}</tr></thead>
-              <tbody>
-                {s.result!.rows.map((r, i) => (
-                  <tr key={i}>{s.result!.columns.map((k) => <td key={k}>{r[k] == null ? '' : String(r[k])}</td>)}</tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ))
+        data.map((s) => <DataTable key={s.id} columns={s.result!.columns} rows={s.result!.rows} />)
       )}
       {full && <FullscreenChart chart={chart} sources={sources} about={about} onClose={() => setFull(false)} />}
     </figure>

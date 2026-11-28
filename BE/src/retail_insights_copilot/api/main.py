@@ -14,13 +14,17 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
+from retail_insights_copilot import observability as obs
+from retail_insights_copilot.admin.repository import AdminRepository
+from retail_insights_copilot.admin.router import router as admin_router
+from retail_insights_copilot.api.voice import router as voice_router
 from retail_insights_copilot.chat.context_cache import ConversationContext
 from retail_insights_copilot.chat.repository import SUGGESTIONS, ChatRepository
 from retail_insights_copilot.chat.service import ChatService, TurnRejected
@@ -37,6 +41,7 @@ log = logging.getLogger("api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = settings()
+    obs.init_tracing("api")
     pool = await open_pool("admin", "copilot-api", max_size=10)
     redis = Redis.from_url(s.redis_url, decode_responses=True)
     directory = AgentDirectory(s.a2a_agent_urls)
@@ -45,6 +50,8 @@ async def lifespan(app: FastAPI):
     app.state.repo, app.state.context, app.state.directory, app.state.redis, app.state.pool = (
         repo, context, directory, redis, pool)
     app.state.chat = ChatService(repo, context, Copilot(directory))
+    app.state.admin_repo = AdminRepository(pool)
+    app.state.current_user = lambda req: current_user(req, req.headers.get("x-user"))
     try:
         yield
     finally:
@@ -55,7 +62,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Retail Insights Copilot API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-                   allow_methods=["*"], allow_headers=["*"])
+                   allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Voice-Parts"])
+app.include_router(voice_router)
+app.include_router(admin_router)
 
 
 def repo(request: Request) -> ChatRepository:
@@ -90,6 +99,7 @@ async def health(request: Request) -> dict:
         out["redis"] = f"error: {e}"
     agents = await request.app.state.directory.all()
     out["a2a_agents"] = {a.key: a.card.name for a in agents}
+    out["tracing"] = "mlflow" if obs.enabled() else "off"
     out["status"] = "ok" if out["postgres"] == out["redis"] == "ok" and len(agents) == len(settings().a2a_agent_urls) else "degraded"
     return out
 
@@ -230,9 +240,12 @@ class Feedback(BaseModel):
 
 
 @app.post("/api/messages/{message_id}/feedback", status_code=204)
-async def feedback(request: Request, user: User, message_id: str, body: Feedback) -> None:
+async def feedback(request: Request, user: User, message_id: str, body: Feedback, tasks: BackgroundTasks) -> None:
     if not await repo(request).add_feedback(message_id, user["user_id"], body.rating, body.reasons, body.comment):
         raise HTTPException(404, "Message not found.")
+    if obs.enabled() and (trace_id := await repo(request).trace_id_for(message_id)):
+        # the rating becomes an assessment on the turn's MLflow trace (sync client -> threadpool)
+        tasks.add_task(obs.log_user_feedback, trace_id, body.rating, user["username"], body.reasons, body.comment)
 
 
 @app.get("/api/messages/{message_id}/tool-calls")

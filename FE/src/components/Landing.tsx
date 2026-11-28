@@ -1,9 +1,11 @@
-import type { DevUser } from '../types'
+import type { AdminUser, DevUser } from '../types'
 
 const initials = (name: string) => name.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase()
 
-/** Profile picker: one tile per persona; selecting a tile signs in directly. */
-export function Landing({ users, onEnter }: { users: DevUser[]; onEnter: (username: string) => void }) {
+/** Profile picker: one tile per persona, plus admin tiles; selecting a tile signs in directly. */
+export function Landing({ users, admins, onEnter }: {
+  users: DevUser[]; admins: AdminUser[]; onEnter: (username: string) => void
+}) {
   return (
     <div className="landing">
       <div className="landing-inner">
@@ -27,6 +29,14 @@ export function Landing({ users, onEnter }: { users: DevUser[]; onEnter: (userna
               </button>
             )
           })}
+          {admins.map((a) => (
+            <button key={a.username} type="button" className="persona-tile tile-admin" onClick={() => onEnter(a.username)}>
+              <span className="tile-avatar">{initials(a.display_name)}</span>
+              <span className="tile-name">{a.display_name}</span>
+              <span className="tile-role">Admin · Governance</span>
+              <span className="tile-scope">Usage dashboard and agent traces for every chat</span>
+            </button>
+          ))}
         </div>
       </div>
     </div>

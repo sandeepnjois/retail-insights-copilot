@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, getUser, setUser } from './api'
+import { adminApi, api, getUser, setUser } from './api'
+import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
 import { HelpPanel } from './components/HelpPanel'
 import { Landing } from './components/Landing'
 import { Sidebar } from './components/Sidebar'
-import type { Conversation, DevUser, Me } from './types'
+import type { AdminUser, Conversation, DevUser, Me } from './types'
 
 const byRecency = (a: Conversation, b: Conversation) =>
   (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)
 
 export default function App() {
   const [users, setUsers] = useState<DevUser[] | null>(null)
+  const [admins, setAdmins] = useState<AdminUser[] | null>(null)
   const [user, setUserState] = useState(getUser())
   const [me, setMe] = useState<Me | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -33,9 +35,10 @@ export default function App() {
   })
 
   useEffect(() => {
-    api.users().then((u) => {
-      setUsers(u)
-      if (getUser() && !u.some((x) => x.username === getUser())) { setUser(''); setUserState('') }
+    Promise.all([api.users(), adminApi.admins().catch(() => [] as AdminUser[])]).then(([u, a]) => {
+      setUsers(u); setAdmins(a)
+      const known = [...u.map((x) => x.username), ...a.map((x) => x.username)]
+      if (getUser() && !known.includes(getUser())) { setUser(''); setUserState('') }
     }).catch(() => setError('Cannot reach the API. Start the backend: cd BE && uv run python scripts/run_backend.py'))
   }, [])
 
@@ -49,15 +52,17 @@ export default function App() {
     } finally { setLoadingConvs(false) }
   }, [cursor])
 
-  // (Re)load identity + sessions whenever the signed-in persona changes
+  const admin = admins?.find((a) => a.username === user) ?? null
+
+  // (Re)load identity + sessions whenever the signed-in persona changes (admins have no chat sessions)
   useEffect(() => {
-    if (!user) return
+    if (!user || admins === null || admins.some((a) => a.username === user)) return
     setMe(null); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
     api.me().then(setMe).catch((e) => setError(e.message))
     api.conversations(null, 50, true).then((p) => setPinned(p.items)).catch(() => setPinned([]))
     loadMore(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user])
+  }, [user, admins])
 
   const enter = (u: string) => { setUser(u); setUserState(u) }
   const signOut = () => { setUser(''); setUserState(''); setMe(null); setActiveId(null) }
@@ -69,8 +74,9 @@ export default function App() {
   }
 
   if (error) return <div className="fatal"><h2>Retail Insights Copilot</h2><p>{error}</p></div>
-  if (!users) return <div className="fatal muted">Loading…</div>
-  if (!user) return <Landing users={users} onEnter={enter} />
+  if (!users || !admins) return <div className="fatal muted">Loading…</div>
+  if (!user) return <Landing users={users} admins={admins} onEnter={enter} />
+  if (admin) return <AdminView admin={admin} onSignOut={signOut} />
   if (!me) return <div className="fatal muted">Loading…</div>
 
   return (

@@ -11,6 +11,14 @@
 | [tenant.fact_sales_weekly](tenant.fact_sales_weekly.md)         | 14      | POS item sales, one row per store per SKU per fiscal week. Use for category/product/margin analysis. Gross margin % = (net_sales - cogs) / net_sales.                  | BASE TABLE |
 | [tenant.fact_inventory_weekly](tenant.fact_inventory_weekly.md) | 15      | Store inventory roll-forward per store per SKU per fiscal week, with out-of-stock days and shrink. OOS rate = SUM(days_out_of_stock) / (COUNT(*) * 7).                 | BASE TABLE |
 | [tenant.fact_sales_plan](tenant.fact_sales_plan.md)             | 10      | Financial plan per store per fiscal week (from FP&A). Join to actuals on (store_id, fiscal_week). Plans include planned promotions and are not re-based in season.     | BASE TABLE |
+| [tenant.sop_documents](tenant.sop_documents.md)                 | 14      | Standard operating procedures (org standards). One row per SOP document, metadata from its front matter.                                                               | BASE TABLE |
+| [tenant.sop_chunks](tenant.sop_chunks.md)                       | 11      | SOP sections with embeddings (text-embedding-3-small, cosine) and a full-text vector for hybrid retrieval.                                                             | BASE TABLE |
+
+## Stored procedures and functions
+
+| Name                  | ReturnType | Arguments | Type     |
+| --------------------- | ---------- | --------- | -------- |
+| tenant.allowed_stores | _text      |           | FUNCTION |
 
 ## Relations
 

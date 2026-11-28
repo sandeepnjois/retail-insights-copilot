@@ -45,14 +45,15 @@ Messages as a tree (parent_message_id). Siblings = edits / regenerations. conten
 
 ## Indexes
 
-| Name                                    | Definition                                                                                                               |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| messages_pkey                           | CREATE UNIQUE INDEX messages_pkey ON app.messages USING btree (message_id)                                               |
-| messages_conversation_id_message_id_key | CREATE UNIQUE INDEX messages_conversation_id_message_id_key ON app.messages USING btree (conversation_id, message_id)    |
-| ux_messages_one_root                    | CREATE UNIQUE INDEX ux_messages_one_root ON app.messages USING btree (conversation_id) WHERE (parent_message_id IS NULL) |
-| ix_messages_parent                      | CREATE INDEX ix_messages_parent ON app.messages USING btree (parent_message_id, created_at)                              |
-| ix_messages_conversation                | CREATE INDEX ix_messages_conversation ON app.messages USING btree (conversation_id, created_at)                          |
-| ix_messages_search                      | CREATE INDEX ix_messages_search ON app.messages USING gin (search_tsv)                                                   |
+| Name                                    | Definition                                                                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| messages_pkey                           | CREATE UNIQUE INDEX messages_pkey ON app.messages USING btree (message_id)                                                |
+| messages_conversation_id_message_id_key | CREATE UNIQUE INDEX messages_conversation_id_message_id_key ON app.messages USING btree (conversation_id, message_id)     |
+| ux_messages_one_root                    | CREATE UNIQUE INDEX ux_messages_one_root ON app.messages USING btree (conversation_id) WHERE (parent_message_id IS NULL)  |
+| ix_messages_parent                      | CREATE INDEX ix_messages_parent ON app.messages USING btree (parent_message_id, created_at)                               |
+| ix_messages_conversation                | CREATE INDEX ix_messages_conversation ON app.messages USING btree (conversation_id, created_at)                           |
+| ix_messages_search                      | CREATE INDEX ix_messages_search ON app.messages USING gin (search_tsv)                                                    |
+| ix_messages_assistant_time              | CREATE INDEX ix_messages_assistant_time ON app.messages USING btree (created_at) WHERE ((role)::text = 'assistant'::text) |
 
 ## Triggers
 

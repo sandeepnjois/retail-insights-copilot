@@ -311,6 +311,12 @@ class ChatRepository:
                   c.get("status", "success"), c.get("sql_text"), c.get("row_count"), c.get("data_scope", []),
                   c.get("duration_ms"), c.get("error_message")) for c in calls])
 
+    async def trace_id_for(self, message_id: str) -> str | None:
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute("SELECT metadata->>'trace_id' AS t FROM app.messages WHERE message_id = %s",
+                                          (message_id,))).fetchone()
+        return r["t"] if r else None
+
     async def tool_calls_for(self, message_id: str, user_id: str) -> list[dict]:
         async with self.pool.connection() as conn:
             rows = await (await conn.execute("""

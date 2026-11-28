@@ -11,6 +11,7 @@ once (tracked in app.schema_migrations) and seeds are upserts that keep user cus
 Seed sources (single source of truth, nothing hard-coded here):
   db/app/seed/personas.yaml        personas, system prompts, driver/pinned KPIs, SOP access
   data/security/user_access.csv    users, persona assignment, store entitlements
+  data/security/app_roles.csv      application roles (e.g. platform_admin), incl. admin-only users
   data/kpis/kpi_catalog.yaml       KPI definitions, SQL templates, thresholds
 """
 
@@ -35,6 +36,7 @@ from retail_insights_copilot.kpis import run_kpi_sql, to_psycopg
 MIGRATIONS = sorted((BE_ROOT / "db" / "app").glob("[0-9][0-9][0-9]_*.sql"))
 PERSONA_SEED = BE_ROOT / "db" / "app" / "seed" / "personas.yaml"
 USERS_CSV = REPO_ROOT / "data" / "security" / "user_access.csv"
+ROLES_CSV = REPO_ROOT / "data" / "security" / "app_roles.csv"
 KPI_CATALOG = REPO_ROOT / "data" / "kpis" / "kpi_catalog.yaml"
 
 Q3_START, Q3_END = date(2026, 8, 2), date(2026, 10, 31)
@@ -187,6 +189,22 @@ def seed(conn: psycopg.Connection) -> dict:
             FROM app.persona_kpis pk JOIN app.kpi_definitions d USING (kpi_id)
             WHERE pk.persona_id = %s
             ON CONFLICT DO NOTHING""", (uid, list(pinned), pid))
+
+    # Application roles. A user listed only here (an admin) gets an account but no persona or data access.
+    with ROLES_CSV.open() as f:
+        roles = list(csv.DictReader(f))
+    for r in roles:
+        cur.execute("""
+            INSERT INTO app.users (tenant_id, username, email, display_name)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (tenant_id, username) DO UPDATE SET email = EXCLUDED.email, display_name = EXCLUDED.display_name
+            RETURNING user_id""", (tenant_id, r["username"], r["email"], r["display_name"]))
+        uid = user_ids.setdefault(r["username"], cur.fetchone()["user_id"])
+        cur.execute("INSERT INTO app.user_roles (user_id, role) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (uid, r["role"]))
+    cur.execute("""DELETE FROM app.user_roles ur USING app.users u WHERE u.user_id = ur.user_id
+                   AND ur.granted_by = 'seed' AND (u.username, ur.role) NOT IN (SELECT * FROM unnest(%s::text[], %s::text[]))""",
+                ([r["username"] for r in roles], [r["role"] for r in roles]))
     conn.commit()
     return {"tenant_id": tenant_id, "persona_ids": persona_ids, "user_ids": user_ids,
             "kpi_ids": kpi_ids, "personas_yaml": ps, "catalog": catalog, "data_schema": t["data_schema"]}
@@ -474,7 +492,7 @@ def verify(conn, ctx) -> bool:
     ok = True
     cur = conn.cursor(row_factory=dict_row)
     print("\nRow counts")
-    for t in ["tenants", "personas", "users", "user_personas", "user_data_access", "user_preferences",
+    for t in ["tenants", "personas", "users", "user_personas", "user_data_access", "user_preferences", "user_roles",
               "kpi_definitions", "kpi_thresholds", "persona_kpis", "user_kpis",
               "conversations", "messages", "tool_calls", "message_feedback"]:
         cur.execute(f"SELECT COUNT(*) n FROM app.{t}")
@@ -493,6 +511,12 @@ def verify(conn, ctx) -> bool:
     for r in cur.fetchall():
         print(f"  {r['username']:<15} {r['persona_code']:<17} [{r['stores']}]  {r['kpis']}")
     print("  (d) = driver KPI, * = pinned")
+
+    print("\nApplication roles")
+    cur.execute("""SELECT u.username, ur.role, (SELECT count(*) FROM app.user_personas up WHERE up.user_id = u.user_id) personas
+                   FROM app.user_roles ur JOIN app.users u USING (user_id) ORDER BY u.username""")
+    for r in cur.fetchall():
+        print(f"  {r['username']:<15} {r['role']:<17} personas={r['personas']}")
 
     print("\nPer-user scorecard, FY26 Q3 (KPI SQL from app.kpi_definitions -> tenant data, scoped to user's stores)")
     cur.execute("""SELECT DISTINCT username, user_id, kpi_code, kpi_name, kpi_id, display_order

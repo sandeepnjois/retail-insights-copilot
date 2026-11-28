@@ -1220,6 +1220,231 @@
           ]
         }
       ]
+    },
+    {
+      "name": "tenant.sop_documents",
+      "type": "BASE TABLE",
+      "comment": "Standard operating procedures (org standards). One row per SOP document, metadata from its front matter.",
+      "columns": [
+        {
+          "name": "sop_id",
+          "type": "varchar(20)",
+          "nullable": false
+        },
+        {
+          "name": "title",
+          "type": "varchar(200)",
+          "nullable": false
+        },
+        {
+          "name": "version",
+          "type": "varchar(10)",
+          "nullable": false
+        },
+        {
+          "name": "effective_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "next_review",
+          "type": "date",
+          "nullable": true
+        },
+        {
+          "name": "owner",
+          "type": "varchar(200)",
+          "nullable": false
+        },
+        {
+          "name": "applies_to",
+          "type": "text[]",
+          "nullable": false
+        },
+        {
+          "name": "readable_by",
+          "type": "text[]",
+          "nullable": false
+        },
+        {
+          "name": "related_kpis",
+          "type": "text[]",
+          "nullable": false,
+          "default": "'{}'::text[]"
+        },
+        {
+          "name": "related_sops",
+          "type": "text[]",
+          "nullable": false,
+          "default": "'{}'::text[]"
+        },
+        {
+          "name": "classification",
+          "type": "varchar(80)",
+          "nullable": true
+        },
+        {
+          "name": "source_path",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "content_sha256",
+          "type": "character(64)",
+          "nullable": false
+        },
+        {
+          "name": "loaded_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sop_documents_pkey",
+          "def": "CREATE UNIQUE INDEX sop_documents_pkey ON tenant.sop_documents USING btree (sop_id)",
+          "table": "tenant.sop_documents",
+          "columns": [
+            "sop_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sop_documents_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (sop_id)",
+          "table": "tenant.sop_documents",
+          "referenced_table": "",
+          "columns": [
+            "sop_id"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenant.sop_chunks",
+      "type": "BASE TABLE",
+      "comment": "SOP sections with embeddings (text-embedding-3-small, cosine) and a full-text vector for hybrid retrieval.",
+      "columns": [
+        {
+          "name": "chunk_id",
+          "type": "varchar(40)",
+          "nullable": false
+        },
+        {
+          "name": "sop_id",
+          "type": "varchar(20)",
+          "nullable": false
+        },
+        {
+          "name": "section_number",
+          "type": "varchar(12)",
+          "nullable": true
+        },
+        {
+          "name": "section_title",
+          "type": "varchar(200)",
+          "nullable": false
+        },
+        {
+          "name": "heading_path",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "content",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "readable_by",
+          "type": "text[]",
+          "nullable": false
+        },
+        {
+          "name": "chunk_order",
+          "type": "smallint",
+          "nullable": false
+        },
+        {
+          "name": "token_estimate",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "embedding",
+          "type": "vector(1536)",
+          "nullable": false
+        },
+        {
+          "name": "tsv",
+          "type": "tsvector",
+          "nullable": true,
+          "extra_def": "GENERATED ALWAYS AS (setweight(to_tsvector('english'::regconfig, (COALESCE(section_title, ''::character varying))::text), 'A'::\"char\") || setweight(to_tsvector('english'::regconfig, content), 'B'::\"char\")) STORED"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sop_chunks_pkey",
+          "def": "CREATE UNIQUE INDEX sop_chunks_pkey ON tenant.sop_chunks USING btree (chunk_id)",
+          "table": "tenant.sop_chunks",
+          "columns": [
+            "chunk_id"
+          ]
+        },
+        {
+          "name": "ix_sop_chunks_embedding",
+          "def": "CREATE INDEX ix_sop_chunks_embedding ON tenant.sop_chunks USING hnsw (embedding vector_cosine_ops)",
+          "table": "tenant.sop_chunks",
+          "columns": [
+            "embedding"
+          ]
+        },
+        {
+          "name": "ix_sop_chunks_tsv",
+          "def": "CREATE INDEX ix_sop_chunks_tsv ON tenant.sop_chunks USING gin (tsv)",
+          "table": "tenant.sop_chunks",
+          "columns": [
+            "tsv"
+          ]
+        },
+        {
+          "name": "ix_sop_chunks_sop",
+          "def": "CREATE INDEX ix_sop_chunks_sop ON tenant.sop_chunks USING btree (sop_id, chunk_order)",
+          "table": "tenant.sop_chunks",
+          "columns": [
+            "sop_id",
+            "chunk_order"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "sop_chunks_sop_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (sop_id) REFERENCES tenant.sop_documents(sop_id) ON DELETE CASCADE",
+          "table": "tenant.sop_chunks",
+          "referenced_table": "tenant.sop_documents",
+          "columns": [
+            "sop_id"
+          ],
+          "referenced_columns": [
+            "sop_id"
+          ]
+        },
+        {
+          "name": "sop_chunks_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (chunk_id)",
+          "table": "tenant.sop_chunks",
+          "referenced_table": "",
+          "columns": [
+            "chunk_id"
+          ]
+        }
+      ]
     }
   ],
   "relations": [
@@ -1352,11 +1577,32 @@
       ],
       "parent_cardinality": "exactly_one",
       "def": "FOREIGN KEY (store_id) REFERENCES tenant.dim_store(store_id)"
+    },
+    {
+      "table": "tenant.sop_chunks",
+      "columns": [
+        "sop_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "tenant.sop_documents",
+      "parent_columns": [
+        "sop_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (sop_id) REFERENCES tenant.sop_documents(sop_id) ON DELETE CASCADE"
+    }
+  ],
+  "functions": [
+    {
+      "name": "tenant.allowed_stores",
+      "return_type": "_text",
+      "arguments": "",
+      "type": "FUNCTION"
     }
   ],
   "driver": {
     "name": "postgres",
-    "database_version": "PostgreSQL 17.12 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+    "database_version": "PostgreSQL 17.12 (Debian 17.12-1.pgdg12+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit",
     "meta": {
       "current_schema": "public",
       "search_paths": [

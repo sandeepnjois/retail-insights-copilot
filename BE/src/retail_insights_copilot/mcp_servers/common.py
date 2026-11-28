@@ -1,6 +1,7 @@
 """Shared plumbing for our MCP servers (FastMCP over streamable HTTP).
 
 Each server gets:
+  * tracing: every tool call is an `mcp.<tool>` span in the caller's trace (context from `_meta`)
   * two Postgres pools - `meta` (admin: reads app.* metadata such as KPI definitions and
     entitlements) and `agent` (copilot_agent_ro: executes queries under RLS)
   * the caller's UserScope, resolved from trusted headers on every tool call
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import decimal
 import logging
 import sys
@@ -24,6 +26,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from pgvector.psycopg import register_vector_async
 from psycopg_pool import AsyncConnectionPool
 
+from retail_insights_copilot import observability as obs
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.db import open_pool
 from retail_insights_copilot.security.scope import (HDR_PERSONA, HDR_USER, InternalAuthMiddleware, UserScope,
@@ -71,7 +74,10 @@ async def caller(ctx: Context) -> UserScope:
         uuid.UUID(user_id)
     except ValueError as e:
         raise PermissionError("Invalid user id") from e
-    return await resolve_scope(pools(ctx).meta, user_id, persona)
+    scope = await resolve_scope(pools(ctx).meta, user_id, persona)
+    obs.annotate({"user.username": scope.username, "user.persona": scope.persona,
+                  "user.access_level": scope.access_level, "user.stores": ",".join(scope.stores)})
+    return scope
 
 
 def jsonable(v: Any) -> Any:
@@ -106,12 +112,42 @@ async def scoped_query(pool: AsyncConnectionPool, scope: UserScope, sql_text: st
 
 def serve(mcp: FastMCP, port: int) -> None:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=f"[{mcp.name}] %(levelname)s %(message)s")
+    obs.init_tracing(f"mcp-{mcp.name}")
     app = InternalAuthMiddleware(mcp.streamable_http_app())
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
+def _tool_output(result: Any) -> Any:
+    """FastMCP returns (content, structured) for structured tools, else a list of content blocks."""
+    if isinstance(result, tuple) and len(result) == 2:
+        return result[1] if result[1] is not None else _tool_output(result[0])
+    if isinstance(result, dict):
+        return result
+    texts = [getattr(c, "text", str(c)) for c in result or []]
+    if len(texts) == 1:                 # our tools return one JSON document
+        try:
+            return json.loads(texts[0])
+        except ValueError:
+            return texts[0]
+    return texts
+
+
+class TracedFastMCP(FastMCP):
+    """FastMCP whose tool calls join the caller's trace. The A2A agent puts the W3C `traceparent`
+    in the request's `_meta` (the MCP convention for trace context)."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        meta = self.get_context().request_context.meta
+        carrier = meta.model_dump(exclude_none=True) if meta is not None else None
+        with obs.continue_trace(carrier, f"mcp.{name}", "TOOL", inputs=arguments,
+                                attributes={"mcp.server": self.name, "mcp.tool": name}) as sp:
+            result = await super().call_tool(name, arguments)
+            sp.set_outputs(_tool_output(result))
+            return result
+
+
 def new_server(name: str, instructions: str, vector: bool = False) -> FastMCP:
-    return FastMCP(name, instructions=instructions, lifespan=make_lifespan(name, vector),
+    return TracedFastMCP(name, instructions=instructions, lifespan=make_lifespan(name, vector),
                    stateless_http=True, json_response=True, log_level="WARNING",
                    host="127.0.0.1", port=0)
 

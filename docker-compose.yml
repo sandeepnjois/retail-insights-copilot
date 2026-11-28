@@ -37,5 +37,33 @@ services:
       timeout: 3s
       retries: 20
 
+  mlflow:
+    # Agent observability: one MLflow trace per chat turn, spanning the API, A2A agents and MCP
+    # servers. Metadata in its own `mlflow` database on the Postgres above.
+    build: ./infra/mlflow
+    image: ric-mlflow:3.18.0
+    container_name: ric-mlflow
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-copilot_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-retail_copilot}
+      PGHOST: postgres
+      MLFLOW_DB: mlflow
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5050}:5000"
+    volumes:
+      - mlartifacts:/mlartifacts
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+
 volumes:
   pgdata:
+  mlartifacts:

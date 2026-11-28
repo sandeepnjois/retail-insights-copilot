@@ -1,17 +1,53 @@
 import { useEffect, useRef, useState } from 'react'
 import { transcribe } from '../api'
+import type { Completer } from '../complete'
+import { ACCEPT, describeSize, formatBytes, kindOf, pendingState, type PendingFile } from '../files'
 import { Recorder, recording, speaker } from '../voice'
-import { CheckIcon, CloseIcon, MicIcon } from './Icons'
+import { FileChip } from './FileChip'
+import { CheckIcon, CloseIcon, MicIcon, PaperclipIcon } from './Icons'
 
 const MAX_SECONDS = 120
 
-export function Composer({ onSend, disabled, placeholder }: {
+export function Composer({ onSend, disabled, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill }: {
   onSend: (text: string) => void
   disabled: boolean
   placeholder: string
+  attachments?: PendingFile[]
+  onAttach?: (files: File[]) => void
+  onRemoveAttachment?: (key: string) => void
+  completer?: Completer                       // inline completion (ghost text, Tab to accept)
+  fill?: { text: string; n: number } | null   // put a suggested question in the box to edit (n changes per click)
 }) {
+  const fileInput = useRef<HTMLInputElement>(null)
+  const uploading = attachments.some((a) => pendingState(a) === 'uploading')
   const [text, setText] = useState('')
   const ref = useRef<HTMLTextAreaElement>(null)
+  const ghostRef = useRef<HTMLDivElement>(null)
+  const [atEnd, setAtEnd] = useState(true)                 // completion only when the caret is at the end
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const ghost = completer && atEnd && text !== dismissed ? completer.complete(text) : null
+  const accept = () => {
+    if (!ghost) return false
+    setText(text + ghost)
+    setAtEnd(true)
+    return true
+  }
+  const caret = () => {
+    const el = ref.current
+    if (el) setAtEnd(el.selectionStart === el.value.length && el.selectionEnd === el.value.length)
+  }
+
+  useEffect(() => {                         // a clicked suggestion lands in the box, ready to edit
+    if (!fill) return
+    setText(fill.text)
+    setDismissed(fill.text)
+    requestAnimationFrame(() => {
+      const el = ref.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(fill.text.length, fill.text.length)
+    })
+  }, [fill])
   const [mode, setMode] = useState<'type' | 'recording' | 'transcribing'>('type')
   const [secs, setSecs] = useState(0)
   const [level, setLevel] = useState(0)
@@ -27,12 +63,13 @@ export function Composer({ onSend, disabled, placeholder }: {
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`
     el.style.overflowY = el.scrollHeight > 200 ? 'auto' : 'hidden'   // scrollbar only on demand
-  }, [text, mode])
+    if (ghostRef.current) ghostRef.current.scrollTop = el.scrollTop
+  }, [text, mode, ghost])
   useEffect(() => { if (!disabled && mode === 'type') ref.current?.focus() }, [disabled, mode])
 
   const send = () => {
     const t = text.trim()
-    if (!t || disabled) return
+    if (!t || disabled || uploading) return
     onSend(t)
     setText('')
   }
@@ -101,21 +138,67 @@ export function Composer({ onSend, disabled, placeholder }: {
   const bars = [0.55, 0.8, 1, 0.8, 0.55].map((w) => Math.max(0.12, Math.min(1, level * 9 * w)))
 
   return (
-    <form className="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
+    <form className={`composer ${attachments.length ? 'has-files' : ''}`} onSubmit={(e) => { e.preventDefault(); send() }}>
+      {attachments.length > 0 && (
+        <div className="attach-row">
+          {attachments.map((a) => {
+            const st = pendingState(a)
+            const meta = st === 'failed' ? (a.error ?? a.upload?.error ?? 'Failed')
+              : st === 'uploading' ? `Uploading… ${Math.round(a.progress * 100)}%`
+              : st === 'processing' ? 'Reading file…'
+              : a.upload ? `${describeSize(a.upload)} · ${formatBytes(a.size)}` : formatBytes(a.size)
+            return <FileChip key={a.key} name={a.name} kind={a.upload?.doc_kind ?? kindOf(a.name)} state={st}
+                             progress={a.progress} meta={meta} title={st === 'failed' ? meta : a.name}
+                             onRemove={onRemoveAttachment && (() => onRemoveAttachment(a.key))} />
+          })}
+        </div>
+      )}
+      {onAttach && mode === 'type' && (
+        <>
+          <button type="button" className="icon-btn voice-btn attach-btn" onClick={() => fileInput.current?.click()}
+                  title="Attach files (PDF, PowerPoint, Word, Excel, CSV, Markdown, text)" aria-label="Attach files">
+            <PaperclipIcon />
+          </button>
+          <input ref={fileInput} type="file" multiple accept={ACCEPT} hidden
+                 onChange={(e) => { const f = [...(e.target.files ?? [])]; e.target.value = ''; if (f.length) onAttach(f) }} />
+        </>
+      )}
       {mode === 'type' ? (
+        <div className="input-wrap">
+        {ghost && (
+          <div className="ghost" ref={ghostRef} aria-hidden>
+            <span className="ghost-typed">{text}</span><span className="ghost-text">{ghost}</span>
+            <kbd className="ghost-key">Tab</kbd>
+          </div>
+        )}
         <textarea
           ref={ref}
           rows={1}
           value={text}
           placeholder={placeholder}
-          onChange={(e) => setText(e.target.value)}
+          aria-autocomplete="inline"
+          aria-label="Message"
+          onChange={(e) => { setText(e.target.value); caret() }}
+          onSelect={caret}
+          onScroll={(e) => { if (ghostRef.current) ghostRef.current.scrollTop = e.currentTarget.scrollTop }}
+          onPaste={(e) => {
+            const f = [...e.clipboardData.files]
+            if (f.length && onAttach) { e.preventDefault(); onAttach(f) }
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.nativeEvent.isComposing) return
+            if (ghost && ((e.key === 'Tab' && !e.shiftKey) || e.key === 'ArrowRight') && accept()) {
+              e.preventDefault()
+              return
+            }
+            if (ghost && e.key === 'Escape') { setDismissed(text); return }
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               send()
             }
           }}
         />
+        </div>
       ) : (
         <div className="voice-bar" aria-live="polite">
           {mode === 'recording' ? (
@@ -147,7 +230,8 @@ export function Composer({ onSend, disabled, placeholder }: {
           <button type="button" className="icon-btn voice-btn" onClick={startRecording}
                   disabled={mode === 'transcribing' || speaking}
                   title={speaking ? 'Stop read-aloud to dictate' : 'Dictate'} aria-label="Dictate a message"><MicIcon /></button>
-          <button type="submit" className="send" disabled={disabled || !text.trim() || mode !== 'type'} aria-label="Send">
+          <button type="submit" className="send" disabled={disabled || uploading || !text.trim() || mode !== 'type'}
+                  aria-label="Send" title={uploading ? 'Waiting for the upload to finish' : undefined}>
             {disabled ? <span className="spinner light" /> : '↑'}
           </button>
         </>

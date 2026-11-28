@@ -38,3 +38,9 @@ export const SpeakerIcon = ({ size = 15, className }: P) =>
   svg(size, className, <><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M15.5 9a4 4 0 0 1 0 6" /><path d="M18 6.5a7.5 7.5 0 0 1 0 11" /></>)
 export const StopIcon = ({ size = 15, className }: P) =>
   svg(size, className, <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />)
+export const PaperclipIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4L15 7.1" />)
+export const FilesIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <><path d="M4 7.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9.5a2 2 0 0 0-2-2h-6.2L9.9 5.3A1.5 1.5 0 0 0 8.7 4.8H6A2 2 0 0 0 4 6.8z" /><path d="M8 13h8M8 16.5h5" /></>)
+export const TrashIcon = ({ size = 15, className }: P) =>
+  svg(size, className, <><path d="M4.5 7h15" /><path d="M9.5 7V5h5v2" /><path d="M6.5 7l1 12.5h9l1-12.5" /></>)

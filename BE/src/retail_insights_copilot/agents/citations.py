@@ -1,7 +1,8 @@
 """Citation bookkeeping shared by the specialists and the orchestrator.
 
-Every MCP tool result carries a `citation` (what data / which SOP section produced it). The
-collector gives each distinct source a short id ([D1] data, [S1] SOP) that the LLM cites inline;
+Every MCP tool result carries a `citation` (what data / which SOP section / which uploaded file
+produced it). The collector gives each distinct source a short id ([D1] data, [S1] SOP, [U1] user
+upload) that the LLM cites inline;
 the ids are unique across one assistant turn, even when several agents contribute.
 """
 
@@ -13,6 +14,8 @@ import json
 def citation_key(c: dict) -> str:
     if c.get("kind") == "sop":
         return f"sop:{c.get('sop_id')}:{c.get('section')}"
+    if c.get("kind") == "doc":
+        return f"doc:{c.get('upload_id')}:{c.get('location')}"
     if c.get("kind") == "kpi":
         return f"kpi:{c.get('kpi_code')}:{json.dumps(c.get('params', {}), sort_keys=True)}"
     return f"sql:{' '.join(str(c.get('sql', '')).split())}"
@@ -41,6 +44,12 @@ def describe(c: dict) -> str:
     """One line per source, as shown to the orchestrator LLM."""
     if c.get("kind") == "sop":
         return f"[{c['id']}] {c.get('title')} (SOP {c.get('sop_id')} v{c.get('version')})"
+    if c.get("kind") == "doc":
+        return f"[{c['id']}] uploaded file {c.get('filename')}, {c.get('location')}"
+    if c.get("kind") == "doc_sql":
+        res = c.get("result") or {}
+        cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""
+        return f"[{c['id']}] {c.get('title')} - query over uploaded {', '.join(c.get('files', []))}{cols}"
     tables = ", ".join(c.get("tables", []))
     res = c.get("result") or {}
     cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""

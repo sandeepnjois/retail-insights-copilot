@@ -6,24 +6,24 @@ Chat threads. Owned by one user, run under one persona (which fixes KPIs, data s
 
 ## Columns
 
-| Name                    | Type                     | Default                     | Nullable | Children                        | Parents                                   | Comment |
-| ----------------------- | ------------------------ | --------------------------- | -------- | ------------------------------- | ----------------------------------------- | ------- |
-| conversation_id         | uuid                     | gen_random_uuid()           | false    | [app.messages](app.messages.md) | [app.messages](app.messages.md)           |         |
-| tenant_id               | uuid                     |                             | false    |                                 | [app.tenants](app.tenants.md)             |         |
-| user_id                 | uuid                     |                             | false    |                                 | [app.user_personas](app.user_personas.md) |         |
-| persona_id              | uuid                     |                             | false    |                                 | [app.user_personas](app.user_personas.md) |         |
-| title                   | varchar(200)             |                             | true     |                                 |                                           |         |
-| title_source            | varchar(10)              | 'auto'::character varying   | false    |                                 |                                           |         |
-| model                   | varchar(60)              |                             | true     |                                 |                                           |         |
-| current_leaf_message_id | uuid                     |                             | true     |                                 | [app.messages](app.messages.md)           |         |
-| status                  | varchar(10)              | 'active'::character varying | false    |                                 |                                           |         |
-| is_pinned               | boolean                  | false                       | false    |                                 |                                           |         |
-| metadata                | jsonb                    | '{}'::jsonb                 | false    |                                 |                                           |         |
-| created_at              | timestamp with time zone | now()                       | false    |                                 |                                           |         |
-| updated_at              | timestamp with time zone | now()                       | false    |                                 |                                           |         |
-| last_message_at         | timestamp with time zone |                             | true     |                                 |                                           |         |
-| archived_at             | timestamp with time zone |                             | true     |                                 |                                           |         |
-| deleted_at              | timestamp with time zone |                             | true     |                                 |                                           |         |
+| Name                    | Type                     | Default                     | Nullable | Children                                                                                | Parents                                   | Comment |
+| ----------------------- | ------------------------ | --------------------------- | -------- | --------------------------------------------------------------------------------------- | ----------------------------------------- | ------- |
+| conversation_id         | uuid                     | gen_random_uuid()           | false    | [app.messages](app.messages.md) [app.conversation_uploads](app.conversation_uploads.md) | [app.messages](app.messages.md)           |         |
+| tenant_id               | uuid                     |                             | false    |                                                                                         | [app.tenants](app.tenants.md)             |         |
+| user_id                 | uuid                     |                             | false    |                                                                                         | [app.user_personas](app.user_personas.md) |         |
+| persona_id              | uuid                     |                             | false    |                                                                                         | [app.user_personas](app.user_personas.md) |         |
+| title                   | varchar(200)             |                             | true     |                                                                                         |                                           |         |
+| title_source            | varchar(10)              | 'auto'::character varying   | false    |                                                                                         |                                           |         |
+| model                   | varchar(60)              |                             | true     |                                                                                         |                                           |         |
+| current_leaf_message_id | uuid                     |                             | true     |                                                                                         | [app.messages](app.messages.md)           |         |
+| status                  | varchar(10)              | 'active'::character varying | false    |                                                                                         |                                           |         |
+| is_pinned               | boolean                  | false                       | false    |                                                                                         |                                           |         |
+| metadata                | jsonb                    | '{}'::jsonb                 | false    |                                                                                         |                                           |         |
+| created_at              | timestamp with time zone | now()                       | false    |                                                                                         |                                           |         |
+| updated_at              | timestamp with time zone | now()                       | false    |                                                                                         |                                           |         |
+| last_message_at         | timestamp with time zone |                             | true     |                                                                                         |                                           |         |
+| archived_at             | timestamp with time zone |                             | true     |                                                                                         |                                           |         |
+| deleted_at              | timestamp with time zone |                             | true     |                                                                                         |                                           |         |
 
 ## Constraints
 

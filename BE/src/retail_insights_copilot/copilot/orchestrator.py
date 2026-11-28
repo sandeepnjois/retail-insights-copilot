@@ -3,7 +3,8 @@
     system prompt (persona, snapshotted per conversation) + last N messages + new question
         │
         ▼
-    START ─► copilot LLM ──tool calls?── yes ─► ask_data_analyst / ask_sop_advisor (A2A, parallel)
+    START ─► copilot LLM ──tool calls?── yes ─► ask_data_analyst / ask_sop_advisor / ask_document_analyst
+                                                 (A2A, parallel; the document agent only when files are attached)
                 ▲                                         │
                 └────────────── findings + sources ◄──────┘
                           no ─► final answer (streamed token by token)
@@ -63,7 +64,7 @@ Rules
 4. Never state a number or a policy that an agent did not return, in this turn or earlier in this conversation.
 5. CITATIONS ARE MANDATORY. Put the source id the agent returned in square brackets right after each number
    or SOP requirement, e.g. "S101 reached 95.4% of plan [D1]" and "escalate to the DM within 48 hours [S3]".
-   Use only ids listed under "Sources you may cite". An answer containing numbers without [D#]/[S#] is wrong.
+   Use only ids listed under "Sources you may cite". An answer containing numbers without [D#]/[S#]/[U#] is wrong.
    Don't append a separate "Sources:" list; the app shows the sources under your answer.
 6. If an agent fails or lacks data, still give the best answer you can from what you have, and say what's missing.
 7. Format: open with the answer in 1-2 plain sentences (no heading). Then group the detail under short markdown
@@ -93,6 +94,29 @@ Rules
    just answer with the data. Do not mention charts or visuals in your text at all ("the chart below shows..."),
    and NEVER write chart configs, JSON, code, Vega/Chart.js specs or chart ids like [C1].
 """
+
+
+def documents_section(documents: list[dict]) -> str:
+    """What the orchestrator knows about the files attached to this chat (the agent reads them)."""
+    lines = ["", "", "## Files the user attached to this chat"]
+    for d in documents:
+        unit = "sheets" if d["doc_kind"] == "spreadsheet" else "slides" if d["doc_kind"] == "slides" else "pages"
+        size = f"{d['page_count']} {unit}" if d.get("page_count") else d["doc_kind"]
+        tables = ", ".join(f"{t['name']} ({t['row_count']:,} rows)" for t in d.get("tables") or [])
+        state = " - STILL PROCESSING, may not be readable yet" if d["status"] == "processing" else ""
+        lines.append(f"- {d['filename']} ({d['doc_kind']}, {size}{'; tables: ' + tables if tables else ''}){state}")
+        if d.get("summary"):
+            lines.append(f"    {d['summary']}")
+    lines += [
+        "Use ask_document_analyst for anything about these files: what they say, summaries, comparisons, and",
+        "analysis of their spreadsheet data (it runs SQL over the sheets). When the user says \"this file\", \"the",
+        "deck\", \"my spreadsheet\", \"the attachment\" they mean these files. The Document Analyst sees only these",
+        "files; the Data Analyst sees only the tenant database. To compare a file with store data, ask both (in",
+        "parallel) and combine. Cite file findings with the [U#] ids it returns, exactly like [D#] and [S#].",
+        "Query results the Document Analyst returns (sources with \"chartable columns\") are shown as data cards",
+        "too: the same DATA CARDS rule applies.",
+    ]
+    return "\n".join(lines)
 
 
 class AskInput(BaseModel):
@@ -148,6 +172,39 @@ def strip_chart_config(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+def renumber_citations(answer: str, citations: list[dict], charts: list[dict], tool_calls: list[dict]) -> str:
+    """Parallel calls reserve id ranges (D1.., D101..) so they never collide; close the gaps so the user sees
+    D1, D2, ... U1, U2. Rewrites the answer, the sources, chart source ids and the audit trail consistently."""
+    order = {p: 0 for p in "DSU"}
+    mapping: dict[str, str] = {}
+    for c in sorted(citations, key=lambda c: (c["id"][0], int(c["id"][1:]) if c["id"][1:].isdigit() else 0)):
+        p = c["id"][0]
+        if p in order:
+            order[p] += 1
+            mapping[c["id"]] = f"{p}{order[p]}"
+    if all(k == v for k, v in mapping.items()):
+        return answer
+    for c in citations:
+        c["id"] = mapping.get(c["id"], c["id"])
+    def rename_data(node):              # Vega-Lite specs reference rows by source id: {"data": {"name": "D1"}}
+        if isinstance(node, dict):
+            if isinstance(node.get("data"), dict) and node["data"].get("name") in mapping:
+                node["data"] = {**node["data"], "name": mapping[node["data"]["name"]]}
+            for v in node.values():
+                rename_data(v)
+        elif isinstance(node, list):
+            for v in node:
+                rename_data(v)
+
+    for ch in charts:
+        ch["source_ids"] = [mapping.get(s, s) for s in ch.get("source_ids", [])]
+        rename_data(ch.get("spec"))
+    for t in tool_calls:
+        if t.get("source_ids"):
+            t["source_ids"] = [mapping.get(s, s) for s in t["source_ids"]]
+    return re.sub(r"\[([DSU]\d+)\]", lambda m: f"[{mapping.get(m.group(1), m.group(1))}]", answer)
+
+
 def _text(content) -> str:
     if isinstance(content, str):
         return content
@@ -159,17 +216,19 @@ class Copilot:
         self.directory = directory
 
     async def run(self, *, system_prompt: str, history: list[dict], question: str, user: dict,
-                  conversation_id: str, message_id: str, emit: Emit) -> TurnResult:
+                  conversation_id: str, message_id: str, emit: Emit,
+                  documents: list[dict] | None = None) -> TurnResult:
         s = settings()
+        documents = documents or []
         citations: list[dict] = []
-        counters = {"D": 1, "S": 1}
+        counters = {"D": 1, "S": 1, "U": 1}
         tool_calls: list[dict] = []
         blocks: list[dict] = []
         usage = {"input_tokens": 0, "output_tokens": 0, "llm_calls": 0}
         lock = asyncio.Lock()
 
         agents = await self.directory.all()
-        prefix = {"data_analyst": "D", "sop_advisor": "S"}
+        prefix = {"data_analyst": "D", "sop_advisor": "S", "document_analyst": "U"}
 
         def make_tool(agent: RemoteAgent) -> StructuredTool:
             async def ask(request: str) -> str:
@@ -300,11 +359,15 @@ class Copilot:
                                       "label": f"{agent.card.name}: {len(made)} chart(s)" if made
                                                else f"{agent.card.name}: no chart needed"})
 
-        tools = [make_tool(a) for a in agents if a.key != "viz_designer"]
+        # The document agent is only offered when the chat has files, so the model never calls it in vain.
+        tools = [make_tool(a) for a in agents
+                 if a.key != "viz_designer" and (a.key != "document_analyst" or documents)]
         model = chat_model(streaming=True)
         bound = model.bind_tools(tools) if tools else model
-        system = system_prompt + ORCHESTRATION + (
+        system = system_prompt + ORCHESTRATION + (documents_section(documents) if documents else "") + (
             "" if tools else "\nNOTE: no specialist agents are reachable right now; say you can't access data.")
+        if documents and not any(a.key == "document_analyst" for a in agents):
+            system += "\nNOTE: the Document Analyst is unreachable right now; say you can't read the files this turn."
 
         async def copilot(state: MessagesState):
             return {"messages": [await obs.ainvoke_llm(bound, state["messages"], "Copilot", tools)]}
@@ -376,7 +439,8 @@ class Copilot:
             answer = _text(final.content).strip() or "I couldn't produce an answer this time. Please try again."
 
         answer = strip_chart_config(answer)
-        used = set(re.findall(r"\[([DS]\d+)\]", answer))
+        answer = renumber_citations(answer, citations, charts, tool_calls)
+        used = set(re.findall(r"\[([DSU]\d+)\]", answer))
         for c in citations:
             c["cited"] = c["id"] in used
         return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,

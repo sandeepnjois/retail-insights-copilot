@@ -56,7 +56,7 @@ MAX_ROWS_KEPT = 500          # rows kept with a citation (charts, CSV download)
 
 def _result_of(tool: str, data: dict) -> dict | None:
     """The tabular result behind a data citation, normalised to {columns, rows, truncated}."""
-    rows = (data.get("rows") if tool == "run_sql" else data.get("by_store") if tool == "run_kpi"
+    rows = (data.get("rows") if tool in ("run_sql", "query_tables") else data.get("by_store") if tool == "run_kpi"
             else data.get("weeks") if tool == "run_kpi_by_week" else None)
     if not rows:
         return None

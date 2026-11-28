@@ -4,7 +4,7 @@
                   ─► persist user message ─► placeholder assistant message (status=streaming)
                   ─► Copilot orchestrator (LangGraph -> A2A agents -> MCP tools)   ── SSE events ─►
                   ─► persist final message + citations + tool-call audit ─► update Redis window
-                  ─► auto-title on the first exchange ─► release lock
+                  ─► release lock ─► auto-title (first exchange) + 1-3 follow-up suggestions, in parallel
 
 Each turn is one MLflow trace (root span `chat_turn`; see observability.py). Its id is saved on the
 assistant message as metadata.trace_id, which links the admin screen and feedback to the trace.
@@ -23,14 +23,17 @@ import time
 from collections.abc import AsyncIterator
 
 from retail_insights_copilot import observability as obs
+from retail_insights_copilot.chat.assist import follow_ups
 from retail_insights_copilot.chat.context_cache import ConversationContext
 from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.orchestrator import Copilot
 from retail_insights_copilot.llm import async_openai_client
+from retail_insights_copilot.uploads.repository import UploadRepository
 
 log = logging.getLogger("chat")
 HEARTBEAT_SECONDS = 15
+ATTACHMENT_WAIT_SECONDS = 120          # a file sent while still processing: wait this long for it
 
 
 class TurnRejected(Exception):
@@ -51,12 +54,27 @@ def sse(event: str, data: dict) -> str:
 
 
 class ChatService:
-    def __init__(self, repo: ChatRepository, context: ConversationContext, copilot: Copilot):
-        self.repo, self.context, self.copilot = repo, context, copilot
+    def __init__(self, repo: ChatRepository, context: ConversationContext, copilot: Copilot,
+                 uploads: UploadRepository):
+        self.repo, self.context, self.copilot, self.uploads = repo, context, copilot, uploads
         self._tasks: set[asyncio.Task] = set()
 
+    async def _check_attachments(self, user: dict, conversation_id: str, ids: list[str]) -> list[dict]:
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            return []
+        files = {f["upload_id"]: f for f in await self.uploads.owned(ids, user["user_id"])}
+        if missing := [i for i in ids if i not in files]:
+            raise TurnRejected(422, f"Attachment not found: {missing[0]}. Upload it again.")
+        if failed := [f for f in files.values() if f["status"] == "failed"]:
+            raise TurnRejected(422, f"“{failed[0]['filename']}” couldn't be processed: {failed[0].get('error') or 'error'}")
+        attached = {f["upload_id"] for f in await self.uploads.for_conversation(conversation_id, user["user_id"])}
+        if len(attached | set(ids)) > settings().uploads_per_conversation:
+            raise TurnRejected(422, f"A chat can use at most {settings().uploads_per_conversation} files.")
+        return [files[i] for i in ids]
+
     async def start_turn(self, user: dict, conversation_id: str, text: str,
-                         parent_message_id: str | None = None) -> AsyncIterator[str]:
+                         parent_message_id: str | None = None, attachment_ids: list[str] | None = None) -> AsyncIterator[str]:
         """Validate synchronously (so HTTP errors are real status codes), then stream."""
         text = (text or "").strip()
         if not text:
@@ -66,6 +84,7 @@ class ChatService:
         conv = await self.repo.get_conversation(conversation_id, user["user_id"])
         if not conv or conv["status"] != "active":
             raise TurnRejected(404, "Conversation not found.")
+        attachments = await self._check_attachments(user, conversation_id, attachment_ids or [])
         lock = await self.context.acquire(conversation_id)
         if not lock:
             raise TurnRejected(409, "A reply is already being generated in this conversation.")
@@ -75,7 +94,7 @@ class ChatService:
         async def emit(event: str, data: dict) -> None:
             await queue.put((event, data))
 
-        task = asyncio.create_task(self._run(user, conv, text, parent_message_id, emit, lock))
+        task = asyncio.create_task(self._run(user, conv, text, parent_message_id, attachments, emit, lock))
         self._tasks.add(task)
         task.add_done_callback(lambda t: (self._tasks.discard(t), queue.put_nowait(None)))
         return self._stream(queue)
@@ -92,17 +111,36 @@ class ChatService:
                 return
             yield sse(*item)
 
-    async def _run(self, user: dict, conv: dict, text: str, parent_message_id: str | None, emit, lock: str) -> None:
+    async def _run(self, user: dict, conv: dict, text: str, parent_message_id: str | None, attachments: list[dict],
+                   emit, lock: str) -> None:
         cid, persona = conv["conversation_id"], conv["persona_code"]
         with obs.span("chat_turn", "AGENT", inputs={"question": text},
                       attributes={"conversation_id": cid, "user.username": user["username"], "user.persona": persona,
-                                  "user.stores": ",".join(s["store_id"] for s in user["stores"])}) as root:
+                                  "user.stores": ",".join(s["store_id"] for s in user["stores"]),
+                                  "attachments": len(attachments)}) as root:
             obs.tag_trace(session_id=cid, user=user["username"], request_preview=text[:300],
                           tags={"persona": persona, "conversation_id": cid, "user_id": user["user_id"]})
-            await self._turn(user, conv, text, parent_message_id, emit, lock, root)
+            await self._turn(user, conv, text, parent_message_id, attachments, emit, lock, root)
 
-    async def _turn(self, user: dict, conv: dict, text: str, parent_message_id: str | None, emit, lock: str,
-                    root) -> None:
+    async def _wait_ready(self, files: list[dict], emit) -> None:
+        """Files sent while still processing: wait (bounded) so this turn can already use them."""
+        ids = [f["upload_id"] for f in files if f["status"] == "processing"]
+        if not ids:
+            return
+        step = f"copilot-files-{ids[0][:8]}"
+        await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "running",
+                                  "target": "document_analyst", "label": "Reading your files",
+                                  "detail": "Processing " + ", ".join(f["filename"] for f in files if f["upload_id"] in ids)})
+        deadline = time.monotonic() + ATTACHMENT_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            if all(st != "processing" for st in (await self.uploads.statuses(ids)).values()):
+                break
+            await asyncio.sleep(0.5)
+        await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "done",
+                                  "target": "document_analyst", "label": "Files ready"})
+
+    async def _turn(self, user: dict, conv: dict, text: str, parent_message_id: str | None, attachments: list[dict],
+                    emit, lock: str, root) -> None:
         cid, persona = conv["conversation_id"], conv["persona_code"]
         t0 = time.perf_counter()
         assistant = None
@@ -114,7 +152,12 @@ class ChatService:
                 parent = conv["leaf_parent_id"]
 
             window = await self.context.load(cid, parent)
-            user_msg = await self.repo.insert_message(cid, parent, "user", [{"type": "text", "text": text}])
+            blocks = [{"type": "text", "text": text}] + [
+                {"type": "attachment", "upload_id": f["upload_id"], "filename": f["filename"], "doc_kind": f["doc_kind"],
+                 "size_bytes": f["size_bytes"]} for f in attachments]
+            user_msg = await self.repo.insert_message(cid, parent, "user", blocks)
+            if attachments:
+                await self.uploads.attach(cid, [f["upload_id"] for f in attachments], user_msg["message_id"])
             await self.context.append(cid, {"id": user_msg["message_id"], "role": "user", "text": text},
                                       user_msg["message_id"])
             assistant = await self.repo.insert_message(
@@ -127,11 +170,16 @@ class ChatService:
                                         "context": {"source": window.source, "messages": len(window.messages),
                                                     "window": settings().chat_context_messages}})
 
+            await self._wait_ready(attachments, emit)
+            documents = [d for d in await self.uploads.for_conversation(cid, user["user_id"])
+                         if d["status"] in ("ready", "processing")]
+            if documents:
+                root.set_attributes({"documents": ",".join(d["filename"] for d in documents)})
             result = await self.copilot.run(
                 system_prompt=window.system_prompt, history=window.messages, question=text,
                 user={"user_id": user["user_id"], "persona": persona, "display_name": user["display_name"],
                       "stores": [s["store_id"] for s in user["stores"]]},
-                conversation_id=cid, message_id=assistant["message_id"], emit=emit)
+                conversation_id=cid, message_id=assistant["message_id"], emit=emit, documents=documents)
 
             content = [*result.blocks, {"type": "text", "text": result.answer}, *result.charts,
                        *({"type": "citation", **c} for c in result.citations)]
@@ -150,11 +198,24 @@ class ChatService:
             await self.context.append(cid, {"id": final["message_id"], "role": "assistant", "text": result.answer},
                                       final["message_id"])
             await emit("answer.completed", {"message": final})
+            # The answer is saved: free the conversation now, so the next question isn't blocked by the extras.
+            await self.context.release(cid, lock)
 
-            if not conv.get("title"):
-                title = await self._title(text, result.answer)
-                await self.repo.set_title(cid, title)
-                await emit("conversation.title", {"conversation_id": cid, "title": title})
+            async def title() -> None:
+                t = await self._title(text, result.answer)
+                await self.repo.set_title(cid, t)
+                await emit("conversation.title", {"conversation_id": cid, "title": t})
+
+            async def suggest() -> None:
+                qs = await follow_ups(persona=persona, stores=[s["store_id"] for s in user["stores"]], question=text,
+                                      answer=result.answer, documents=documents,
+                                      sops=self.repo.persona_sops(persona))
+                if qs:
+                    await self.repo.merge_metadata(final["message_id"], {"suggestions": qs})
+                    root.set_attributes({"suggestions": " | ".join(qs)})
+                await emit("suggestions", {"message_id": final["message_id"], "questions": qs})
+
+            await asyncio.gather(suggest(), *([title()] if not conv.get("title") else []))
         except Exception as e:  # noqa: BLE001
             log.exception("turn failed in conversation %s", cid)
             obs.fail(root, e)

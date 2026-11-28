@@ -1,7 +1,8 @@
 import type {
   AdminFilters, AdminUser, Conversation, DevUser, KpiCard, KpiDef, Me, Message, ToolCallAudit, TurnDetail, TurnRow,
-  UsageOverview,
+  Upload, UsageOverview,
 } from './types'
+import type { Vocabulary } from './complete'
 
 // Dev "session": the persona the user entered as on the landing page (stand-in for real SSO).
 const SESSION_KEY = 'ric.session'
@@ -40,6 +41,7 @@ export const api = {
   me: () => req<Me>('/me'),
   kpis: () => req<KpiCard[]>('/me/kpis'),
   kpiDefinitions: () => req<KpiDef[]>('/me/kpi-definitions'),
+  autocomplete: () => req<Vocabulary>('/me/autocomplete'),
   conversations: (cursor?: string | null, limit = 20, pinned?: boolean) =>
     req<{ items: Conversation[]; next_cursor: string | null }>(
       `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}` +
@@ -56,6 +58,43 @@ export const api = {
   feedback: (messageId: string, rating: 1 | -1) =>
     req<void>(`/messages/${messageId}/feedback`, { method: 'POST', body: JSON.stringify({ rating }) }),
   toolCalls: (messageId: string) => req<ToolCallAudit[]>(`/messages/${messageId}/tool-calls`),
+  // user uploads (library + files attached to a chat)
+  uploads: () => req<Upload[]>('/uploads'),
+  upload: (id: string) => req<Upload>(`/uploads/${id}`),
+  deleteUpload: (id: string) => req<void>(`/uploads/${id}`, { method: 'DELETE' }),
+  conversationUploads: (cid: string) => req<Upload[]>(`/conversations/${cid}/uploads`),
+}
+
+/** Upload one file (multipart) with progress. The server stores it and processes it in the background. */
+export function uploadFile(file: File, onProgress?: (fraction: number) => void): { done: Promise<Upload>; abort: () => void } {
+  const xhr = new XMLHttpRequest()
+  const done = new Promise<Upload>((resolve, reject) => {
+    xhr.open('POST', '/api/uploads')
+    xhr.setRequestHeader('X-User', currentUser)
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
+    xhr.onload = () => {
+      let body: any = null
+      try { body = JSON.parse(xhr.responseText) } catch { /* not json */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as Upload)
+      else reject(new ApiError(xhr.status, body?.detail ?? (xhr.status === 413 ? 'File is too large.' : 'Upload failed.')))
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'Upload failed: network error.'))
+    xhr.onabort = () => reject(new ApiError(0, 'Upload cancelled.'))
+    const form = new FormData()
+    form.append('file', file, file.name)
+    xhr.send(form)
+  })
+  return { done, abort: () => xhr.abort() }
+}
+
+/** Download the original file (the API needs the X-User header, so fetch it and hand the blob to the browser). */
+export async function downloadUpload(u: Pick<Upload, 'upload_id' | 'filename'>): Promise<void> {
+  const res = await fetch(`/api/uploads/${u.upload_id}/content`, { headers: { 'X-User': currentUser } })
+  if (!res.ok) throw new ApiError(res.status, 'Download failed')
+  const url = URL.createObjectURL(await res.blob())
+  const a = Object.assign(document.createElement('a'), { href: url, download: u.filename })
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 const filterQuery = (f: Partial<AdminFilters>, extra: Record<string, string | number | null | undefined> = {}) => {
@@ -105,7 +144,7 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 
 export type TurnEvent =
   | 'turn.started' | 'agent.step' | 'chart' | 'answer.delta' | 'answer.reset' | 'answer.completed'
-  | 'conversation.title' | 'error' | 'done'
+  | 'suggestions' | 'conversation.title' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */
 export async function streamTurn(
@@ -113,11 +152,12 @@ export async function streamTurn(
   content: string,
   onEvent: (event: TurnEvent, data: any) => void,
   signal?: AbortSignal,
+  attachmentIds: string[] = [],
 ): Promise<void> {
   const res = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-User': currentUser, Accept: 'text/event-stream' },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, attachment_ids: attachmentIds }),
     signal,
   })
   if (!res.ok || !res.body) {

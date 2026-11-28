@@ -35,6 +35,8 @@ class Settings:
     llm_api_key: str = os.getenv("LLM_GATEWAY_API_KEY", "")
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.llmgateway.io/v1")
     llm_model: str = os.getenv("LLM_MODEL_ID", "openai/gpt-4.1")
+    # Follow-up question suggestions (a short, cheap call after each answer); defaults to the chat model
+    suggest_model: str = os.getenv("SUGGEST_MODEL_ID", "") or os.getenv("LLM_MODEL_ID", "openai/gpt-4.1")
     embedding_model: str = os.getenv("EMBEDDING_MODEL_ID", "openai/text-embedding-3-small")
     embedding_dims: int = _int("EMBEDDING_DIMS", 1536)
     stt_model: str = os.getenv("STT_MODEL_ID", "grok-stt-1-0")          # speech -> text
@@ -66,6 +68,17 @@ class Settings:
     sql_row_limit: int = _int("SQL_ROW_LIMIT", 500)
     sql_timeout_ms: int = _int("SQL_TIMEOUT_MS", 10000)
 
+    # User uploads: S3-compatible object store (RustFS locally; MinIO / AWS S3 work unchanged)
+    s3_endpoint: str = os.getenv("S3_ENDPOINT", "http://127.0.0.1:9000")
+    s3_access_key: str = os.getenv("S3_ACCESS_KEY", "ric-local-access")
+    s3_secret_key: str = os.getenv("S3_SECRET_KEY", "ric-local-secret-change-me")
+    s3_region: str = os.getenv("S3_REGION", "us-east-1")
+    s3_bucket: str = os.getenv("S3_UPLOADS_BUCKET", "ric-user-uploads")
+    upload_max_mb: int = _int("UPLOAD_MAX_MB", 25)
+    uploads_per_conversation: int = _int("UPLOADS_PER_CONVERSATION", 10)
+    mcp_docs_port: int = _int("MCP_USER_DOCS_PORT", 8103)
+    a2a_doc_port: int = _int("A2A_DOC_ANALYST_PORT", 9104)
+
     @property
     def mcp_tenant_url(self) -> str:
         return f"http://127.0.0.1:{self.mcp_tenant_port}/mcp"
@@ -75,9 +88,14 @@ class Settings:
         return f"http://127.0.0.1:{self.mcp_sop_port}/mcp"
 
     @property
+    def mcp_docs_url(self) -> str:
+        return f"http://127.0.0.1:{self.mcp_docs_port}/mcp"
+
+    @property
     def a2a_agent_urls(self) -> dict[str, str]:
         return {"data_analyst": f"http://127.0.0.1:{self.a2a_data_port}",
                 "sop_advisor": f"http://127.0.0.1:{self.a2a_sop_port}",
+                "document_analyst": f"http://127.0.0.1:{self.a2a_doc_port}",
                 "viz_designer": f"http://127.0.0.1:{self.a2a_viz_port}"}
 
     def pg_conninfo(self, role: str = "admin", app: str = "retail-insights-copilot") -> str:

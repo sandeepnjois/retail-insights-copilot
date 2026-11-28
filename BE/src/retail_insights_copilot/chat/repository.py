@@ -164,7 +164,9 @@ class ChatRepository:
         async with self.pool.connection() as conn:
             rows = await (await conn.execute("""
                 SELECT c.conversation_id, c.title, c.is_pinned, c.status, c.created_at, c.last_message_at,
-                       p.persona_code, COALESCE(c.last_message_at, c.created_at) AS sort_ts
+                       p.persona_code, COALESCE(c.last_message_at, c.created_at) AS sort_ts,
+                       (SELECT count(*)::int FROM app.conversation_uploads cu JOIN app.user_uploads u USING (upload_id)
+                        WHERE cu.conversation_id = c.conversation_id AND u.status <> 'deleted') AS file_count
                 FROM app.conversations c JOIN app.personas p USING (persona_id)
                 WHERE c.user_id = %(u)s AND c.status = 'active'
                   AND (%(pin)s::boolean IS NULL OR c.is_pinned = %(pin)s::boolean)
@@ -194,7 +196,7 @@ class ChatRepository:
                 (c["conversation_id"], Jsonb([{"type": "text", "text": prompt}]),
                  Jsonb({"persona_code": persona_code, "system_prompt_version": version,
                         "data_scope": [s["store_id"] for s in user["stores"]]})))
-        return {**_row(dict(c)), "persona_code": persona_code}
+        return {**_row(dict(c)), "persona_code": persona_code, "file_count": 0}
 
     async def _render_system_prompt(self, user: dict, persona_code: str) -> tuple[str, int]:
         async with self.pool.connection() as conn:
@@ -310,6 +312,14 @@ class ChatRepository:
                   Jsonb(c.get("input", {})), Jsonb(c.get("output")) if c.get("output") is not None else None,
                   c.get("status", "success"), c.get("sql_text"), c.get("row_count"), c.get("data_scope", []),
                   c.get("duration_ms"), c.get("error_message")) for c in calls])
+
+    def persona_sops(self, persona_code: str) -> list[str]:
+        return self._persona_seed.get("sops", {}).get(persona_code, [])
+
+    async def merge_metadata(self, message_id: str, patch: dict) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE app.messages SET metadata = metadata || %s WHERE message_id = %s",
+                               (Jsonb(patch), message_id))
 
     async def trace_id_for(self, message_id: str) -> str | None:
         async with self.pool.connection() as conn:

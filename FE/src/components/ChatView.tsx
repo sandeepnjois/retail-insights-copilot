@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { api, ApiError, streamTurn } from '../api'
-import type { ChartBlock, Conversation, Me, Message, Step } from '../types'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { api, ApiError, streamTurn, uploadFile } from '../api'
+import { makeCompleter, type Vocabulary } from '../complete'
+import { MAX_FILES_PER_CHAT, MAX_UPLOAD_MB, kindOf, pendingState, type PendingFile } from '../files'
+import type { Block, ChartBlock, Conversation, Me, Message, Step, Upload } from '../types'
+import { ChatFiles } from './ChatFiles'
 import { Composer } from './Composer'
 import { AssistantMessage, UserMessage } from './MessageItem'
 import { Welcome } from './Welcome'
@@ -18,13 +21,16 @@ interface LiveTurn {
 
 const PAGE = 20
 
-export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity }: {
+export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity, pick, onFilesChanged, onChatFiles }: {
   me: Me
   conversationId: string | null
   title: string | null
   onCreated: (c: Conversation) => void
   onTitle: (id: string, title: string) => void
   onActivity: (id: string) => void
+  pick?: { upload: Upload; n: number } | null        // "Use in this chat" from the files library
+  onFilesChanged?: () => void
+  onChatFiles?: (conversationId: string, count: number) => void   // keeps the sidebar paperclip in sync
 }) {
   const [messages, setMessages] = useState<Message[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -33,6 +39,15 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [live, setLive] = useState<LiveTurn | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [pending, setPending] = useState<PendingFile[]>([])          // composer attachments (not sent yet)
+  const [chatFiles, setChatFiles] = useState<Upload[]>([])           // files attached to this chat
+  const [dragging, setDragging] = useState(false)
+  const [vocab, setVocab] = useState<Vocabulary | null>(null)        // inline completion vocabulary
+  const completer = useMemo(() => makeCompleter(vocab), [vocab])
+  const [fill, setFill] = useState<{ text: string; n: number } | null>(null)   // suggested question -> composer
+  const [suggesting, setSuggesting] = useState(false)                // "ask next" being generated
+
+  useEffect(() => { api.autocomplete().then(setVocab).catch(() => {}) }, [])
 
   const scroller = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
@@ -54,6 +69,80 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     }).catch((e) => alive && setNotice(String(e.message ?? e))).finally(() => alive && setLoading(false))
     return () => { alive = false }
   }, [conversationId])
+
+  // Files attached to this chat (session documents)
+  useEffect(() => {
+    setChatFiles([])
+    if (justCreated.current !== conversationId) setPending([])      // switching chats drops unsent attachments
+    if (!conversationId) return
+    let alive = true
+    api.conversationUploads(conversationId).then((f) => {
+      if (!alive) return
+      setChatFiles(f)
+      onChatFiles?.(conversationId, f.length)
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [conversationId])
+
+  // Poll files that are still being processed (composer chips and the chat's file list)
+  const processing = [...pending.map((p) => p.upload), ...chatFiles].filter((u) => u?.status === 'processing')
+    .map((u) => u!.upload_id)
+  const processingKey = [...new Set(processing)].sort().join(',')
+  useEffect(() => {
+    if (!processingKey) return
+    const t = setInterval(async () => {
+      const fresh = await Promise.all(processingKey.split(',').map((id) => api.upload(id).catch(() => null)))
+      const byId = new Map(fresh.filter(Boolean).map((u) => [u!.upload_id, u!]))
+      if (![...byId.values()].some((u) => u.status !== 'processing')) return
+      setPending((l) => l.map((p) => (p.upload && byId.has(p.upload.upload_id) ? { ...p, upload: byId.get(p.upload.upload_id)! } : p)))
+      setChatFiles((l) => l.map((u) => byId.get(u.upload_id) ?? u))
+      onFilesChanged?.()
+    }, 1500)
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [processingKey])
+
+  const addFiles = (files: File[]) => {
+    const inChat = new Set(chatFiles.map((f) => f.filename))
+    const room = MAX_FILES_PER_CHAT - chatFiles.length - pending.length
+    const problems: string[] = []
+    const ok = files.filter((f) => {
+      if (!kindOf(f.name)) { problems.push(`${f.name}: unsupported type`); return false }
+      if (f.size > MAX_UPLOAD_MB * 1024 * 1024) { problems.push(`${f.name}: larger than ${MAX_UPLOAD_MB} MB`); return false }
+      if (inChat.has(f.name)) { problems.push(`${f.name} is already in this chat`); return false }
+      return true
+    })
+    if (ok.length > room) problems.push(`A chat can use at most ${MAX_FILES_PER_CHAT} files`)
+    setNotice(problems.length ? problems.join(' · ') : null)
+    for (const file of ok.slice(0, Math.max(0, room))) {
+      const key = `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`
+      const { done, abort } = uploadFile(file, (fr) => setPending((l) => l.map((p) => (p.key === key ? { ...p, progress: fr } : p))))
+      setPending((l) => [...l, { key, name: file.name, size: file.size, progress: 0, upload: null, error: null, abort }])
+      done.then((u) => { setPending((l) => l.map((p) => (p.key === key ? { ...p, upload: u, progress: 1 } : p))); onFilesChanged?.() })
+        .catch((e: Error) => setPending((l) => l.map((p) => (p.key === key ? { ...p, error: e.message } : p))))
+    }
+  }
+
+  const removePending = (key: string) => {
+    const p = pending.find((x) => x.key === key)
+    setPending((l) => l.filter((x) => x.key !== key))
+    if (!p) return
+    if (!p.upload) p.abort?.()
+    else if (!p.fromLibrary) api.deleteUpload(p.upload.upload_id).then(() => onFilesChanged?.()).catch(() => {})  // never sent
+  }
+
+  // "Use in this chat" from the library
+  useEffect(() => {
+    if (!pick) return
+    const u = pick.upload
+    if (chatFiles.some((f) => f.upload_id === u.upload_id) || pending.some((p) => p.upload?.upload_id === u.upload_id)) {
+      setNotice(`${u.filename} is already in this chat`)
+      return
+    }
+    setPending((l) => [...l, { key: `lib-${u.upload_id}`, name: u.filename, size: u.size_bytes, progress: 1, upload: u,
+                               error: null, fromLibrary: true }])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pick?.n])
 
   // Lazy-load older messages when scrolled near the top; keep the viewport anchored
   const loadOlder = useCallback(async () => {
@@ -89,8 +178,15 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     if (live?.running) return
     setNotice(null)
     stickToBottom.current = true
+    const sending = pending.filter((p) => p.upload && pendingState(p) !== 'failed')
+    const attachmentIds = sending.map((p) => p.upload!.upload_id)
+    const attachBlocks: Block[] = sending.map((p) => ({ type: 'attachment', upload_id: p.upload!.upload_id,
+      filename: p.upload!.filename, doc_kind: p.upload!.doc_kind, size_bytes: p.upload!.size_bytes }))
+    const keep = pending
+    completer.learn(text)
+    setPending((l) => l.filter((p) => pendingState(p) === 'failed'))
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
-      content: [{ type: 'text', text }], status: 'complete', created_at: new Date().toISOString() }
+      content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
     setLive({ user: temp, assistantId: null, steps: [], charts: [], draft: '', running: true, error: null, context: null })
 
     let cid = conversationId
@@ -131,6 +227,20 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
           case 'answer.completed':
             setMessages((m) => [...m, userMsg, data.message])
             setLive(null)
+            setSuggesting(true)
+            if (attachmentIds.length) {
+              api.conversationUploads(id).then((f) => { setChatFiles(f); onChatFiles?.(id, f.length) }).catch(() => {})
+              onFilesChanged?.()
+            }
+            break
+          case 'suggestions':
+            setSuggesting(false)
+            ;(data.questions as string[]).forEach((q) => completer.learn(q))
+            setMessages((ms) => ms.map((m) => (m.message_id === data.message_id
+              ? { ...m, metadata: { ...m.metadata, suggestions: data.questions } } : m)))
+            break
+          case 'done':
+            setSuggesting(false)
             break
           case 'conversation.title':
             onTitle(data.conversation_id, data.title)
@@ -139,20 +249,28 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             setLive((l) => l && { ...l, running: false, error: data.message })
             break
         }
-      })
+      }, undefined, attachmentIds)
     } catch (e) {
+      setSuggesting(false)
       const msg = e instanceof ApiError && e.status === 409 ? 'A reply is still being generated. Try again in a moment.'
         : `Couldn't send: ${(e as Error).message}`
       setLive((l) => l && { ...l, running: false, error: msg })
+      if (e instanceof ApiError && attachmentIds.length) setPending(keep)     // rejected: keep the files for a retry
     }
   }
 
   const empty = !conversationId && !live
+  const isFileDrag = (e: React.DragEvent) => e.dataTransfer.types.includes('Files')
   return (
-    <main className="chat">
+    <main className={`chat ${dragging ? 'is-dragging' : ''}`}
+          onDragOver={(e) => { if (isFileDrag(e)) { e.preventDefault(); setDragging(true) } }}
+          onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false) }}
+          onDrop={(e) => { if (!isFileDrag(e)) return; e.preventDefault(); setDragging(false); addFiles([...e.dataTransfer.files]) }}>
+      {dragging && <div className="drop-overlay"><div>Drop files to attach<span className="muted small">PDF, PowerPoint, Word, Excel, CSV, Markdown, text · up to {MAX_UPLOAD_MB} MB</span></div></div>}
       <header className="chat-head">
         <div className="chat-title">{conversationId ? (title ?? 'New chat') : 'New chat'}</div>
         <div className="scope">
+          {chatFiles.length > 0 && <ChatFiles files={chatFiles} />}
           <span className="persona">{me.personas[0]?.display_name}</span>
           <span className="muted">{me.stores.map((s) => s.store_id).join(' · ')}</span>
           {live?.context && (
@@ -169,9 +287,13 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
           {loading && <div className="muted center">Loading conversation…</div>}
           {loadingOlder && <div className="muted center small">Loading earlier messages…</div>}
           {!hasMore && messages.length > 0 && <div className="muted center small">Start of conversation</div>}
-          {messages.map((m) => m.role === 'user'
+          {messages.map((m, i) => m.role === 'user'
             ? <UserMessage key={m.message_id} message={m} />
-            : <AssistantMessage key={m.message_id} message={m} />)}
+            : <AssistantMessage key={m.message_id} message={m}
+                                followUps={!live && i === messages.length - 1 && m.status === 'complete'
+                                  ? (m.metadata?.suggestions as string[] | undefined) ?? [] : undefined}
+                                suggesting={!live && i === messages.length - 1 && suggesting}
+                                onFollowUp={(q) => setFill((f) => ({ text: q, n: (f?.n ?? 0) + 1 }))} />)}
           {live && (
             <>
               <UserMessage message={live.user} />
@@ -189,9 +311,11 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
       </div>
 
       <div className="composer-wrap">
-        <Composer onSend={send} disabled={!!live?.running}
-                  placeholder={live?.running ? 'Working on your answer…' : 'Ask about sales, stock, labor, or what the SOPs require…'} />
-        <div className="disclaimer muted small">Answers are generated from your stores' data and SOPs. Check the sources.</div>
+        <Composer onSend={send} disabled={!!live?.running} attachments={pending} onAttach={addFiles} onRemoveAttachment={removePending}
+                  completer={completer} fill={fill}
+                  placeholder={live?.running ? 'Working on your answer…'
+                    : pending.length ? 'Ask about the attached files…' : 'Ask about sales, stock, labor, the SOPs, or attach files…'} />
+        <div className="disclaimer muted small">Answers are generated from your stores' data, SOPs and the files you attach. Check the sources.</div>
       </div>
     </main>
   )

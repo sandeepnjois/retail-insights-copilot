@@ -4,7 +4,7 @@ export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; is_err
 export type CitationBlock = {
   type: 'citation'
   id?: string
-  kind?: 'sql' | 'kpi' | 'sop'
+  kind?: 'sql' | 'kpi' | 'sop' | 'doc' | 'doc_sql'
   agent?: string
   title?: string
   cited?: boolean
@@ -17,6 +17,11 @@ export type CitationBlock = {
   heading_path?: string
   excerpt?: string
   version?: string
+  // uploaded files: doc = a passage (page / slide / section), doc_sql = a query over spreadsheet tables
+  upload_id?: string
+  filename?: string
+  location?: string
+  files?: string[]
   result?: { columns: string[]; rows: Record<string, unknown>[]; truncated?: boolean }
   // legacy demo-seed shape
   source?: string
@@ -33,7 +38,30 @@ export type ChartBlock = {
   default_view?: 'table' | 'chart'       // chosen by the Visualization Designer
   source_ids?: string[]               // data sources whose rows are attached at render time
 }
-export type Block = TextBlock | ToolUseBlock | ToolResultBlock | CitationBlock | ChartBlock
+export type AttachmentBlock = { type: 'attachment'; upload_id: string; filename: string; doc_kind: DocKind; size_bytes: number }
+export type Block = TextBlock | ToolUseBlock | ToolResultBlock | CitationBlock | ChartBlock | AttachmentBlock
+
+// ---- user uploads ----------------------------------------------------------------------------------
+export type DocKind = 'pdf' | 'slides' | 'spreadsheet' | 'document' | 'text'
+export interface Upload {
+  upload_id: string
+  filename: string
+  file_ext: string
+  content_type: string
+  doc_kind: DocKind
+  size_bytes: number
+  status: 'processing' | 'ready' | 'failed'
+  error: string | null
+  page_count: number | null
+  chunk_count: number | null
+  tables: { name: string; sheet: string; row_count: number; columns: { name: string; type: string }[] }[]
+  summary: string | null
+  metadata: { warnings?: string[] }
+  created_at: string
+  processed_at: string | null
+  attached_at?: string
+  conversations?: { conversation_id: string; title: string | null; attached_at: string }[]
+}
 
 export interface Message {
   message_id: string
@@ -59,6 +87,7 @@ export interface Conversation {
   is_pinned: boolean
   created_at: string
   last_message_at: string | null
+  file_count?: number            // files attached to the chat (sidebar paperclip)
 }
 
 export interface Store { store_id: string; store_name: string; store_format: string; city: string }

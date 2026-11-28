@@ -2,13 +2,15 @@
 
     MCP  tenant-data    :8101   governed SQL + KPIs over tenant data (RLS)
     MCP  sop-knowledge  :8102   pgvector + full-text search over SOPs
+    MCP  user-docs      :8103   files the user attached to a chat: search, read, SQL over spreadsheets
     A2A  data_analyst   :9101   LangGraph agent using tenant-data
     A2A  sop_advisor    :9102   LangGraph agent using sop-knowledge
     A2A  viz_designer   :9103   LangGraph agent that writes + validates Vega-Lite chart specs
+    A2A  doc_analyst    :9104   LangGraph agent using user-docs (ad-hoc analysis of uploaded files)
     API  chat           :8010   FastAPI: sessions, history, SSE turns (Copilot orchestrator)
 
   uv run python scripts/run_backend.py
-Prereqs: docker compose up -d --wait, tenant + app data loaded (see README).
+Prereqs: docker compose up -d --wait (Postgres, Redis, MLflow, object store), tenant + app data loaded.
 """
 
 from __future__ import annotations
@@ -25,9 +27,11 @@ s = settings()
 SERVICES = [  # (name, module, port, colour)
     ("mcp-tenant", "retail_insights_copilot.mcp_servers.tenant_data", s.mcp_tenant_port, "36"),
     ("mcp-sop", "retail_insights_copilot.mcp_servers.sop_knowledge", s.mcp_sop_port, "35"),
+    ("mcp-docs", "retail_insights_copilot.mcp_servers.user_docs", s.mcp_docs_port, "96"),
     ("a2a-data", "retail_insights_copilot.agents.data_analyst", s.a2a_data_port, "33"),
     ("a2a-sop", "retail_insights_copilot.agents.sop_advisor", s.a2a_sop_port, "32"),
     ("a2a-viz", "retail_insights_copilot.agents.viz_designer", s.a2a_viz_port, "95"),
+    ("a2a-doc", "retail_insights_copilot.agents.document_analyst", s.a2a_doc_port, "93"),
     ("api", "retail_insights_copilot.api.main", s.api_port, "34"),
 ]
 

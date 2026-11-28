@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Conversation, Me } from '../types'
-import { BackIcon, HelpIcon, PinIcon, PlusIcon, SidebarIcon } from './Icons'
+import { BackIcon, FilesIcon, HelpIcon, PaperclipIcon, PinIcon, PlusIcon, SidebarIcon } from './Icons'
 
 function group(c: Conversation): string {
   const t = new Date(c.last_message_at ?? c.created_at)
@@ -66,6 +66,12 @@ function ConvItem({ c, active, onSelect, onPin, onRename, onAskDelete }: {
       ) : (
         <span className="conv-title" title={c.title ?? 'New chat'}>{c.title ?? 'New chat'}</span>
       )}
+      {!!c.file_count && !editing && (
+        <span className="files-mark" title={`${c.file_count} uploaded file${c.file_count > 1 ? 's' : ''} in this chat`}
+              aria-label={`${c.file_count} uploaded file${c.file_count > 1 ? 's' : ''}`}>
+          <PaperclipIcon size={13} />{c.file_count > 1 && <span className="files-count">{c.file_count}</span>}
+        </span>
+      )}
       {c.is_pinned && !editing && <PinIcon className="pin-mark" />}
       {!editing && (
         <button type="button" className="conv-more" aria-label="Conversation options" aria-haspopup="menu"
@@ -126,6 +132,7 @@ export function Sidebar(props: {
   onDelete: (c: Conversation) => void
   onSwitchPersona: () => void
   onHelp: () => void
+  onFiles: () => void
   collapsed: boolean
   onToggleCollapse: () => void
 }) {
@@ -167,6 +174,11 @@ export function Sidebar(props: {
       <HelpIcon />
     </button>
   )
+  const files = (
+    <button type="button" className="icon-btn" onClick={props.onFiles} title="Your files" aria-label="Your files">
+      <FilesIcon />
+    </button>
+  )
   const avatar = <span className={`account-avatar ${isDm ? 'dm' : 'sm'}`} title={me.display_name}>{initials(me.display_name)}</span>
 
   if (props.collapsed) {
@@ -179,6 +191,7 @@ export function Sidebar(props: {
             <PlusIcon />
           </button>
           <div className="rail-spacer" />
+          {files}
           {help}
           {avatar}
         </div>
@@ -223,6 +236,7 @@ export function Sidebar(props: {
           <div className="account-name">{me.display_name}</div>
           <div className="account-role">{me.personas[0]?.display_name}</div>
         </div>
+        {files}
         {help}
       </div>
 

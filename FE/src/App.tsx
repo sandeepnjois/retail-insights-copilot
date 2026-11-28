@@ -4,8 +4,9 @@ import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
 import { HelpPanel } from './components/HelpPanel'
 import { Landing } from './components/Landing'
+import { LibraryPanel } from './components/LibraryPanel'
 import { Sidebar } from './components/Sidebar'
-import type { AdminUser, Conversation, DevUser, Me } from './types'
+import type { AdminUser, Conversation, DevUser, Me, Upload } from './types'
 
 const byRecency = (a: Conversation, b: Conversation) =>
   (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)
@@ -29,6 +30,9 @@ export default function App() {
   }
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ric.sidebar') === 'collapsed')
   const [helpOpen, setHelpOpen] = useState(false)
+  const [filesOpen, setFilesOpen] = useState(false)
+  const [pick, setPick] = useState<{ upload: Upload; n: number } | null>(null)   // library -> composer
+  const [filesVersion, setFilesVersion] = useState(0)                           // refresh the library
   const toggleSidebar = () => setCollapsed((c) => {
     localStorage.setItem('ric.sidebar', c ? 'expanded' : 'collapsed')
     return !c
@@ -86,6 +90,7 @@ export default function App() {
         loadMore={() => loadMore()} activeId={activeId} onSelect={setActiveId} onNew={() => setActiveId(null)}
         onSwitchPersona={signOut}
         onHelp={() => setHelpOpen(true)}
+        onFiles={() => setFilesOpen(true)}
         collapsed={collapsed}
         onToggleCollapse={toggleSidebar}
         onPin={async (c) => {
@@ -117,8 +122,16 @@ export default function App() {
           const c = list.find((x) => x.conversation_id === id)
           return c ? [{ ...c, last_message_at: new Date().toISOString() }, ...list.filter((x) => x !== c)] : list
         })}
+        pick={pick}
+        onFilesChanged={() => setFilesVersion((v) => v + 1)}
+        onChatFiles={(id, n) => { if ((all.find((c) => c.conversation_id === id)?.file_count ?? 0) !== n) patch(id, { file_count: n }) }}
       />
       {helpOpen && <HelpPanel me={me} onClose={() => setHelpOpen(false)} />}
+      {filesOpen && (
+        <LibraryPanel refreshKey={filesVersion} onClose={() => setFilesOpen(false)}
+                      onUse={(u) => { setPick((p) => ({ upload: u, n: (p?.n ?? 0) + 1 })); setFilesOpen(false) }}
+                      onOpenChat={(id) => { setActiveId(id); setFilesOpen(false) }} />
+      )}
     </div>
   )
 }

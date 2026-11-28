@@ -24,7 +24,7 @@ BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_c
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo data validate \
-        up backend frontend stop restart status health chat mlflow ui-build docs logs-db psql redis-cli clean
+        up backend frontend stop restart status health chat mlflow storage ui-build docs logs-db psql redis-cli clean
 
 help: ## Show this help
 	@printf "\nRetail Insights Copilot\n\n"
@@ -47,16 +47,17 @@ deps: ## Install backend (uv) and frontend (npm) dependencies
 	cd $(FE) && npm install
 
 # ---------------------------------------------------------------------------------------------
-# Infrastructure (Docker): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow (agent traces) on :5050
+# Infrastructure (Docker): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow (agent traces) on :5050,
+# S3-compatible object store for user uploads (RustFS) on :9000 (console :9001)
 # ---------------------------------------------------------------------------------------------
-infra: ## Start Postgres + Redis + MLflow containers and wait until healthy
+infra: ## Start Postgres + Redis + MLflow + object store containers and wait until healthy
 	cd $(ROOT) && docker compose up -d --wait
 
 infra-down: ## Stop the containers (data is kept)
 	cd $(ROOT) && docker compose down
 
-infra-reset: ## Delete containers AND the Postgres volume (asks first); re-run `make db` after
-	@read -p "This deletes all Postgres data, including chat history. Type 'yes' to continue: " a; \
+infra-reset: ## Delete containers AND the data volumes (asks first); re-run `make db` after
+	@read -p "This deletes all Postgres data (chat history) and uploaded files. Type 'yes' to continue: " a; \
 	  [ "$$a" = "yes" ] && cd $(ROOT) && docker compose down -v || echo "Cancelled."
 
 # ---------------------------------------------------------------------------------------------
@@ -92,7 +93,7 @@ up: infra ## Start infra, all backend services and the UI together (Ctrl-C stops
 	  sleep 2; printf "\n  UI      \033[1m$(UI)\033[0m  (Platform Admin tile = governance screen)\n  API     $(API)/api/health\n  MLflow  $(MLFLOW)  (agent traces)\n\n"; \
 	  wait
 
-backend: ## Run only the backend (2 MCP servers, 3 A2A agents, API) in the foreground
+backend: ## Run only the backend (3 MCP servers, 4 A2A agents, API) in the foreground
 	cd $(BE) && uv run python scripts/run_backend.py
 
 frontend: ## Run only the UI dev server (Vite) in the foreground
@@ -107,7 +108,7 @@ restart: stop ## Restart everything (same as `make up`)
 
 status: ## Show containers, service ports and API health
 	@cd $(ROOT) && docker compose ps --format '  {{.Name}}  {{.Status}}' 2>/dev/null || true
-	@for p in 5050:mlflow 8101:mcp-tenant 8102:mcp-sop 9101:a2a-data 9102:a2a-sop 9103:a2a-viz 8010:api 5173:ui; do \
+	@for p in 5050:mlflow 9000:obj-store 8101:mcp-tenant 8102:mcp-sop 8103:mcp-docs 9101:a2a-data 9102:a2a-sop 9103:a2a-viz 9104:a2a-doc 8010:api 5173:ui; do \
 	  port=$${p%%:*}; name=$${p##*:}; \
 	  if lsof -nP -iTCP:$$port -sTCP:LISTEN >/dev/null 2>&1; then s="\033[32mup\033[0m"; else s="\033[31mdown\033[0m"; fi; \
 	  printf "  %-11s :%-5s $$s\n" $$name $$port; done
@@ -122,6 +123,9 @@ chat: ## Ask a question from the terminal: make chat Q="..." USER_=laura.mitchel
 mlflow: ## Open the MLflow UI (one trace per chat turn, across all agents and MCP servers)
 	@curl -sf $(MLFLOW)/health >/dev/null || { echo "MLflow is not running - start it with: make infra"; exit 1; }
 	open $(MLFLOW) 2>/dev/null || echo "MLflow UI: $(MLFLOW)"
+
+storage: ## Open the object store console (user uploads: bucket ric-user-uploads)
+	@open http://127.0.0.1:9001 2>/dev/null || echo "Object store console: http://127.0.0.1:9001"
 
 # ---------------------------------------------------------------------------------------------
 # Tools

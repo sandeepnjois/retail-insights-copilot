@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { api } from '../api'
-import type { ChartBlock, CitationBlock, Message, Step } from '../types'
+import type { AttachmentBlock, ChartBlock, CitationBlock, Message, Step } from '../types'
+import { downloadUpload } from '../api'
+import { formatBytes } from '../files'
+import { FileChip } from './FileChip'
 import { HistoryActivity, LiveActivity } from './AgentActivity'
 import { Chart } from './Chart'
 import { CheckIcon, CopyIcon, SpeakerIcon, StopIcon, ThumbDownIcon, ThumbUpIcon } from './Icons'
@@ -12,8 +15,17 @@ const textOf = (m: Message) =>
   m.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n\n')
 
 export function UserMessage({ message }: { message: Message }) {
+  const files = message.content.filter((b) => b.type === 'attachment') as AttachmentBlock[]
   return (
     <div className="msg msg-user">
+      {files.length > 0 && (
+        <div className="msg-files">
+          {files.map((f) => (
+            <FileChip key={f.upload_id} name={f.filename} kind={f.doc_kind} meta={formatBytes(f.size_bytes)} title="Download"
+                      onClick={() => downloadUpload(f).catch(() => {})} />
+          ))}
+        </div>
+      )}
       <div className="bubble">{textOf(message)}</div>
     </div>
   )
@@ -39,9 +51,12 @@ function ReadAloud({ messageId, root }: { messageId: string; root: RefObject<HTM
   )
 }
 
-export function AssistantMessage({ message, live }: {
+export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp }: {
   message: Message
   live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[] }
+  followUps?: string[]                     // "ask next": only on the latest answer
+  suggesting?: boolean
+  onFollowUp?: (question: string) => void
 }) {
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [highlight, setHighlight] = useState<string | null>(null)
@@ -91,6 +106,22 @@ export function AssistantMessage({ message, live }: {
                       aria-label="Bad response" onClick={() => rate(-1)}><ThumbDownIcon /></button>
               {message.latency_ms ? <span className="muted small">{(message.latency_ms / 1000).toFixed(1)}s</span> : null}
             </div>
+            {suggesting && !followUps?.length && (
+              <div className="followups is-loading" aria-label="Loading suggested questions">
+                <div className="followups-head">Ask next</div>
+                {[0, 1, 2].map((i) => <div key={i} className="followup-skeleton" style={{ width: `${68 - i * 12}%` }} />)}
+              </div>
+            )}
+            {followUps && followUps.length > 0 && onFollowUp && (
+              <div className="followups" role="group" aria-label="Suggested next questions">
+                <div className="followups-head">Ask next</div>
+                {followUps.map((q) => (
+                  <button key={q} type="button" className="followup" onClick={() => onFollowUp(q)}>
+                    <span className="followup-arrow" aria-hidden>↳</span>{q}
+                  </button>
+                ))}
+              </div>
+            )}
           </>
         )}
       </div>

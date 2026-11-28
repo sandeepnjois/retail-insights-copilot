@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
@@ -25,6 +26,7 @@ from retail_insights_copilot import observability as obs
 from retail_insights_copilot.admin.repository import AdminRepository
 from retail_insights_copilot.admin.router import router as admin_router
 from retail_insights_copilot.api.voice import router as voice_router
+from retail_insights_copilot.chat.assist import vocabulary
 from retail_insights_copilot.chat.context_cache import ConversationContext
 from retail_insights_copilot.chat.repository import SUGGESTIONS, ChatRepository
 from retail_insights_copilot.chat.service import ChatService, TurnRejected
@@ -33,6 +35,10 @@ from retail_insights_copilot.copilot.a2a_client import AgentDirectory
 from retail_insights_copilot.copilot.orchestrator import Copilot
 from retail_insights_copilot.db import open_pool
 from retail_insights_copilot.security.scope import internal_headers
+from retail_insights_copilot.uploads import storage
+from retail_insights_copilot.uploads.ingest import Ingestor
+from retail_insights_copilot.uploads.repository import UploadRepository
+from retail_insights_copilot.uploads.router import router as uploads_router
 
 logging.basicConfig(level=logging.INFO, format="[api] %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("api")
@@ -47,9 +53,16 @@ async def lifespan(app: FastAPI):
     directory = AgentDirectory(s.a2a_agent_urls)
     repo = ChatRepository(pool)
     context = ConversationContext(redis, pool)
+    uploads = UploadRepository(pool)
     app.state.repo, app.state.context, app.state.directory, app.state.redis, app.state.pool = (
         repo, context, directory, redis, pool)
-    app.state.chat = ChatService(repo, context, Copilot(directory))
+    app.state.uploads, app.state.ingestor = uploads, Ingestor(uploads)
+    app.state.chat = ChatService(repo, context, Copilot(directory), uploads)
+    try:
+        await asyncio.to_thread(storage.ensure_bucket)
+        await app.state.ingestor.resume_pending()
+    except Exception as e:  # noqa: BLE001 - chat works without uploads; upload calls report the error
+        log.warning("object store unavailable at %s: %s", s.s3_endpoint, e)
     app.state.admin_repo = AdminRepository(pool)
     app.state.current_user = lambda req: current_user(req, req.headers.get("x-user"))
     try:
@@ -65,6 +78,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Voice-Parts"])
 app.include_router(voice_router)
 app.include_router(admin_router)
+app.include_router(uploads_router)
 
 
 def repo(request: Request) -> ChatRepository:
@@ -97,6 +111,7 @@ async def health(request: Request) -> dict:
         out["redis"] = "ok" if await request.app.state.redis.ping() else "error"
     except Exception as e:  # noqa: BLE001
         out["redis"] = f"error: {e}"
+    out["object_store"] = "ok" if await asyncio.to_thread(storage.healthy) else "error"
     agents = await request.app.state.directory.all()
     out["a2a_agents"] = {a.key: a.card.name for a in agents}
     out["tracing"] = "mlflow" if obs.enabled() else "off"
@@ -122,6 +137,14 @@ async def me(request: Request, user: User) -> dict:
 async def my_kpi_definitions(request: Request, user: User) -> list[dict]:
     """Help panel: the user's KPIs with definitions, formulas and targets."""
     return await repo(request).kpi_definitions(user["user_id"], user["default_persona"])
+
+
+@app.get("/api/me/autocomplete")
+async def my_autocomplete(request: Request, user: User) -> dict:
+    """Vocabulary for inline completion in the composer: domain terms (KPIs, stores, products, SOPs, the user's
+    files) and whole questions (persona starters, past suggestions, the user's own past questions)."""
+    files = await request.app.state.uploads.library(user["user_id"], limit=100)
+    return await vocabulary(request.app.state.pool, user, user["default_persona"], files)
 
 
 @app.get("/api/me/kpis")
@@ -210,14 +233,17 @@ async def list_messages(request: Request, user: User, conversation_id: str,
 class NewMessage(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
     parent_message_id: str | None = None
+    attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)   # files from POST /api/uploads
 
 
 @app.post("/api/conversations/{conversation_id}/messages")
 async def send_message(request: Request, user: User, conversation_id: str, body: NewMessage) -> StreamingResponse:
     """Send a message and stream the turn as Server-Sent Events:
-    turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed, conversation.title?, error?, done."""
+    turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed, suggestions?,
+    conversation.title?, error?, done."""
     try:
-        stream = await request.app.state.chat.start_turn(user, conversation_id, body.content, body.parent_message_id)
+        stream = await request.app.state.chat.start_turn(user, conversation_id, body.content, body.parent_message_id,
+                                                         [str(a) for a in body.attachment_ids])
     except TurnRejected as e:
         raise HTTPException(e.status, e.detail) from e
     return StreamingResponse(stream, media_type="text/event-stream",

@@ -9,6 +9,8 @@ conversation history.
 > orchestrator → A2A specialist agents → MCP servers → Postgres (row-level security, pgvector), with
 > Redis for conversation context. See [Chat system](#chat-system). An **admin / governance** screen
 > shows usage and an MLflow trace of every chat turn. See [Governance & agent observability](#governance--agent-observability).
+> Users can **attach their own files** (PDF, PowerPoint, Word, Excel, CSV, Markdown, text) to a chat for ad-hoc
+> analysis next to the governed data. See [Ad-hoc analysis over your files](#ad-hoc-analysis-over-your-files).
 
 ## Business Scenario
 **Cascade Ridge Outfitters** is a fictional specialty outdoor retailer. The data covers the
@@ -54,16 +56,18 @@ retail-insights-copilot/
 │       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit
 │       ├── chat/                   # service (one turn), repository (Postgres), context_cache (Redis)
 │       ├── copilot/                # orchestrator (LangGraph) + A2A client
-│       ├── agents/                 # A2A specialists: data_analyst, sop_advisor (LangGraph + MCP)
-│       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search)
+│       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst (LangGraph + MCP)
+│       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search),
+│       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets)
 │       ├── security/               # service auth + user scope, SQL guard
 │       ├── admin/                  # governance API: usage dashboard, chat turns, turn + trace detail
+│       ├── uploads/                # user files: S3 storage, extraction, ingestion, DuckDB tables, REST API
 │       ├── observability.py        # MLflow tracing across API, A2A agents and MCP servers
 │       └── rag/sops.py             # SOP chunking + embedding
 ├── FE/                             # React 19 + Vite + TypeScript chat UI
 ├── infra/mlflow/                   # MLflow tracking server image (adds the Postgres driver)
 ├── scripts/                        # repo tooling: gen_db_docs.sh, erd/
-└── docker-compose.yml              # Postgres 17 + pgvector, Redis 7, MLflow 3.18
+└── docker-compose.yml              # Postgres 17 + pgvector, Redis 7, MLflow 3.18, RustFS (S3-compatible)
 ```
 
 ## Quick Start
@@ -78,12 +82,12 @@ make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from 
 ```
 The same steps without make:
 ```bash
-docker compose up -d --wait                    # Postgres (pgvector) :5433 + Redis :6380 + MLflow :5050
+docker compose up -d --wait                    # Postgres (pgvector) :5433 + Redis :6380 + MLflow :5050 + S3 :9000
 cp .env.example .env                           # fill in passwords + LLM_GATEWAY_API_KEY
 cd BE && uv sync
 uv run python scripts/load_tenant_data.py      # data + SOP embeddings + RLS
 uv run python scripts/load_app_data.py --demo  # app schema, users, KPIs, demo chats
-uv run python scripts/run_backend.py           # MCP x2, A2A agents x2, API :8010 (one command)
+uv run python scripts/run_backend.py           # MCP x3, A2A agents x4, API :8010 (one command)
 cd ../FE && npm install && npm run dev         # UI at http://localhost:5173
 ```
 Data generation (from `BE/`):
@@ -143,7 +147,10 @@ tenants ─< personas ─< persona_kpis >─ kpi_definitions ─< kpi_thresholds
          ├─< user_roles         (feature access, e.g. platform_admin; independent of personas)
          ├─< user_data_access   (user → store_id; source of truth for RLS)
          ├── user_preferences   (custom instructions, response style)
-         └─< conversations ─< messages ─< tool_calls        (audit: exact SQL + store scope)
+         ├─< user_uploads ─< upload_chunks                    (the user's files; text chunks + embeddings)
+         │        └──────────────┐
+         └─< conversations ─< conversation_uploads          (files attached to a chat)
+                   └──────────< messages ─< tool_calls        (audit: exact SQL + store scope)
                    │  (user_id, persona_id) → user_personas
                    └── current_leaf_message_id ─┘  └─< message_feedback (👍/👎)
 ```
@@ -172,6 +179,8 @@ The chat model works like Claude and ChatGPT:
                      Copilot orchestrator (LangGraph; the LLM decides which agents to use)
                         ├──A2A (SSE)──► Data Analyst :9101 ──MCP──► tenant-data :8101 ──RLS──► tenant.*
                         ├──A2A (SSE)──► SOP Advisor  :9102 ──MCP──► sop-knowledge :8102 ─► tenant.sop_chunks
+                        ├──A2A (SSE)──► Document Analyst :9104 ─MCP─► user-docs :8103 ─► app.upload_chunks
+                        │                 (only when the chat has files)            + DuckDB over Parquet (S3)
                         └──A2A (SSE)──► Visualization Designer :9103 (writes + validates Vega-Lite specs)
 ```
 
@@ -183,6 +192,7 @@ their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are M
 |---|---|
 | `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_week` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT) |
 | `sop-knowledge` | `list_sops`, `search_sops` (pgvector cosine + full-text, RRF fused), `get_sop_section` |
+| `user-docs` | `list_documents`, `search_documents` (hybrid, like SOPs), `read_document` (page / slide range), `query_tables` (DuckDB SQL over spreadsheet sheets) |
 
 **Visuals (LLM-designed).** Every Data Analyst reply that returns 3 or more rows goes to the
 Visualization Designer agent, which runs in parallel while the answer streams. Its LLM writes a full
@@ -208,6 +218,19 @@ them inline.
 **Personas and sessions.** A landing page shows one tile per persona. District and store personas are
 visually distinct: district in indigo, store in green. In the sidebar, Pinned chats sit above Recent
 (lazy-loaded). Each chat has a ⋮ menu with Pin/Unpin, Rename (inline) and Delete (with confirmation).
+
+**Typing assistance.**
+- **Ask next.** After each answer, 1-3 follow-up questions appear under the latest reply. A short LLM call
+  generates them in parallel with the chat title, after the conversation is unlocked, so they never delay the
+  next question. They're grounded in what the assistant can answer: the persona's stores and data period, its
+  SOPs and the chat's files. Clicking one puts it in the message box to edit; nothing is sent automatically.
+  They're saved on the message (`metadata.suggestions`) and streamed as a `suggestions` SSE event.
+  `SUGGEST_MODEL_ID` can point at a smaller model.
+- **Inline completion.** While typing, grey ghost text completes the message: press Tab or → to accept and Esc
+  to dismiss. It runs in the browser with no model call per keystroke, using `GET /api/me/autocomplete`:
+  - whole questions: persona starters, earlier suggestions and the user's own past questions;
+  - domain terms, including multi-word ones ("out-of-st" → "ock Rate", "Tac" → "oma Mall"): KPIs, stores,
+    categories, products, vendors, SOPs, the user's files and retail metrics.
 
 **Voice: speech-to-text and text-to-speech.** Both go through the same LLM gateway; the models are set
 in `.env` (`STT_MODEL_ID`, `TTS_MODEL_ID`, `TTS_VOICE`).
@@ -261,6 +284,51 @@ uv run python scripts/chat_cli.py --conversation <id> "Why, and what does the SO
 
 **Model.** `LLM_MODEL_ID` in `.env` (default `openai/gpt-4.1-mini`, via llmgateway.io).
 `openai/gpt-4.1` gave noticeably better root-cause analysis in testing, at higher cost.
+
+## Ad-hoc analysis over your files
+
+Users attach their own files to a chat and ask about them alongside the governed data and SOPs:
+"which vendor in this scorecard had the worst fill rate, and did it show up in my sales?"
+
+```
+ Composer (📎 / drag & drop / paste)
+   └─ POST /api/uploads ─► object store (S3 API): original file           status: processing
+                         └► background ingestion (API process):
+                              PDF pages · PPTX slides (text, tables, chart data, notes) · DOCX sections · MD/TXT
+                              Excel / CSV sheets ─► header-row detection + type inference ─► Parquet ─► object store
+                              chunk ─► embed ─► app.upload_chunks (pgvector + full-text) ─► 1-2 line summary
+                                                                                    status: ready | failed
+ Send message {content, attachment_ids} ─► app.conversation_uploads (file now belongs to the chat)
+   └─ Copilot sees "Files the user attached" ─► ask_document_analyst (A2A) ─► user-docs MCP
+```
+
+- **Session-scoped.** A file is attached with a message and stays available to every later turn of that
+  chat (header: "📎 2 files"). The Document Analyst tool is only offered to the orchestrator when the chat has
+  files. It can be combined with the Data Analyst, e.g. compare a vendor spreadsheet with store sales.
+- **Spreadsheets are data, not text.** Each sheet becomes a Parquet table. The agent answers with DuckDB SQL,
+  so totals and rankings are computed, not read off the rows. Results come back as data cards, charts
+  (Visualization Designer) and CSV export, exactly like tenant data. Text documents use hybrid search
+  (pgvector + full-text, RRF) plus page-range reads.
+- **Citations `[U#]`.** File passages cite the file and page / slide / section. Spreadsheet results cite the
+  DuckDB SQL and the file.
+- **Library.** The folder icon next to Help (bottom left) opens "Your files": every upload grouped by day with
+  its upload time, size, pages / sheets, status, summary and the chats that use it. From there a file can be
+  used in the current chat, downloaded or deleted.
+- **Isolation and safety.**
+  - Uploads are visible only to their owner (REST API), and only inside the chats they're attached to (MCP).
+    The user and conversation come from trusted headers, never from the LLM.
+  - File types are checked by extension and content (magic bytes). The size limit is `UPLOAD_MAX_MB` (25) and a
+    chat holds at most `UPLOADS_PER_CONVERSATION` (10) files.
+  - LLM-written DuckDB SQL passes a sqlglot guard (one SELECT, only the chat's tables, no table or file
+    functions). It runs in a fresh in-memory DuckDB with external access disabled and configuration locked,
+    plus memory, row and time limits.
+  - Deleting a file purges its objects and extracted text. The row stays, so old messages still show the
+    attachment.
+- **Object store.** Any S3-compatible store, set with `S3_*` in `.env`. Locally it is
+  [RustFS](https://github.com/rustfs/rustfs) on `127.0.0.1:9000` (console `:9001`, `make storage`), because MinIO no
+  longer publishes community images. MinIO or AWS S3 work unchanged. The API creates the bucket on startup and
+  resumes ingestion that was interrupted by a restart.
+- **Not supported (yet):** scanned PDFs (no OCR), legacy `.ppt` / `.doc` (save as `.pptx` / `.docx`), images.
 
 ## Governance & agent observability
 

@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { downloadCsv } from '../csv'
 import { DownloadIcon } from './Icons'
 
-const CITE = /\[([DS]\d+)\](?!\()/g                                   // [D1] / [S2] -> source chips
+const CITE = /\[([DSU]\d+)\](?!\()/g                                   // [D1] / [S2] -> source chips
 const LABEL = /^[A-Z][^.!?\n]{2,48}:$/                                // "Recommended actions:" -> section header
 const SOP_BRACKET = /\[([^[\]]*SOP-[A-Z]{2}-\d{3}[^[\]]*)\](?!\()/g    // "[SOP-SM-002 Sections 4.2, 4.3]"
 const SOP_PLAIN = /\bSOP-[A-Z]{2}-\d{3}(?:,?\s+Sections?\s+\d+(?:\.\d+)*(?:\s*(?:,|and|&|to|-|–)\s*\d+(?:\.\d+)*)*)?/g

@@ -6,23 +6,23 @@ Governance trail: what data/tool each assistant turn touched, under which store 
 
 ## Columns
 
-| Name          | Type                     | Default                      | Nullable | Children | Parents                         | Comment                                                          |
-| ------------- | ------------------------ | ---------------------------- | -------- | -------- | ------------------------------- | ---------------------------------------------------------------- |
-| tool_call_id  | uuid                     | gen_random_uuid()            | false    |          |                                 |                                                                  |
-| message_id    | uuid                     |                              | false    |          | [app.messages](app.messages.md) |                                                                  |
-| tool_use_id   | varchar(64)              |                              | false    |          |                                 |                                                                  |
-| tool_name     | varchar(60)              |                              | false    |          |                                 |                                                                  |
-| input         | jsonb                    | '{}'::jsonb                  | false    |          |                                 |                                                                  |
-| output        | jsonb                    |                              | true     |          |                                 |                                                                  |
-| status        | varchar(10)              |                              | false    |          |                                 |                                                                  |
-| sql_text      | text                     |                              | true     |          |                                 |                                                                  |
-| row_count     | integer                  |                              | true     |          |                                 |                                                                  |
-| data_scope    | varchar(8)[]             | '{}'::character varying[]    | false    |          |                                 |                                                                  |
-| duration_ms   | integer                  |                              | true     |          |                                 |                                                                  |
-| error_message | text                     |                              | true     |          |                                 |                                                                  |
-| created_at    | timestamp with time zone | clock_timestamp()            | false    |          |                                 |                                                                  |
-| agent_name    | varchar(40)              | 'copilot'::character varying | false    |          |                                 | copilot (orchestrator) \| data_analyst \| sop_advisor            |
-| a2a_task_id   | varchar(64)              |                              | true     |          |                                 | A2A task id when the call was made by a remote specialist agent. |
+| Name          | Type                     | Default                      | Nullable | Children | Parents                         | Comment                                                                                   |
+| ------------- | ------------------------ | ---------------------------- | -------- | -------- | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| tool_call_id  | uuid                     | gen_random_uuid()            | false    |          |                                 |                                                                                           |
+| message_id    | uuid                     |                              | false    |          | [app.messages](app.messages.md) |                                                                                           |
+| tool_use_id   | varchar(64)              |                              | false    |          |                                 |                                                                                           |
+| tool_name     | varchar(60)              |                              | false    |          |                                 |                                                                                           |
+| input         | jsonb                    | '{}'::jsonb                  | false    |          |                                 |                                                                                           |
+| output        | jsonb                    |                              | true     |          |                                 |                                                                                           |
+| status        | varchar(10)              |                              | false    |          |                                 |                                                                                           |
+| sql_text      | text                     |                              | true     |          |                                 |                                                                                           |
+| row_count     | integer                  |                              | true     |          |                                 |                                                                                           |
+| data_scope    | varchar(8)[]             | '{}'::character varying[]    | false    |          |                                 |                                                                                           |
+| duration_ms   | integer                  |                              | true     |          |                                 |                                                                                           |
+| error_message | text                     |                              | true     |          |                                 |                                                                                           |
+| created_at    | timestamp with time zone | clock_timestamp()            | false    |          |                                 |                                                                                           |
+| agent_name    | varchar(40)              | 'copilot'::character varying | false    |          |                                 | copilot (orchestrator) \| data_analyst \| sop_advisor \| document_analyst \| viz_designer |
+| a2a_task_id   | varchar(64)              |                              | true     |          |                                 | A2A task id when the call was made by a remote specialist agent.                          |
 
 ## Constraints
 

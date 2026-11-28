@@ -4,7 +4,7 @@ import type { CitationBlock } from '../types'
 import { AGENT_NAMES } from './AgentActivity'
 import { DownloadIcon, TableIcon } from './Icons'
 
-/** Where the answer came from: tenant tables / governed KPIs (D#) and SOP sections (S#). */
+/** Where the answer came from: tenant tables / governed KPIs (D#), SOP sections (S#) and the user's files (U#). */
 export function Sources({ citations, open, setOpen, highlight }: {
   citations: CitationBlock[]
   open: boolean
@@ -20,8 +20,9 @@ export function Sources({ citations, open, setOpen, highlight }: {
 
   const cited = citations.filter((c) => c.cited !== false)
   const shown = cited.length ? cited : citations
-  const tables = [...new Set(shown.flatMap((c) => c.tables ?? []))]
+  const tables = [...new Set(shown.filter((c) => c.kind !== 'doc_sql').flatMap((c) => c.tables ?? []))]
   const sops = [...new Set(shown.map((c) => c.sop_id ?? c.source).filter(Boolean))]
+  const files = [...new Set(shown.flatMap((c) => (c.kind === 'doc' ? [c.filename] : c.kind === 'doc_sql' ? c.files ?? [] : [])))]
 
   return (
     <div className="sources">
@@ -29,6 +30,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
         <span className="sources-title">Sources</span>
         {tables.length > 0 && <span className="pill pill-data">{tables.length} table{tables.length > 1 ? 's' : ''}</span>}
         {sops.length > 0 && <span className="pill pill-sop">{sops.join(', ')}</span>}
+        {files.length > 0 && <span className="pill pill-doc" title={files.join(', ')}>{files.length} file{files.length > 1 ? 's' : ''}</span>}
         <span className="chev">{open ? '▾' : '▸'}</span>
       </button>
       {open && (
@@ -36,15 +38,21 @@ export function Sources({ citations, open, setOpen, highlight }: {
           {citations.map((c, i) => {
             const id = c.id ?? `${c.source}-${i}`
             const isSop = c.kind === 'sop' || !!c.source
+            const isDoc = c.kind === 'doc'
             return (
               <li key={id} ref={(el) => { refs.current[id] = el }}
-                  className={`source ${isSop ? 'source-sop' : 'source-data'} ${highlight === id ? 'is-hl' : ''} ${c.cited === false ? 'is-uncited' : ''}`}>
+                  className={`source ${isSop ? 'source-sop' : isDoc || c.kind === 'doc_sql' ? 'source-doc' : 'source-data'} ${highlight === id ? 'is-hl' : ''} ${c.cited === false ? 'is-uncited' : ''}`}>
                 <div className="source-top">
                   {c.id && <span className={`cite cite-${c.id[0]}`}>{c.id}</span>}
                   <span className="source-title">{(c.title ?? `${c.source} Section ${c.section}`).replace(/§\s?/g, 'Section ')}</span>
                   {c.agent && <span className="muted small">via {AGENT_NAMES[c.agent] ?? c.agent}</span>}
                 </div>
-                {isSop ? (
+                {isDoc ? (
+                  <>
+                    <div className="muted small">Your file · {c.location}</div>
+                    {c.excerpt && <blockquote>{c.excerpt}</blockquote>}
+                  </>
+                ) : isSop ? (
                   <>
                     {c.heading_path && <div className="muted small">{c.heading_path}{c.version ? ` · v${c.version}` : ''}</div>}
                     {(c.excerpt || c.quote) && <blockquote>{c.excerpt ?? c.quote}</blockquote>}
@@ -52,11 +60,12 @@ export function Sources({ citations, open, setOpen, highlight }: {
                 ) : (
                   <>
                     <div className="tables">
+                      {c.kind === 'doc_sql' && <span className="muted small">from {(c.files ?? []).join(', ')}:</span>}
                       {(c.tables ?? []).map((t) => <code key={t}>{t}</code>)}
                       {c.row_count != null && <span className="muted small">{c.row_count} rows</span>}
                       {c.scope?.length ? <span className="muted small">scope {c.scope.join(', ')}</span> : null}
                     </div>
-                    {c.sql && <details><summary>{c.kind === 'kpi' ? 'Governed KPI SQL' : 'Generated SQL'}</summary><pre>{c.sql}</pre></details>}
+                    {c.sql && <details><summary>{c.kind === 'kpi' ? 'Governed KPI SQL' : c.kind === 'doc_sql' ? 'Generated SQL (DuckDB, over your file)' : 'Generated SQL'}</summary><pre>{c.sql}</pre></details>}
                     {c.result && (
                       <div className="source-actions">
                         <button type="button" className={preview === id ? 'on' : ''}

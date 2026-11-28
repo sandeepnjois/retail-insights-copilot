@@ -1892,7 +1892,7 @@
           "type": "varchar(40)",
           "nullable": false,
           "default": "'copilot'::character varying",
-          "comment": "copilot (orchestrator) | data_analyst | sop_advisor"
+          "comment": "copilot (orchestrator) | data_analyst | sop_advisor | document_analyst | viz_designer"
         },
         {
           "name": "a2a_task_id",
@@ -2708,6 +2708,501 @@
         "LATERAL",
         "app.tool_calls"
       ]
+    },
+    {
+      "name": "app.user_uploads",
+      "type": "BASE TABLE",
+      "comment": "Files a user uploaded for ad-hoc analysis (their library). Original bytes in the S3-compatible object store at storage_bucket/storage_key; text in app.upload_chunks; spreadsheet sheets as Parquet tables listed in `tables`.",
+      "columns": [
+        {
+          "name": "upload_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()"
+        },
+        {
+          "name": "tenant_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "filename",
+          "type": "varchar(255)",
+          "nullable": false
+        },
+        {
+          "name": "file_ext",
+          "type": "varchar(10)",
+          "nullable": false
+        },
+        {
+          "name": "content_type",
+          "type": "varchar(127)",
+          "nullable": false
+        },
+        {
+          "name": "doc_kind",
+          "type": "varchar(12)",
+          "nullable": false
+        },
+        {
+          "name": "size_bytes",
+          "type": "bigint",
+          "nullable": false
+        },
+        {
+          "name": "sha256",
+          "type": "character(64)",
+          "nullable": false
+        },
+        {
+          "name": "storage_bucket",
+          "type": "varchar(63)",
+          "nullable": false
+        },
+        {
+          "name": "storage_key",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "status",
+          "type": "varchar(12)",
+          "nullable": false,
+          "default": "'processing'::character varying",
+          "comment": "processing -\u003e ready | failed. deleted = removed from the library (objects and chunks are purged)."
+        },
+        {
+          "name": "error",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "page_count",
+          "type": "integer",
+          "nullable": true
+        },
+        {
+          "name": "char_count",
+          "type": "integer",
+          "nullable": true
+        },
+        {
+          "name": "chunk_count",
+          "type": "integer",
+          "nullable": true
+        },
+        {
+          "name": "tables",
+          "type": "jsonb",
+          "nullable": false,
+          "default": "'[]'::jsonb",
+          "comment": "Spreadsheet sheets converted to queryable tables: [{name, sheet, columns:[{name,type}], row_count, storage_key}]. Queried with DuckDB by the user-docs MCP server."
+        },
+        {
+          "name": "summary",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "metadata",
+          "type": "jsonb",
+          "nullable": false,
+          "default": "'{}'::jsonb"
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        },
+        {
+          "name": "processed_at",
+          "type": "timestamp with time zone",
+          "nullable": true
+        },
+        {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "nullable": true
+        }
+      ],
+      "indexes": [
+        {
+          "name": "user_uploads_pkey",
+          "def": "CREATE UNIQUE INDEX user_uploads_pkey ON app.user_uploads USING btree (upload_id)",
+          "table": "app.user_uploads",
+          "columns": [
+            "upload_id"
+          ]
+        },
+        {
+          "name": "user_uploads_storage_bucket_storage_key_key",
+          "def": "CREATE UNIQUE INDEX user_uploads_storage_bucket_storage_key_key ON app.user_uploads USING btree (storage_bucket, storage_key)",
+          "table": "app.user_uploads",
+          "columns": [
+            "storage_bucket",
+            "storage_key"
+          ]
+        },
+        {
+          "name": "ix_user_uploads_library",
+          "def": "CREATE INDEX ix_user_uploads_library ON app.user_uploads USING btree (user_id, created_at DESC) WHERE ((status)::text \u003c\u003e 'deleted'::text)",
+          "table": "app.user_uploads",
+          "columns": [
+            "user_id",
+            "created_at"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "user_uploads_char_count_check",
+          "type": "CHECK",
+          "def": "CHECK ((char_count \u003e= 0))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "char_count"
+          ]
+        },
+        {
+          "name": "user_uploads_check",
+          "type": "CHECK",
+          "def": "CHECK ((((status)::text = 'deleted'::text) = (deleted_at IS NOT NULL)))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "status",
+            "deleted_at"
+          ]
+        },
+        {
+          "name": "user_uploads_chunk_count_check",
+          "type": "CHECK",
+          "def": "CHECK ((chunk_count \u003e= 0))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "chunk_count"
+          ]
+        },
+        {
+          "name": "user_uploads_doc_kind_check",
+          "type": "CHECK",
+          "def": "CHECK (((doc_kind)::text = ANY ((ARRAY['pdf'::character varying, 'slides'::character varying, 'spreadsheet'::character varying, 'document'::character varying, 'text'::character varying])::text[])))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "doc_kind"
+          ]
+        },
+        {
+          "name": "user_uploads_page_count_check",
+          "type": "CHECK",
+          "def": "CHECK ((page_count \u003e= 0))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "page_count"
+          ]
+        },
+        {
+          "name": "user_uploads_size_bytes_check",
+          "type": "CHECK",
+          "def": "CHECK ((size_bytes \u003e 0))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "size_bytes"
+          ]
+        },
+        {
+          "name": "user_uploads_status_check",
+          "type": "CHECK",
+          "def": "CHECK (((status)::text = ANY ((ARRAY['processing'::character varying, 'ready'::character varying, 'failed'::character varying, 'deleted'::character varying])::text[])))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "status"
+          ]
+        },
+        {
+          "name": "user_uploads_tables_check",
+          "type": "CHECK",
+          "def": "CHECK ((jsonb_typeof(tables) = 'array'::text))",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "tables"
+          ]
+        },
+        {
+          "name": "user_uploads_tenant_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE",
+          "table": "app.user_uploads",
+          "referenced_table": "app.tenants",
+          "columns": [
+            "tenant_id"
+          ],
+          "referenced_columns": [
+            "tenant_id"
+          ]
+        },
+        {
+          "name": "user_uploads_user_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE",
+          "table": "app.user_uploads",
+          "referenced_table": "app.users",
+          "columns": [
+            "user_id"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "user_uploads_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (upload_id)",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "upload_id"
+          ]
+        },
+        {
+          "name": "user_uploads_storage_bucket_storage_key_key",
+          "type": "UNIQUE",
+          "def": "UNIQUE (storage_bucket, storage_key)",
+          "table": "app.user_uploads",
+          "referenced_table": "",
+          "columns": [
+            "storage_bucket",
+            "storage_key"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "app.upload_chunks",
+      "type": "BASE TABLE",
+      "comment": "Extracted text of user uploads, one chunk per page / slide / section / sheet summary, embedded for hybrid (semantic + keyword) search.",
+      "columns": [
+        {
+          "name": "upload_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "chunk_no",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "location",
+          "type": "varchar(80)",
+          "nullable": false
+        },
+        {
+          "name": "page_number",
+          "type": "integer",
+          "nullable": true
+        },
+        {
+          "name": "heading",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "content",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "token_estimate",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "embedding",
+          "type": "vector(1536)",
+          "nullable": true
+        },
+        {
+          "name": "tsv",
+          "type": "tsvector",
+          "nullable": true,
+          "extra_def": "GENERATED ALWAYS AS (setweight(to_tsvector('english'::regconfig, COALESCE(heading, ''::text)), 'A'::\"char\") || setweight(to_tsvector('english'::regconfig, content), 'B'::\"char\")) STORED"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "upload_chunks_pkey",
+          "def": "CREATE UNIQUE INDEX upload_chunks_pkey ON app.upload_chunks USING btree (upload_id, chunk_no)",
+          "table": "app.upload_chunks",
+          "columns": [
+            "upload_id",
+            "chunk_no"
+          ]
+        },
+        {
+          "name": "ix_upload_chunks_tsv",
+          "def": "CREATE INDEX ix_upload_chunks_tsv ON app.upload_chunks USING gin (tsv)",
+          "table": "app.upload_chunks",
+          "columns": [
+            "tsv"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "upload_chunks_chunk_no_check",
+          "type": "CHECK",
+          "def": "CHECK ((chunk_no \u003e= 1))",
+          "table": "app.upload_chunks",
+          "referenced_table": "",
+          "columns": [
+            "chunk_no"
+          ]
+        },
+        {
+          "name": "upload_chunks_upload_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (upload_id) REFERENCES app.user_uploads(upload_id) ON DELETE CASCADE",
+          "table": "app.upload_chunks",
+          "referenced_table": "app.user_uploads",
+          "columns": [
+            "upload_id"
+          ],
+          "referenced_columns": [
+            "upload_id"
+          ]
+        },
+        {
+          "name": "upload_chunks_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (upload_id, chunk_no)",
+          "table": "app.upload_chunks",
+          "referenced_table": "",
+          "columns": [
+            "upload_id",
+            "chunk_no"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "app.conversation_uploads",
+      "type": "BASE TABLE",
+      "comment": "Files attached to a chat. Once attached (with a user message) a file is available to every later turn of that conversation.",
+      "columns": [
+        {
+          "name": "conversation_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "upload_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "message_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "attached_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "conversation_uploads_pkey",
+          "def": "CREATE UNIQUE INDEX conversation_uploads_pkey ON app.conversation_uploads USING btree (conversation_id, upload_id)",
+          "table": "app.conversation_uploads",
+          "columns": [
+            "conversation_id",
+            "upload_id"
+          ]
+        },
+        {
+          "name": "ix_conversation_uploads_upload",
+          "def": "CREATE INDEX ix_conversation_uploads_upload ON app.conversation_uploads USING btree (upload_id)",
+          "table": "app.conversation_uploads",
+          "columns": [
+            "upload_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "conversation_uploads_conversation_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (conversation_id) REFERENCES app.conversations(conversation_id) ON DELETE CASCADE",
+          "table": "app.conversation_uploads",
+          "referenced_table": "app.conversations",
+          "columns": [
+            "conversation_id"
+          ],
+          "referenced_columns": [
+            "conversation_id"
+          ]
+        },
+        {
+          "name": "conversation_uploads_message_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE SET NULL",
+          "table": "app.conversation_uploads",
+          "referenced_table": "app.messages",
+          "columns": [
+            "message_id"
+          ],
+          "referenced_columns": [
+            "message_id"
+          ]
+        },
+        {
+          "name": "conversation_uploads_upload_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (upload_id) REFERENCES app.user_uploads(upload_id) ON DELETE CASCADE",
+          "table": "app.conversation_uploads",
+          "referenced_table": "app.user_uploads",
+          "columns": [
+            "upload_id"
+          ],
+          "referenced_columns": [
+            "upload_id"
+          ]
+        },
+        {
+          "name": "conversation_uploads_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (conversation_id, upload_id)",
+          "table": "app.conversation_uploads",
+          "referenced_table": "",
+          "columns": [
+            "conversation_id",
+            "upload_id"
+          ]
+        }
+      ],
+      "triggers": [
+        {
+          "name": "trg_conversation_uploads_validate",
+          "def": "CREATE TRIGGER trg_conversation_uploads_validate BEFORE INSERT OR UPDATE ON app.conversation_uploads FOR EACH ROW EXECUTE FUNCTION app.conversation_uploads_validate()"
+        }
+      ]
     }
   ],
   "relations": [
@@ -3058,6 +3553,84 @@
       "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"
     },
     {
+      "table": "app.user_uploads",
+      "columns": [
+        "tenant_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.tenants",
+      "parent_columns": [
+        "tenant_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.user_uploads",
+      "columns": [
+        "user_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.upload_chunks",
+      "columns": [
+        "upload_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.user_uploads",
+      "parent_columns": [
+        "upload_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (upload_id) REFERENCES app.user_uploads(upload_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.conversation_uploads",
+      "columns": [
+        "conversation_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.conversations",
+      "parent_columns": [
+        "conversation_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (conversation_id) REFERENCES app.conversations(conversation_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.conversation_uploads",
+      "columns": [
+        "message_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.messages",
+      "parent_columns": [
+        "message_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE SET NULL"
+    },
+    {
+      "table": "app.conversation_uploads",
+      "columns": [
+        "upload_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.user_uploads",
+      "parent_columns": [
+        "upload_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (upload_id) REFERENCES app.user_uploads(upload_id) ON DELETE CASCADE"
+    },
+    {
       "table": "app.users",
       "columns": [
         "employee_id"
@@ -3129,6 +3702,12 @@
       "name": "app.get_thread",
       "return_type": "record",
       "arguments": "p_conversation_id uuid, p_leaf_message_id uuid DEFAULT NULL::uuid",
+      "type": "FUNCTION"
+    },
+    {
+      "name": "app.conversation_uploads_validate",
+      "return_type": "trigger",
+      "arguments": "",
       "type": "FUNCTION"
     }
   ],

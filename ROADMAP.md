@@ -14,6 +14,16 @@ goes beyond the question asked:
 
 All of this runs on any cloud and any tool stack, behind enterprise-grade security.
 
+The longer-term goal is **decision intelligence**. The copilot becomes an **enterprise context engine**: it
+draws on structured, semi-structured and unstructured sources (operational data, BI semantic models,
+SOPs, documents, email, news and feeds) to recommend decisions, with the evidence, the expected impact and
+the action to take.
+
+It is a **core solution that fits into each client's ecosystem**. It works with their data layer (e.g. a
+medallion lakehouse), reuses the KPIs already defined in their BI tools, embeds the reports they already use,
+and connects to their systems. The same core can run as a hosted, multi-tenant service or be deployed inside
+the client's own cloud, so it is quick to implement wherever the client is.
+
 ---
 
 ## Where we are today
@@ -47,6 +57,8 @@ See the [README](README.md) for how each piece works.
    redacted. Everything an agent does is audited.
 5. **Meet users where they work.** Answers can become decks, dashboards, alerts and actions in the
    tools they already use.
+6. **Fit the client's ecosystem, don't replace it.** Reuse their data layer, the KPI logic in their BI
+   tools, and their reports, so the copilot becomes the one place to work with all of them.
 
 ---
 
@@ -240,6 +252,7 @@ Each theme lists what it is, why it matters, how it fits the current architectur
 - **Onboarding a new client:**
   - A repeatable tenant setup: map their data to the semantic layer, load their KPIs, SOPs and driver
     tree, and connect their identity provider.
+  - Accelerated by schema discovery and BI KPI extraction (themes 15-17).
   - A runbook and checklist for this.
 - **Evaluation:**
   - Grow the evaluation set (`eval/`) into an automated quality gate per tenant: accuracy against
@@ -250,17 +263,107 @@ Each theme lists what it is, why it matters, how it fits the current architectur
 
 ---
 
+## Client ecosystem & enterprise context
+
+These themes make the core solution quick to implement in a new client's environment, and grow it from a
+retail analytics copilot into an enterprise decision-intelligence platform.
+
+### 15. Deployment models & client onboarding accelerators
+- **What:** one core, deployable two ways. A choice per client, not a fork of the code.
+  - **Hosted (SaaS):** multi-tenant, with tenant isolation.
+  - **In the client's environment:** their cloud subscription or on-premises, run by us or by them.
+- **How:**
+  - Ports & adapters (theme 12) make the infrastructure swappable.
+  - Infrastructure-as-code modules for each cloud, and configuration-driven tenants. A tenant's
+    personas, KPIs, SOPs, driver tree and connectors are configuration, not code.
+  - **Onboarding accelerators:** a guided setup that discovers the client's sources, proposes
+    mappings and generates the tenant configuration for review. The target is weeks, not months.
+  - Versioned releases and upgrade paths, so in-client deployments can take new versions safely.
+
+### 16. Any data layer, including medallion lakehouses
+- **What:** work with whatever data architecture the client has: a medallion lakehouse
+  (bronze/silver/gold on Databricks, Microsoft Fabric, Snowflake, BigQuery), a classic warehouse, or
+  operational databases.
+- **How:**
+  - `AnalyticsStore` adapters (theme 12) for each platform, pushing queries down to the client's
+    compute. Entitlements are enforced natively where the platform supports it (Unity Catalog, Fabric /
+    Snowflake row access policies); otherwise in our query layer.
+  - **Schema discovery and profiling:** read catalogs (Unity Catalog, Purview, information_schema),
+    profile tables, and detect layers, grains and keys. Then *propose* the semantic-layer mapping
+    (theme 10) for a human to approve. Prefer curated gold or silver tables over raw bronze.
+  - Lineage from each answer back to the client's tables, so their data team can trust and debug it.
+
+### 17. Extract KPIs from existing BI tools
+- **What:** many clients' KPI logic lives only inside their reports (Power BI, Tableau, MicroStrategy,
+  SSRS / paginated reports), not in any file. Extract it so the copilot uses the *same* definitions
+  people already see.
+- **How:**
+  - **Extractors per tool**, authenticated with the client's service principal or service account:
+    - Power BI: the scanner / admin and XMLA APIs, giving measures (DAX), tables, relationships and
+      roles.
+    - Tableau: the Metadata API, giving calculated fields, data sources and lineage.
+    - MicroStrategy and SSRS: their metadata and report definition APIs.
+  - **Translate** measures and calculated fields into the semantic layer (theme 10) with LLM
+    assistance, keeping the original expression and a link to the source report.
+  - **Validate:** the translated KPI's result is checked against the report's own numbers.
+  - **Approve:** admins review the mapping before it goes live (same workflow as verified queries,
+    theme 9).
+  - Re-sync on a schedule, flagging definitions that changed upstream.
+
+### 18. Embedded BI: one place to work
+- **What:** embed the client's existing reports and dashboards inside the copilot instead of asking
+  users to switch tools. Users can ask about a report they're looking at, and answers can sit next to
+  the report tiles.
+- **How:**
+  - `EmbeddedBI` adapters: Power BI Embedded (embed tokens that carry the user's row-level security),
+    Tableau Embedding API (connected apps), and similar for other tools.
+  - Embedded reports can be added to copilot dashboards (theme 6) alongside pinned answers.
+  - "Ask about this report": the report's filters and visible KPIs are passed to the chat as context,
+    resolved through the extracted semantic model (theme 17), so numbers match what's on screen.
+
+### 19. Enterprise context engine
+- **What:** a unified, permission-aware context layer over all the sources an organisation runs on,
+  feeding every agent:
+  - Structured: warehouse, lakehouse, operational systems.
+  - Semi-structured: JSON, logs, events, APIs.
+  - Unstructured: SOPs, documents, SharePoint/Drive, email.
+  - External: news and RSS feeds, market and weather data.
+- **How:**
+  - **Ingestion connectors** (batch and streaming), with freshness tracking, built on the same pipeline
+    as uploads (extract, chunk, embed, index).
+  - **Entity resolution and a knowledge graph** linking stores, products, vendors, people and
+    events across sources. For example, a vendor email about a delay links to that vendor's SKUs and
+    the stores out of stock.
+  - **Permission-aware retrieval:** source-system permissions are preserved and enforced at query time.
+  - **Signals:** external and unstructured events become inputs to automated insights (theme 3) and
+    diagnostics (theme 2). For example, "conversion dipped *and* a storm was in the news that weekend".
+
+### 20. Decision intelligence
+- **What:** the end goal, which ties the themes together. For a decision the user faces:
+  1. Diagnose the situation (theme 2), drawing on the full context (theme 19).
+  2. Propose options and simulate their impact (theme 1), checked against the organisation's standards
+     (SOPs).
+  3. Recommend one, with evidence and confidence.
+  4. Carry it out through connectors (theme 11), with the user's approval.
+  5. Track the outcome afterwards, to learn which recommendations worked.
+- **How:** a decision record (situation, options, chosen action, expected and actual impact) that is
+  auditable, explainable, and used to improve future recommendations and evaluation.
+
+---
+
 ## Suggested sequencing
 
 The themes depend on each other, so foundations come first.
 
 | Phase | Focus | Themes | Why this order |
 |---|---|---|---|
-| **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries · 12 Ports & adapters (first ports) · 13 SSO + authorisation | Everything after builds on governed metrics, swappable infrastructure and real identity |
+| **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models | Everything after builds on governed metrics, swappable infrastructure and real identity |
+| **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding |
 | **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics · 1 Forecasting & simulation | Turns the copilot from a reporter into an analyst |
-| **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards | Shares one scheduler and the driver tree; brings users back daily |
+| **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
 | **D. Personal** | Fits each user | 7 Settings · 8 Memory | Low risk, high delight; memory benefits from usage data gathered in earlier phases |
-| **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions | Needs a solid permission and audit model (A) and good content to export (B, C) |
+| **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine | Needs a solid permission and audit model (A) and good content to export (B, C) |
+| **F. Decide** | Decision intelligence | 20 Decision intelligence | Combines diagnostics, simulation, context and actions into the decision loop |
 | **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness | Matures with every phase |
 
 The order is a recommendation. Themes 7 and 5 are small enough to bring forward whenever a pilot needs

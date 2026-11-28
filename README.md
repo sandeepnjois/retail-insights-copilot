@@ -14,7 +14,9 @@ conversation history.
 >
 > **What's next:** forecasting and what-if simulation, KPI driver-tree diagnostics, automated insights,
 > alerts, dashboards, generated reports/decks, memory, a semantic layer, connectors and a cloud-agnostic
-> (ports & adapters) architecture. See the [Vision & Roadmap](ROADMAP.md).
+> (ports & adapters) architecture. Further out: fitting any client ecosystem (medallion lakehouses, KPI
+> extraction from Power BI / Tableau, embedded BI) and an enterprise context engine for decision
+> intelligence. See the [Vision & Roadmap](ROADMAP.md).
 
 ## Business Scenario
 **Cascade Ridge Outfitters** is a fictional specialty outdoor retailer. The data covers the

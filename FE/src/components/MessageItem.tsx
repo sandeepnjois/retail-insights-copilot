@@ -53,7 +53,7 @@ function ReadAloud({ messageId, root }: { messageId: string; root: RefObject<HTM
 
 export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp }: {
   message: Message
-  live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[] }
+  live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[]; sources: CitationBlock[] }
   followUps?: string[]                     // "ask next": only on the latest answer
   suggesting?: boolean
   onFollowUp?: (question: string) => void
@@ -63,7 +63,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
   const [rating, setRating] = useState<1 | -1 | null>(null)
   const [copied, setCopied] = useState(false)
   const textRef = useRef<HTMLDivElement>(null)
-  const citations = message.content.filter((b) => b.type === 'citation') as CitationBlock[]
+  const citations = live ? live.sources : (message.content.filter((b) => b.type === 'citation') as CitationBlock[])
   const charts = live ? live.charts : (message.content.filter((b) => b.type === 'chart') as ChartBlock[])
   const text = live ? live.draft : textOf(message)
 
@@ -82,7 +82,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
       <div className="assistant-body">
         {live ? <LiveActivity steps={live.steps} running={live.running} />
               : <HistoryActivity blocks={message.content} messageId={message.message_id} />}
-        <div ref={textRef}>{text ? <Markdown text={text} onCite={cite} /> : null}</div>
+        <div ref={textRef}>{text ? <Markdown text={text} onCite={cite} sources={citations} /> : null}</div>
         {live?.running && text && <span className="caret" />}
         {charts.map((c) => <Chart key={c.id} chart={c} sources={citations.filter((s) => c.source_ids?.includes(s.id ?? ''))} />)}
         {!live && (

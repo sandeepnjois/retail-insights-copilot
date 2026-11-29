@@ -13,6 +13,12 @@ No fixed workflow: the model decides whether to call one agent, both, or none, a
 for more. Citations are collected from what the agents actually returned (not from the model's
 memory) and attached to the answer.
 
+Follow-ups: earlier answers in the window keep their sources (rows, SOP / file excerpts; see
+chat/context_cache.py). They are renumbered as this turn's first ids (D1.., S1..), listed in the
+`orchestrator_prior_data` prompt section and stay citable, so a question that the data already returned
+answers is answered without new agent calls. `chart_earlier_data` charts such data without re-querying it.
+Only the reused sources the answer cites (or charts) are attached to it, marked `reused`.
+
 Prompts: every prompt here (the orchestrator, the attached-files section, the wrap-up) is a generic
 template in the MLflow Prompt Registry. The use-case and persona specifics come from the user's session
 context (prompts/session.py), which is also what each agent receives as `prompt_vars`. The versions used
@@ -22,6 +28,8 @@ context (prompts/session.py), which is also what each agent receives as `prompt_
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import logging
 import re
@@ -38,7 +46,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import BaseModel, Field
 
 from retail_insights_copilot import observability as obs
-from retail_insights_copilot.agents.citations import describe
+from retail_insights_copilot.agents.citations import citation_key, describe
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
 from retail_insights_copilot.llm import chat_model
@@ -148,6 +156,104 @@ def renumber_citations(answer: str, citations: list[dict], charts: list[dict], t
     return re.sub(r"\[([DSU]\d+)\]", lambda m: f"[{mapping.get(m.group(1), m.group(1))}]", answer)
 
 
+_CITE = re.compile(r"\[([DSU]\d+)\]")
+_CITE_GROUP = re.compile(r"\[([DSU]\d+(?:\s*[,;]\s*[DSU]\d+)+)\]")
+
+
+def split_cite_groups(text: str) -> str:
+    """[D1, D2] -> [D1][D2]: the form the app links to sources."""
+    return _CITE_GROUP.sub(lambda m: "".join(f"[{i.strip()}]" for i in re.split(r"[,;]", m.group(1))), text)
+MAX_DATA_CARDS = 3               # data cards (charts + tables) under one answer; the rest stay in Sources
+PRIOR_ROWS = 40                  # rows of each earlier result shown to the model
+PRIOR_CHARS = 16000              # budget for the whole "already in this conversation" section
+
+
+def carry_over(history: list[dict], counters: dict[str, int]) -> tuple[list[dict], list[dict]]:
+    """Make the sources of earlier answers citable in this turn: give them this turn's first ids (D1.., S1..,
+    U1..; the same source cited twice gets one id) and rewrite the [ids] in those answers to match.
+    Returns (history with rewritten answers, the earlier sources). Advances `counters` past them."""
+    prior: list[dict] = []
+    seen: dict[str, dict] = {}
+    out = []
+    for h in history:
+        if h.get("role") != "assistant" or not h.get("sources"):
+            out.append(h)
+            continue
+        mapping: dict[str, str] = {}
+        for c in h["sources"]:
+            p = str(c.get("id", ""))[:1]
+            if p not in counters:
+                continue
+            key = citation_key(c)
+            if key not in seen:
+                seen[key] = {**c, "id": f"{p}{counters[p]}", "reused": True}
+                counters[p] += 1
+                prior.append(seen[key])
+            mapping[c["id"]] = seen[key]["id"]
+        # an id whose source wasn't kept must not point at a different source in this turn
+        text = _CITE.sub(lambda m: f"[{mapping[m.group(1)]}]" if m.group(1) in mapping else "", h["text"])
+        out.append({**h, "text": text})
+    return out, prior
+
+
+# Columns that label or order rows rather than measure something (never the reason to draw a chart).
+_LABEL_COL = re.compile(r"(^|_)(id|code|sku|upc|key|name|year|quarter|month|week|period|date|day|rank|no)$", re.I)
+
+
+def has_measure(c: dict) -> bool:
+    """Worth a chart: at least 3 rows and a numeric measure that varies between them. A list of items (SKUs,
+    stores, SOPs) or a lookup has nothing to compare, so it stays a table."""
+    res = c.get("result") or {}
+    rows = res.get("rows") or []
+    if len(rows) < 3:
+        return False
+    for col in res.get("columns", []):
+        if _LABEL_COL.search(col):
+            continue
+        vals = [r.get(col) for r in rows if r.get(col) not in (None, "")]
+        try:
+            nums = {float(v) for v in vals if not isinstance(v, bool)}
+        except (TypeError, ValueError):
+            continue
+        if len(nums) > 1:            # every value numeric (float() raised otherwise) and not all the same
+            return True
+    return False
+
+
+def _csv_lines(columns: list[str], rows: list[dict]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(columns)
+    for r in rows:
+        w.writerow(["" if r.get(k) is None else r.get(k) for k in columns])
+    return buf.getvalue().rstrip("\n")
+
+
+def describe_prior(prior: list[dict]) -> str:
+    """{{prior_sources}}: each earlier source with its rows / excerpt. Newest first gets the budget."""
+    blocks, used = [], 0
+    for c in reversed(prior):
+        head = describe(c)
+        body = ""
+        res = c.get("result") or {}
+        rows = res.get("rows") or []
+        if rows:
+            body = _csv_lines(res.get("columns", []), rows[:PRIOR_ROWS])
+            if len(rows) > PRIOR_ROWS or res.get("truncated"):
+                body += (f"\n(only the first {min(len(rows), PRIOR_ROWS)} of {len(rows)}"
+                         f"{'+' if res.get('truncated') else ''} rows are listed; ask the agent for the rest)")
+        elif c.get("excerpt"):
+            body = f'Excerpt: "{c["excerpt"]}"'
+        elif c.get("kind") in ("sql", "kpi", "doc_sql"):
+            body = "(a single value: the one your earlier answer states with this id)"
+        if body and used + len(head) + len(body) > PRIOR_CHARS:
+            body = "(content not listed here; ask the agent again if you need it)"
+        block = f"{head}\n{body}" if body else head
+        used += len(block)
+        blocks.append(block)
+    return "\n\n".join(reversed(blocks))
+
+
 def _text(content) -> str:
     if isinstance(content, str):
         return content
@@ -166,6 +272,9 @@ class Copilot:
         documents = documents or []
         citations: list[dict] = []
         counters = {"D": 1, "S": 1, "U": 1}
+        history, prior = carry_over(history, counters)      # earlier answers' sources: D1.. / S1.. of this turn
+        prior_by_id = {c["id"]: c for c in prior}
+        charted_prior: set[str] = set()
         tool_calls: list[dict] = []
         blocks: list[dict] = []
         usage = {"input_tokens": 0, "output_tokens": 0, "llm_calls": 0}
@@ -232,13 +341,15 @@ class Copilot:
                                           "source_ids": [c["id"] for c in found], "duration_ms": ms})
                 if reply.state != "completed":
                     return f"{agent.card.name} could not complete the request ({reply.state}): {reply.text}"
-                chartable = [c for c in found if len((c.get("result") or {}).get("rows") or []) >= 3]
+                chartable = [c for c in found if has_measure(c)]
                 if viz_agent and chartable and len(viz_jobs) < 2:
                     viz_jobs.append(asyncio.create_task(run_viz(viz_agent, request, chartable, reply.text)))
                 sources = "\n".join(describe(c) for c in found) or "(no sources)"
                 carded = [c["id"] for c in found if len((c.get("result") or {}).get("rows") or []) >= 2]
-                note = (f"\n\nNOTE: the rows of {', '.join(carded)} are shown to the user as data cards under your "
-                        "answer. Do not list those rows or repeat their values in your text; summarise the insight."
+                note = (f"\n\nNOTE: the results you cite among {', '.join(carded)} are shown to the user as data cards "
+                        f"under your answer (at most {MAX_DATA_CARDS}, in the order you cite them; the rest stay in the "
+                        "sources list). Do not list those rows or repeat their values in your text; summarise the "
+                        "insight. Cite the results that carry the answer, not every result you received."
                         if carded else "")
                 return (f"{agent.card.name} findings:\n{reply.text}\n\nSources you may cite (keep the ids in "
                         f"your answer, e.g. [{found[0]['id'] if found else 'D1'}]):\n{sources}{note}")
@@ -294,8 +405,8 @@ class Copilot:
                              "agent": agent.key, **ch}
                     charts.append(block)
                     made.append(block)
-            for blk in made:
-                await emit("chart", {"chart": blk})
+            for blk in made:   # with its rows, so the live view can draw it before the answer completes
+                await emit("chart", {"chart": blk, "sources": [c for c in srcs if c["id"] in blk.get("source_ids", [])]})
             for k in ("input_tokens", "output_tokens", "llm_calls"):
                 usage[k] += int(reply.data.get("usage", {}).get(k, 0))
             prompts.extend(reply.data.get("prompts") or [])
@@ -309,9 +420,30 @@ class Copilot:
                                       "label": f"{agent.card.name}: {len(made)} chart(s)" if made
                                                else f"{agent.card.name}: no chart needed"})
 
+        async def chart_earlier_data(request: str, source_ids: list[str]) -> str:
+            srcs = [prior_by_id[i] for i in dict.fromkeys(source_ids) if i in prior_by_id and has_measure(prior_by_id[i])]
+            if not srcs:
+                return ("None of those ids is earlier data with a measure to chart (it needs at least 3 rows and a "
+                        "number that varies; a plain list of items stays a table). Tell the user the data is "
+                        "shown as a table, or ask the Data Analyst for a measure to chart.")
+            if len(viz_jobs) >= 2:
+                return "No more charts can be added to this answer."
+            charted_prior.update(c["id"] for c in srcs)
+            viz_jobs.append(asyncio.create_task(run_viz(viz_agent, request, srcs, "(data returned earlier in this "
+                                                                                  "conversation)")))
+            return (f"The Visualization Designer is charting {', '.join(c['id'] for c in srcs)}; the chart is shown "
+                    "with your answer. Answer the question and cite the ids; don't describe or mention the chart.")
+
         # The document agent is only offered when the chat has files, so the model never calls it in vain.
         tools = [make_tool(a) for a in agents
                  if a.key != "viz_designer" and (a.key != "document_analyst" or documents)]
+        chart_prior = bool(viz_agent and any(has_measure(c) for c in prior))
+        if chart_prior:
+            tools.append(StructuredTool.from_function(
+                coroutine=chart_earlier_data, name="chart_earlier_data", args_schema=VizInput,
+                description="Chart data already returned earlier in this conversation (the ids listed under "
+                            "'Already in this conversation'), without querying it again. Use it when the user "
+                            "asks to see, plot or visualise that data."))
         model = chat_model(streaming=True)
         bound = model.bind_tools(tools) if tools else model
         variables = prompt_vars(session, "orchestrator", today=today)
@@ -321,6 +453,13 @@ class Copilot:
             files = await registry().aget("orchestrator_files")
             system += "\n\n" + files.render({**variables, "file_list": file_list(documents)})
             own_prompts.append(files.ref)
+        if prior:
+            earlier = await registry().aget("orchestrator_prior_data")
+            note = ("- To chart data listed here, call chart_earlier_data with its ids instead of asking for the data "
+                    "again." if chart_prior else "")
+            system += "\n\n" + earlier.render({**variables, "prior_sources": describe_prior(prior),
+                                                "chart_tool_note": note})
+            own_prompts.append(earlier.ref)
         if not tools:
             system += "\nNOTE: no specialist agents are reachable right now; say you can't access data."
         if documents and not any(a.key == "document_analyst" for a in agents):
@@ -382,22 +521,32 @@ class Copilot:
 
         if viz_jobs:   # charts are designed in parallel with the answer; collect them before closing the turn
             await asyncio.wait(viz_jobs, timeout=120)
-        covered = {sid for ch in charts for sid in ch.get("source_ids", [])}
-        for c in citations:                          # every result with rows gets a data card (table-only if no chart)
-            rows = (c.get("result") or {}).get("rows") or []
-            if c["id"] not in covered and len(rows) >= 2:
-                block = {"type": "chart", "id": f"C{len(charts) + 1}", "format": "table", "spec": None,
-                         "title": c.get("title") or c["id"], "description": "", "source_ids": [c["id"]],
-                         "default_view": "table"}
-                charts.append(block)
-                await emit("chart", {"chart": block})
         answer = _text(final.content).strip() if final else ""
         if not answer:
             stop_reason = "fallback"
             final = await self._wrap_up(model, msgs, blocks, emit, variables, prompts)
             answer = _text(final.content).strip() or "I couldn't produce an answer this time. Please try again."
 
-        answer = strip_chart_config(answer)
+        answer = split_cite_groups(strip_chart_config(answer))
+        if prior:   # earlier sources travel with this answer only when it cites them (or charts them)
+            reused = set(_CITE.findall(answer)) | charted_prior
+            citations.extend(c for c in prior if c["id"] in reused)
+        # Data cards: the designed charts, then a table for each result the answer cites (in citation order), up
+        # to MAX_DATA_CARDS. Results the answer doesn't cite, and earlier results already shown in the chat, get
+        # no card: they stay one click away in the sources list.
+        covered = {sid for ch in charts for sid in ch.get("source_ids", [])}
+        by_id = {c["id"]: c for c in citations}
+        for sid in dict.fromkeys(_CITE.findall(answer)):
+            c = by_id.get(sid)
+            if len(charts) >= MAX_DATA_CARDS:
+                break
+            if not c or c.get("reused") or sid in covered or len((c.get("result") or {}).get("rows") or []) < 2:
+                continue
+            block = {"type": "chart", "id": f"C{len(charts) + 1}", "format": "table", "spec": None,
+                     "title": c.get("title") or c["id"], "description": "", "source_ids": [c["id"]],
+                     "default_view": "table"}
+            charts.append(block)
+            await emit("chart", {"chart": block, "sources": [c]})
         answer = renumber_citations(answer, citations, charts, tool_calls)
         used = set(re.findall(r"\[([DSU]\d+)\]", answer))
         for c in citations:

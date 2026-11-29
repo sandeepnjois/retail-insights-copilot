@@ -75,6 +75,18 @@ class Settings:
     # Session context: user + persona + use-case prompt variables, built at sign-in and kept in Redis
     session_context_ttl_seconds: int = _int("SESSION_CONTEXT_TTL_SECONDS", 8 * 3600)
 
+    # Sign-in (accounts/). SIGNUP_CODE empty = self sign-up closed (admins can still add users).
+    signup_code: str = os.getenv("SIGNUP_CODE", "")
+    auth_session_days: int = _int("AUTH_SESSION_DAYS", 7)
+
+    # Daily credits (accounts/credits.py): every LLM call is priced from LLM_PRICING and charged to the user.
+    # Default 5 credits/day at $0.05 each = $0.25/day. Prices are USD per 1M tokens "input/output".
+    credits_per_day: float = float(os.getenv("CREDITS_PER_DAY", "5"))
+    usd_per_credit: float = float(os.getenv("USD_PER_CREDIT", "0.05"))
+    llm_pricing: str = os.getenv("LLM_PRICING", "openai/gpt-4.1-mini=0.40/1.60,openai/gpt-4.1=2.00/8.00,"
+                                                "openai/gpt-4.1-nano=0.10/0.40,openai/gpt-4o-mini=0.15/0.60")
+    llm_price_default: str = os.getenv("LLM_PRICE_DEFAULT", "2.00/8.00")    # unknown model: priced high, not free
+
     # Guardrails
     sql_row_limit: int = _int("SQL_ROW_LIMIT", 500)
     sql_timeout_ms: int = _int("SQL_TIMEOUT_MS", 10000)

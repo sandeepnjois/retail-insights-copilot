@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { theme, useDarkMode } from '../chartTheme'
 import { downloadCsv, slug } from '../csv'
 import type { ChartBlock, CitationBlock } from '../types'
+import { DataTable } from './DataTable'
 import { ChartIcon, CloseIcon, DownloadIcon, ExpandIcon, InfoIcon, TableIcon } from './Icons'
 
 /*
@@ -179,42 +180,6 @@ function FullscreenChart({ chart, sources, about, onClose }: {
         </div>
         <div className="fs-hint muted small">Scroll to zoom · drag to pan · double-click to reset</div>
       </div>
-    </div>
-  )
-}
-
-const NUMERIC = /^-?\d+(\.\d+)?$/
-const ACRONYMS = new Set(['sku', 'id', 'oos', 'atv', 'upt', 'splh', 'kpi', 'sop', 'pct'])
-const header = (col: string) =>
-  col.split('_').map((w) => (ACRONYMS.has(w) ? w.toUpperCase() : (w[0]?.toUpperCase() ?? '') + w.slice(1))).join(' ')
-
-function cellText(col: string, v: unknown): string {
-  if (v == null) return ''
-  if (typeof v === 'number' || (typeof v === 'string' && NUMERIC.test(v))) {
-    if (/(^|_)(id|week|year|quarter)$/.test(col)) return String(v)          // identifiers: no separators
-    const n = Number(v)
-    const money = /(sales|cost|value|revenue|price|plan|cogs|amount)/.test(col) && !/(pct|percent|units|count)/.test(col)
-    const s = n.toLocaleString(undefined, { maximumFractionDigits: Math.abs(n) >= 100 ? 0 : 2,
-                                            minimumFractionDigits: money && Math.abs(n) < 100 ? 2 : 0 })
-    return money ? `$${s}` : s
-  }
-  return String(v)
-}
-
-/** Readable result table: human headers, formatted and right-aligned numbers. */
-function DataTable({ columns, rows }: { columns: string[]; rows: Record<string, unknown>[] }) {
-  const numeric = columns.map((c) => rows.length > 0 && rows.every((r) =>
-    r[c] == null || typeof r[c] === 'number' || (typeof r[c] === 'string' && NUMERIC.test(r[c] as string))))
-  return (
-    <div className="table-wrap preview">
-      <table>
-        <thead><tr>{columns.map((c, i) => <th key={c} className={numeric[i] ? 'num' : ''}>{header(c)}</th>)}</tr></thead>
-        <tbody>
-          {rows.map((r, j) => (
-            <tr key={j}>{columns.map((c, i) => <td key={c} className={numeric[i] ? 'num' : ''}>{cellText(c, r[c])}</td>)}</tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   )
 }

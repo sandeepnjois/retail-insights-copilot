@@ -25,8 +25,9 @@ import time
 from collections.abc import AsyncIterator
 
 from retail_insights_copilot import observability as obs
+from retail_insights_copilot.accounts.credits import CreditService
 from retail_insights_copilot.chat.assist import follow_ups
-from retail_insights_copilot.chat.context_cache import ConversationContext
+from retail_insights_copilot.chat.context_cache import ConversationContext, message_sources
 from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.orchestrator import Copilot
@@ -59,10 +60,14 @@ def sse(event: str, data: dict) -> str:
 
 class ChatService:
     def __init__(self, repo: ChatRepository, context: ConversationContext, copilot: Copilot,
-                 uploads: UploadRepository, sessions: SessionContextStore):
+                 uploads: UploadRepository, sessions: SessionContextStore, credits: CreditService | None = None):
         self.repo, self.context, self.copilot, self.uploads = repo, context, copilot, uploads
-        self.sessions = sessions
+        self.sessions, self.credits = sessions, credits
         self._tasks: set[asyncio.Task] = set()
+
+    def _metered(self, user: dict) -> bool:
+        """Charge and limit this caller? Not for unmetered script sessions (chat_cli, eval runs)."""
+        return self.credits is not None and user.get("metered", True)
 
     async def _check_attachments(self, user: dict, conversation_id: str, ids: list[str]) -> list[dict]:
         ids = list(dict.fromkeys(ids))
@@ -79,8 +84,10 @@ class ChatService:
         return [files[i] for i in ids]
 
     async def start_turn(self, user: dict, conversation_id: str, text: str,
-                         parent_message_id: str | None = None, attachment_ids: list[str] | None = None) -> AsyncIterator[str]:
-        """Validate synchronously (so HTTP errors are real status codes), then stream."""
+                         parent_message_id: str | None = None, attachment_ids: list[str] | None = None,
+                         trace_experiment_id: str | None = None) -> AsyncIterator[str]:
+        """Validate synchronously (so HTTP errors are real status codes), then stream.
+        `trace_experiment_id`: MLflow experiment for this turn's trace (eval runs); default MLFLOW_EXPERIMENT."""
         text = (text or "").strip()
         if not text:
             raise TurnRejected(422, "Message is empty.")
@@ -89,6 +96,8 @@ class ChatService:
         conv = await self.repo.get_conversation(conversation_id, user["user_id"])
         if not conv or conv["status"] != "active":
             raise TurnRejected(404, "Conversation not found.")
+        if self._metered(user) and (bal := await self.credits.balance(user["user_id"])).exhausted:
+            raise TurnRejected(402, f"You've used today's {bal.limit_credits:g} credits. They refill at midnight.")
         attachments = await self._check_attachments(user, conversation_id, attachment_ids or [])
         lock = await self.context.acquire(conversation_id)
         if not lock:
@@ -99,7 +108,8 @@ class ChatService:
         async def emit(event: str, data: dict) -> None:
             await queue.put((event, data))
 
-        task = asyncio.create_task(self._run(user, conv, text, parent_message_id, attachments, emit, lock))
+        task = asyncio.create_task(self._run(user, conv, text, parent_message_id, attachments, emit, lock,
+                                             trace_experiment_id))
         self._tasks.add(task)
         task.add_done_callback(lambda t: (self._tasks.discard(t), queue.put_nowait(None)))
         return self._stream(queue)
@@ -117,9 +127,9 @@ class ChatService:
             yield sse(*item)
 
     async def _run(self, user: dict, conv: dict, text: str, parent_message_id: str | None, attachments: list[dict],
-                   emit, lock: str) -> None:
+                   emit, lock: str, trace_experiment_id: str | None = None) -> None:
         cid, persona = conv["conversation_id"], conv["persona_code"]
-        with obs.span("chat_turn", "AGENT", inputs={"question": text},
+        with obs.span("chat_turn", "AGENT", inputs={"question": text}, experiment_id=trace_experiment_id,
                       attributes={"conversation_id": cid, "user.username": user["username"], "user.persona": persona,
                                   "user.stores": ",".join(s["store_id"] for s in user["stores"]),
                                   "attachments": len(attachments)}) as root:
@@ -198,25 +208,45 @@ class ChatService:
                           "citations": len(result.citations), "charts": len(result.charts),
                           "prompts": {p["name"]: p["version"] for p in result.prompts}})
             await self.repo.insert_tool_calls(assistant["message_id"], result.tool_calls)
+            if self._metered(user):
+                cost = await self.credits.charge(user["user_id"], "chat_turn", result.model,
+                                                 result.usage.get("input_tokens", 0), result.usage.get("output_tokens", 0),
+                                                 assistant["message_id"])
+                root.set_attributes({"cost_usd": round(cost, 6)})
+
+            async def charge(kind: str):
+                async def on_usage(model: str, tin: int, tout: int) -> None:
+                    if self._metered(user):
+                        await self.credits.charge(user["user_id"], kind, model, tin, tout, final["message_id"])
+                return on_usage
             root.set_attributes({"prompts": [f"{p['name']}@{p['version']}" for p in result.prompts]})
             root.set_outputs({"answer": result.answer, "stop_reason": result.stop_reason, "agents": agents,
                               "sources": [c["id"] for c in result.citations],
                               "cited": [c["id"] for c in result.citations if c.get("cited")],
                               "charts": [c.get("title") for c in result.charts], "usage": result.usage})
             obs.tag_trace(response_preview=result.answer[:300])
-            await self.context.append(cid, {"id": final["message_id"], "role": "assistant", "text": result.answer},
+            await self.context.append(cid, {"id": final["message_id"], "role": "assistant", "text": result.answer,
+                                            **({"sources": src} if (src := message_sources(result.citations)) else {})},
                                       final["message_id"])
             await emit("answer.completed", {"message": final})
             # The answer is saved: free the conversation now, so the next question isn't blocked by the extras.
             await self.context.release(cid, lock)
 
             async def title() -> None:
-                t = await self._title(text, result.answer, session)
+                t = await self._title(text, result.answer, session, on_usage=await charge("title"))
                 await self.repo.set_title(cid, t)
                 await emit("conversation.title", {"conversation_id": cid, "title": t})
 
             async def suggest() -> None:
-                qs, ref = await follow_ups(session=session, question=text, answer=result.answer, documents=documents)
+                # Only after a substantive answer: one built from data, SOP sections or files. Greetings, thanks,
+                # clarifying questions, refusals and failed turns get no suggestions.
+                if not result.citations or result.stop_reason == "fallback":
+                    root.set_attributes({"suggestions": "skipped: no sources behind the answer"})
+                    await emit("suggestions", {"message_id": final["message_id"], "questions": []})
+                    return
+                earlier = [m["text"] for m in window.messages if m["role"] == "user"][-3:]
+                qs, ref = await follow_ups(session=session, question=text, answer=result.answer, documents=documents,
+                                           earlier=earlier, on_usage=await charge("suggestions"))
                 if qs:
                     await self.repo.merge_metadata(final["message_id"], {
                         "suggestions": qs, **({"suggestions_prompt": f"{ref['name']}@{ref['version']}"} if ref else {})})
@@ -224,6 +254,8 @@ class ChatService:
                 await emit("suggestions", {"message_id": final["message_id"], "questions": qs})
 
             await asyncio.gather(suggest(), *([title()] if not conv.get("title") else []))
+            if self._metered(user):        # the balance after this turn and its extras
+                await emit("credits", (await self.credits.balance(user["user_id"])).to_dict())
         except Exception as e:  # noqa: BLE001
             log.exception("turn failed in conversation %s", cid)
             obs.fail(root, e)
@@ -240,13 +272,15 @@ class ChatService:
             await self.context.release(cid, lock)
             await emit("done", {"conversation_id": cid})
 
-    async def _title(self, question: str, answer: str, session: dict) -> str:
+    async def _title(self, question: str, answer: str, session: dict, on_usage=None) -> str:
         try:
             prompt = await registry().aget("chat_title")
-            r = await async_openai_client().chat.completions.create(
-                model=settings().llm_model, max_tokens=20, temperature=0,
+            r = await obs.acomplete(
+                async_openai_client(), "Title", model=settings().llm_model, max_tokens=20, temperature=0,
                 messages=[{"role": "system", "content": prompt.render(prompt_vars(session, "chat_title"))},
                           {"role": "user", "content": f"Question: {question}\nAnswer: {answer[:600]}"}])
+            if on_usage and (u := getattr(r, "usage", None)):
+                await on_usage(settings().llm_model, u.prompt_tokens or 0, u.completion_tokens or 0)
             return clean_title(r.choices[0].message.content or "") or question[:60]
         except Exception:  # noqa: BLE001
             return question[:60]

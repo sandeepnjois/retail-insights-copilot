@@ -8,6 +8,7 @@ export type CitationBlock = {
   agent?: string
   title?: string
   cited?: boolean
+  reused?: boolean                   // a source from an earlier answer in the chat, cited again without a new query
   tables?: string[]
   sql?: string
   row_count?: number
@@ -103,20 +104,48 @@ export interface Me {
   stores: Store[]
   pinned_kpis: { kpi_code: string; kpi_name: string; unit: string }[]
   suggestions: string[]
+  credits: Credits
 }
 
-export interface DevUser {
-  username: string
-  display_name: string
-  persona_code: string
-  persona_name: string
-  persona_description: string
-  data_scope_level: 'STORE' | 'DISTRICT' | string
-  district_id: string | null
-  stores: string[]
-  store_details: Store[]
-  kpis: string[]
+/** Today's allowance: every LLM call is priced and charged; it refills at the user's midnight (resets_at). */
+export interface Credits {
+  limit_credits: number
+  used_credits: number
+  remaining_credits: number
+  used_usd: number
+  limit_usd: number
+  usd_per_credit: number
+  resets_at: string
+  unlimited: boolean
+  exhausted: boolean
 }
+
+/** The signed-in account; `acting` = the profile it is using (null = choosing one, or a seeded user acting as itself). */
+export interface Whoami {
+  username: string; display_name: string; email: string; roles: string[]; has_persona: boolean
+  acting: { profile: string; profile_name: string; persona_code: string; persona_name: string } | null
+}
+
+/** A profile tile: a seeded persona user people can try (in their own private workspace). */
+export interface Profile {
+  profile: string; display_name: string; persona_code: string; persona_name: string; persona_description: string
+  data_scope_level: string; district_id: string | null; stores: string[]
+  store_details: { store_id: string; store_name: string; city: string; district_name: string }[]
+}
+
+export interface AuthOptions { signup_open: boolean; credits_per_day: number; usd_per_credit: number }
+export interface NewAccount { display_name: string; email: string; password: string; timezone: string }
+
+/** A row of the admin Users tab (also feeds the user filter). */
+export interface AccountRow {
+  username: string; display_name: string; email: string
+  persona_code: string | null; persona_name: string | null; persona_description: string | null
+  data_scope_level: string | null; district_id: string | null; stores: string[]; store_details: Store[] created_via: 'seed' | 'signup' | 'admin'; created_at: string; last_login_at: string | null
+  timezone: string; can_sign_in: boolean; roles: string[]; credits_used_today: number; credits_limit: number
+  profiles_used: string[]
+  unlimited: boolean
+}
+
 
 export interface KpiDef {
   kpi_code: string

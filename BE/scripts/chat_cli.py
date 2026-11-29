@@ -43,8 +43,11 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     base = f"http://127.0.0.1:{settings().api_port}/api"
-    h = {"X-User": a.user}
-    with httpx.Client(timeout=httpx.Timeout(300, connect=5), headers=h) as c:
+    from retail_insights_copilot.accounts.repository import mint_session_sync
+    from retail_insights_copilot.accounts.router import COOKIE
+
+    cookies = {COOKIE: mint_session_sync(a.user, purpose="chat_cli")}   # local only: needs database access
+    with httpx.Client(timeout=httpx.Timeout(300, connect=5), cookies=cookies) as c:
         cid = a.conversation or c.post(f"{base}/conversations", json={}).raise_for_status().json()["conversation_id"]
         print(f"{DIM}conversation {cid}  user {a.user}{RST}\n{BOLD}You:{RST} {a.message}\n")
         t0, answer, final = time.time(), "", None

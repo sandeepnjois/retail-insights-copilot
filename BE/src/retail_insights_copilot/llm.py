@@ -32,6 +32,27 @@ def chat_model(**kwargs) -> ChatOpenAI:
                       stream_usage=True, **kwargs)
 
 
+def repair_tool_names(message, names: set[str]):
+    """Fix tool-call names mangled by streaming. Some gateways (e.g. llmgateway.io in front of Anthropic models)
+    repeat the function name in every streamed delta, and LangChain concatenates the deltas, so `ask_data_analyst`
+    arrives as `ask_data_analystask_data_analyst...`; the provider then rejects it when the loop sends it back.
+    A name that is a known tool's name repeated is set back to that name. Returns the same message."""
+    if not names or not getattr(message, "tool_calls", None):
+        return message
+
+    def fixed(name: str) -> str:
+        if not name or name in names:
+            return name
+        return next((n for n in names if len(name) % len(n) == 0 and name == n * (len(name) // len(n))), name)
+
+    for tc in message.tool_calls:
+        tc["name"] = fixed(tc["name"])
+    for tc in message.additional_kwargs.get("tool_calls") or []:
+        if isinstance(tc.get("function"), dict):
+            tc["function"]["name"] = fixed(tc["function"].get("name", ""))
+    return message
+
+
 def openai_client() -> OpenAI:
     return OpenAI(base_url=settings().llm_base_url, api_key=_key())
 

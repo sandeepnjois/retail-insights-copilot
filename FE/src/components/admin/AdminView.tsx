@@ -1,27 +1,29 @@
 import { useEffect, useState } from 'react'
-import { api } from '../../api'
-import type { AdminFilters, AdminUser, DevUser } from '../../types'
+import { adminApi } from '../../api'
+import type { AccountRow, AdminFilters, AdminUser } from '../../types'
 import { FilterBar } from './FilterBar'
 import { rangeFor } from './format'
 import { TracesTab } from './TracesTab'
 import { UsageTab } from './UsageTab'
+import { UsersTab } from './UsersTab'
 
-type Tab = 'usage' | 'traces'
+type Tab = 'usage' | 'traces' | 'users'
 
 // Deep links: #/admin/usage, #/admin/traces, #/admin/traces/<assistant message id>
 function fromHash(): { tab: Tab; turn: string | null } {
-  const m = location.hash.match(/^#\/admin\/(usage|traces)(?:\/([\w-]+))?/)
+  const m = location.hash.match(/^#\/admin\/(usage|traces|users)(?:\/([\w-]+))?/)
   return { tab: (m?.[1] as Tab) ?? 'usage', turn: m?.[2] ?? null }
 }
 
 /** Governance screen for platform admins: usage dashboard and per-turn agent traces. */
-export function AdminView({ admin, onSignOut }: { admin: AdminUser; onSignOut: () => void }) {
+export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser; onSignOut: () => void; onTryCopilot: () => void }) {
   const [tab, setTab] = useState<Tab>(() => fromHash().tab)
   const [turn, setTurn] = useState<string | null>(() => fromHash().turn)
   const [filters, setFilters] = useState<AdminFilters>(() => ({ ...rangeFor('30d'), user: '', persona: '', only: '' }))
-  const [users, setUsers] = useState<DevUser[]>([])
+  const [users, setUsers] = useState<AccountRow[]>([])
+  const loadUsers = () => adminApi.users().then(setUsers).catch(() => setUsers([]))
 
-  useEffect(() => { api.users().then(setUsers).catch(() => setUsers([])) }, [])
+  useEffect(() => { loadUsers() }, [])
   useEffect(() => {
     history.replaceState(null, '', `#/admin/${tab}${tab === 'traces' && turn ? `/${turn}` : ''}`)
   }, [tab, turn])
@@ -41,17 +43,21 @@ export function AdminView({ admin, onSignOut }: { admin: AdminUser; onSignOut: (
                   onClick={() => setTab('usage')}>Usage</button>
           <button type="button" role="tab" aria-selected={tab === 'traces'} className={tab === 'traces' ? 'on' : ''}
                   onClick={() => setTab('traces')}>Agent traces</button>
+          <button type="button" role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'on' : ''}
+                  onClick={() => setTab('users')}>Users</button>
         </nav>
         <div className="admin-who">
           <span className="small"><strong>{admin.display_name}</strong> <span className="muted">· {admin.roles.join(', ')}</span></span>
-          <button type="button" className="btn" onClick={onSignOut}>Switch profile</button>
+          <button type="button" className="btn primary" onClick={onTryCopilot}>Try the copilot</button>
+          <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
         </div>
       </header>
-      <FilterBar value={filters} onChange={setFilters} users={users} showOnly={tab === 'traces'} />
+      {tab !== 'users' && <FilterBar value={filters} onChange={setFilters} users={users} showOnly={tab === 'traces'} />}
       <main className="admin-main">
         {tab === 'usage'
           ? <UsageTab filters={filters} onDrill={(p) => { setFilters((f) => ({ ...f, ...p })); setTab('traces') }} />
-          : <TracesTab filters={filters} selected={turn} onSelect={setTurn} />}
+          : tab === 'traces' ? <TracesTab filters={filters} selected={turn} onSelect={setTurn} />
+          : <UsersTab users={users} onChanged={loadUsers} />}
       </main>
     </div>
   )

@@ -14,7 +14,9 @@ The pattern used by large chat products:
   * Single-flight per conversation: a short Redis lock stops two generations racing on one thread.
 
 Keys (all expire together):
-  conv:{id}:ctx   LIST  JSON messages {id, role, text}, oldest first, at most N
+  conv:{id}:ctx   LIST  JSON messages {id, role, text, sources?}, oldest first, at most N.
+                        Assistant messages carry `sources`: the data results and SOP / file passages the answer
+                        was built from (see message_sources), so a follow-up can be answered from them.
   conv:{id}:meta  HASH  leaf, persona, built_at, source
   conv:{id}:lock  STR   holder id of an in-flight turn (short TTL)
 
@@ -42,13 +44,41 @@ if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) 
 @dataclass
 class ContextWindow:
     persona: str
-    messages: list[dict]       # previous messages, oldest first: {id, role, text}
+    messages: list[dict]       # previous messages, oldest first: {id, role, text, sources?}
     source: str                # cache | rehydrated:miss | rehydrated:stale
     leaf: str
 
 
+SOURCES_PER_MESSAGE = 8
+ROWS_PER_SOURCE = 100
+
+
 def message_text(content: list[dict]) -> str:
     return "\n".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
+
+
+def message_sources(citations) -> list[dict]:
+    """What an answer was built from, kept with it in the window: its sources with their data rows (capped)
+    and SOP / file excerpts. Takes citation blocks (`type: citation`) or the orchestrator's citation dicts."""
+    out = []
+    cites = [c for c in citations if c.get("type", "citation") == "citation" and c.get("id")]
+    if len(cites) > SOURCES_PER_MESSAGE:          # keep the ones the answer cites
+        cites = [c for c in cites if c.get("cited") is not False] or cites
+    for c in cites:
+        res = c.get("result") or {}
+        item = {k: v for k, v in c.items() if k not in ("type", "cited", "result")}
+        if res.get("rows"):
+            item["result"] = {"columns": res.get("columns", []), "rows": res["rows"][:ROWS_PER_SOURCE],
+                              "truncated": bool(res.get("truncated")) or len(res["rows"]) > ROWS_PER_SOURCE}
+        out.append(item)
+    return out[:SOURCES_PER_MESSAGE]
+
+
+def window_entry(message_id: str, role: str, content: list[dict]) -> dict:
+    entry = {"id": message_id, "role": role, "text": message_text(content)}
+    if role == "assistant" and (sources := message_sources(content)):
+        entry["sources"] = sources
+    return entry
 
 
 class ConversationContext:
@@ -86,7 +116,7 @@ class ConversationContext:
                 WHERE c.conversation_id = %s""", (conversation_id,))).fetchone()
         if not rows:
             raise LookupError(f"conversation {conversation_id} has no thread ending at {leaf}")
-        window = [{"id": r["id"], "role": r["role"], "text": message_text(r["content"])}
+        window = [window_entry(r["id"], r["role"], r["content"])
                   for r in rows[1:] if r["status"] == "complete" and r["role"] in ("user", "assistant")]
         window = [w for w in window if w["text"]][-self.n:]
         ctx_k, meta_k, _ = self._keys(conversation_id)

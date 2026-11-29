@@ -1,19 +1,14 @@
 import type {
-  AdminFilters, AdminUser, Conversation, DevUser, KpiCard, KpiDef, Me, Message, ToolCallAudit, TurnDetail, TurnRow,
-  Upload, UsageOverview,
+  AccountRow, AdminFilters, AuthOptions, Conversation, Credits, KpiCard, KpiDef, Me, Message, NewAccount, Profile,
+  ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, Whoami,
 } from './types'
 import type { Vocabulary } from './complete'
 
-// Dev "session": the persona the user entered as on the landing page (stand-in for real SSO).
-const SESSION_KEY = 'ric.session'
-let currentUser = localStorage.getItem(SESSION_KEY) ?? ''
-
-export const getUser = () => currentUser
-export function setUser(username: string) {
-  currentUser = username
-  if (username) localStorage.setItem(SESSION_KEY, username)
-  else localStorage.removeItem(SESSION_KEY)
-}
+// Auth is an HttpOnly session cookie set by /api/auth/login or /signup; the browser sends it on every
+// same-origin request, so nothing here handles credentials. A 401 means the session ended: the app listens
+// for this event and shows the sign-in page.
+export const UNAUTHORIZED = 'ric:unauthorized'
+const signedOut = (status: number) => { if (status === 401) window.dispatchEvent(new Event(UNAUTHORIZED)) }
 
 export class ApiError extends Error {
   status: number
@@ -26,22 +21,36 @@ export class ApiError extends Error {
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', 'X-User': currentUser, ...(init.headers ?? {}) },
+    headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
   })
   if (!res.ok) {
     let detail = res.statusText
     try { detail = (await res.json()).detail ?? detail } catch { /* not json */ }
+    if (!path.startsWith('/auth/')) signedOut(res.status)
     throw new ApiError(res.status, detail)
   }
   return (res.status === 204 ? undefined : await res.json()) as T
 }
 
+export const authApi = {
+  options: () => req<AuthOptions>('/auth/options'),
+  whoami: () => req<Whoami>('/auth/whoami'),
+  login: (login: string, password: string) =>
+    req<Whoami>('/auth/login', { method: 'POST', body: JSON.stringify({ login, password }) }),
+  signup: (body: NewAccount & { invite_code: string }) =>
+    req<Whoami>('/auth/signup', { method: 'POST', body: JSON.stringify(body) }),
+  logout: () => req<void>('/auth/logout', { method: 'POST' }),
+  profiles: () => req<Profile[]>('/auth/profiles'),
+  /** Use a profile (the account's own workspace for it), or null to go back to choosing. */
+  useProfile: (profile: string | null) =>
+    req<Whoami>('/auth/profile', { method: 'POST', body: JSON.stringify({ profile }) }),
+}
+
 export const api = {
-  users: () => req<DevUser[]>('/users'),
   me: () => req<Me>('/me'),
+  credits: () => req<Credits>('/me/credits'),
   /** Sign-in: the API builds this user's session context (prompt variables) in Redis and returns /me. */
   startSession: () => req<Me>('/session', { method: 'POST', body: '{}' }),
-  endSession: () => req<void>('/session', { method: 'DELETE' }),
   kpis: () => req<KpiCard[]>('/me/kpis'),
   kpiDefinitions: () => req<KpiDef[]>('/me/kpi-definitions'),
   autocomplete: () => req<Vocabulary>('/me/autocomplete'),
@@ -73,7 +82,6 @@ export function uploadFile(file: File, onProgress?: (fraction: number) => void):
   const xhr = new XMLHttpRequest()
   const done = new Promise<Upload>((resolve, reject) => {
     xhr.open('POST', '/api/uploads')
-    xhr.setRequestHeader('X-User', currentUser)
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total) }
     xhr.onload = () => {
       let body: any = null
@@ -90,9 +98,9 @@ export function uploadFile(file: File, onProgress?: (fraction: number) => void):
   return { done, abort: () => xhr.abort() }
 }
 
-/** Download the original file (the API needs the X-User header, so fetch it and hand the blob to the browser). */
+/** Download the original file and hand the blob to the browser (keeps the file name). */
 export async function downloadUpload(u: Pick<Upload, 'upload_id' | 'filename'>): Promise<void> {
-  const res = await fetch(`/api/uploads/${u.upload_id}/content`, { headers: { 'X-User': currentUser } })
+  const res = await fetch(`/api/uploads/${u.upload_id}/content`)
   if (!res.ok) throw new ApiError(res.status, 'Download failed')
   const url = URL.createObjectURL(await res.blob())
   const a = Object.assign(document.createElement('a'), { href: url, download: u.filename })
@@ -109,7 +117,12 @@ const filterQuery = (f: Partial<AdminFilters>, extra: Record<string, string | nu
 
 /** Governance screen (platform_admin role). */
 export const adminApi = {
-  admins: () => req<AdminUser[]>('/admins'),
+  users: () => req<AccountRow[]>('/admin/users'),
+  addUser: (body: NewAccount) => req<{ username: string }>('/admin/users', { method: 'POST', body: JSON.stringify(body) }),
+  setPassword: (username: string, password: string) =>
+    req<void>(`/admin/users/${encodeURIComponent(username)}/password`, { method: 'POST', body: JSON.stringify({ password }) }),
+  setCreditLimit: (username: string, daily_credit_limit: number | null) =>
+    req<void>(`/admin/users/${encodeURIComponent(username)}`, { method: 'PATCH', body: JSON.stringify({ daily_credit_limit }) }),
   overview: (f: Partial<AdminFilters>) => req<UsageOverview>(`/admin/overview${filterQuery(f)}`),
   turns: (f: Partial<AdminFilters>, cursor?: string | null, limit = 50) =>
     req<{ items: TurnRow[]; next_cursor: string | null }>(`/admin/turns${filterQuery(f, { cursor, limit })}`),
@@ -120,15 +133,15 @@ export const adminApi = {
 export async function transcribe(audio: Blob): Promise<string> {
   const form = new FormData()
   form.append('audio', audio, 'speech.wav')
-  const res = await fetch('/api/voice/transcribe', { method: 'POST', headers: { 'X-User': currentUser }, body: form })
-  if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).detail ?? 'Transcription failed')
+  const res = await fetch('/api/voice/transcribe', { method: 'POST', body: form })
+  if (!res.ok) { signedOut(res.status); throw new ApiError(res.status, (await res.json().catch(() => ({}))).detail ?? 'Transcription failed') }
   return (await res.json()).text as string
 }
 
 /** Text -> speech for one part of an assistant message. */
 export async function speakPart(messageId: string, part: number): Promise<{ audio: Blob; parts: number }> {
   const res = await fetch('/api/voice/speak', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User': currentUser },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message_id: messageId, part }),
   })
   if (!res.ok) throw new ApiError(res.status, 'Speech failed')
@@ -138,7 +151,7 @@ export async function speakPart(messageId: string, part: number): Promise<{ audi
 /** Text -> speech for one on-screen sentence of an assistant message (server verifies it belongs to it). */
 export async function speakText(messageId: string, text: string): Promise<Blob> {
   const res = await fetch('/api/voice/speak', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User': currentUser },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message_id: messageId, text }),
   })
   if (!res.ok) throw new ApiError(res.status, 'Speech failed')
@@ -147,7 +160,7 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 
 export type TurnEvent =
   | 'turn.started' | 'agent.step' | 'chart' | 'answer.delta' | 'answer.reset' | 'answer.completed'
-  | 'suggestions' | 'conversation.title' | 'error' | 'done'
+  | 'suggestions' | 'conversation.title' | 'credits' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */
 export async function streamTurn(
@@ -159,13 +172,14 @@ export async function streamTurn(
 ): Promise<void> {
   const res = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-User': currentUser, Accept: 'text/event-stream' },
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({ content, attachment_ids: attachmentIds }),
     signal,
   })
   if (!res.ok || !res.body) {
     let detail = res.statusText
     try { detail = (await res.json()).detail ?? detail } catch { /* not json */ }
+    signedOut(res.status)
     throw new ApiError(res.status, detail)
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()

@@ -38,8 +38,8 @@ class TurnFilter:
         if self.date_to:
             c.append(f"({alias}.asked_at AT TIME ZONE %(tz)s)::date <= %(date_to)s")
             p["date_to"] = self.date_to
-        if self.username:
-            c.append(f"{alias}.username = %(username)s")
+        if self.username:   # an account also matches its workspaces (<account>~<profile>)
+            c.append(f"({alias}.username = %(username)s OR left({alias}.username, length(%(username)s) + 1) = %(username)s || '~')")
             p["username"] = self.username
         if self.persona:
             c.append(f"{alias}.persona_code = %(persona)s")

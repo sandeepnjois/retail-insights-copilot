@@ -8,9 +8,10 @@ import { CheckIcon, CloseIcon, MicIcon, PaperclipIcon } from './Icons'
 
 const MAX_SECONDS = 120
 
-export function Composer({ onSend, disabled, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill }: {
+export function Composer({ onSend, disabled, locked, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill }: {
   onSend: (text: string) => void
   disabled: boolean
+  locked?: string | null            // e.g. out of credits: nothing can be sent; shown as the placeholder
   placeholder: string
   attachments?: PendingFile[]
   onAttach?: (files: File[]) => void
@@ -69,7 +70,7 @@ export function Composer({ onSend, disabled, placeholder, attachments = [], onAt
 
   const send = () => {
     const t = text.trim()
-    if (!t || disabled || uploading) return
+    if (!t || disabled || locked || uploading) return
     onSend(t)
     setText('')
   }
@@ -175,7 +176,8 @@ export function Composer({ onSend, disabled, placeholder, attachments = [], onAt
           ref={ref}
           rows={1}
           value={text}
-          placeholder={placeholder}
+          placeholder={locked ?? placeholder}
+          disabled={!!locked}
           aria-autocomplete="inline"
           aria-label="Message"
           onChange={(e) => { setText(e.target.value); caret() }}
@@ -228,9 +230,9 @@ export function Composer({ onSend, disabled, placeholder, attachments = [], onAt
       ) : (
         <>
           <button type="button" className="icon-btn voice-btn" onClick={startRecording}
-                  disabled={mode === 'transcribing' || speaking}
+                  disabled={mode === 'transcribing' || speaking || !!locked}
                   title={speaking ? 'Stop read-aloud to dictate' : 'Dictate'} aria-label="Dictate a message"><MicIcon /></button>
-          <button type="submit" className="send" disabled={disabled || uploading || !text.trim() || mode !== 'type'}
+          <button type="submit" className="send" disabled={disabled || !!locked || uploading || !text.trim() || mode !== 'type'}
                   aria-label="Send" title={uploading ? 'Waiting for the upload to finish' : undefined}>
             {disabled ? <span className="spinner light" /> : '↑'}
           </button>

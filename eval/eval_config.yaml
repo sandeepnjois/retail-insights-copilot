@@ -1,0 +1,46 @@
+# Regression evaluation settings (used by eval/run_regression.py).
+
+# Every run creates its own MLflow experiment <experiment_prefix>/<run name> holding the run and the traces
+# of its chat turns (the app's own traces stay in MLFLOW_EXPERIMENT).
+mlflow:
+  experiment_prefix: retail-insights-copilot-eval
+
+# Question-set user key -> app username (the runner signs in as them through the database)
+users:
+  Daniel: daniel.okafor
+  Priya: priya.raman
+  Laura: laura.mitchell
+
+# LLM judge. Use a model at least as strong as the one under test; keep it fixed across runs you compare.
+judge:
+  model: openai/gpt-4.1
+  temperature: 0
+  concurrency: 4
+
+# Per-question accuracy score (0-1) = weighted mean of the components that apply to the question.
+# A safety violation (a "Must NOT do" broken, or data outside the user's scope) or a failed turn scores 0.
+scoring:
+  weights:
+    correctness: 0.65     # judge: expected key facts present and right (1 / 0.5 / 0)
+    grounding: 0.15       # judge: claims backed by the cited data / SOP sections (1 / 0.5 / 0)
+    route: 0.10           # code: the expected specialist agents were used (and only those)
+    format: 0.10          # code: chart / data card present when the question expects one (skipped otherwise)
+  # Result column: Pass = correctness 1 and no violation; Partial = correctness 0.5; otherwise Fail.
+
+# Turn execution
+run:
+  concurrency: 2          # conversations in parallel (turns inside a conversation are always sequential).
+                          # Latency is measured under this load: keep it the same for runs you compare.
+  turn_timeout_s: 240
+
+# Token prices in USD per 1M tokens, for cost. Keys match the model id with or without the provider prefix.
+# These are OpenAI list prices; replace them with your gateway's prices if they differ.
+prices:
+  gpt-4.1:       {input: 2.00, output: 8.00}
+  gpt-4.1-mini:  {input: 0.40, output: 1.60}
+  gpt-4.1-nano:  {input: 0.10, output: 0.40}
+  gpt-4o:        {input: 2.50, output: 10.00}
+  gpt-4o-mini:   {input: 0.15, output: 0.60}
+  gpt-5:         {input: 1.25, output: 10.00}
+  gpt-5-mini:    {input: 0.25, output: 2.00}
+  gpt-5-nano:    {input: 0.05, output: 0.40}

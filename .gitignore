@@ -14,3 +14,7 @@ wheels/
 
 # macOS
 .DS_Store
+
+# Local eval run outputs (also logged to MLflow)
+eval/runs/
+.share-tunnel.log

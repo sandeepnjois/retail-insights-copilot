@@ -21,7 +21,8 @@ import time
 import uuid
 
 from retail_insights_copilot.llm import aembed
-from retail_insights_copilot.mcp_servers.common import Context, caller, new_server, pools, serve, settings
+from retail_insights_copilot.mcp_servers.common import (Context, caller, new_server, pools, result_title, serve,
+                                                       settings)
 from retail_insights_copilot.security.scope import HDR_CONV
 from retail_insights_copilot.security.sql_guard import SqlRejected
 from retail_insights_copilot.uploads import storage
@@ -214,7 +215,9 @@ async def query_tables(ctx: Context, sql: str, purpose: str) -> dict:
 
     Args:
         sql: A single SELECT (CTEs allowed) in DuckDB SQL, e.g. SELECT region, sum(sales) FROM q3_sales GROUP BY 1.
-        purpose: One short sentence describing what this query answers (shown to the user).
+        purpose: A short title for the result, written as a noun phrase, e.g. 'Sales by region,
+            Q3'. Shown to the user above the data, so not a command
+            such as 'Find ...'.
     """
     docs = await _session(ctx)
     tables = {t["sql_name"]: (d, t) for d in docs for t in d["tables"]}
@@ -237,7 +240,7 @@ async def query_tables(ctx: Context, sql: str, purpose: str) -> dict:
     files = sorted({tables[n][0]["filename"] for n in checked.tables})
     return {"columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
             "row_limit": settings().sql_row_limit,
-            "citation": {"kind": "doc_sql", "title": purpose, "tables": checked.tables, "files": files,
+            "citation": {"kind": "doc_sql", "title": result_title(purpose), "tables": checked.tables, "files": files,
                          "sql": checked.sql, "row_count": len(rows), "duration_ms": ms}}
 
 

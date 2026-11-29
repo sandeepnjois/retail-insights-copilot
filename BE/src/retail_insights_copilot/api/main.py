@@ -1,7 +1,8 @@
 """Chat API (FastAPI). REST for sessions and history, Server-Sent Events for live turns.
 
-Auth is a development stand-in: the browser sends `X-User: <username>` (a user picker in the UI).
-Swap `current_user` for OIDC/JWT validation in a real deployment; nothing else changes.
+Auth: password sign-in with a server-side session in an HttpOnly cookie (accounts/). Every route resolves
+the caller through `current_user`; swap it for OIDC/JWT validation (SSO) and nothing else changes.
+Each user has a daily credit allowance (accounts/credits.py); /api/me reports what is left.
 
 Run:  uv run uvicorn retail_insights_copilot.api.main:app --port 8010
 """
@@ -23,6 +24,10 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
 from retail_insights_copilot import observability as obs
+from retail_insights_copilot.accounts.credits import CreditService
+from retail_insights_copilot.accounts.repository import AccountRepository
+from retail_insights_copilot.accounts.router import COOKIE
+from retail_insights_copilot.accounts.router import router as auth_router
 from retail_insights_copilot.admin.repository import AdminRepository
 from retail_insights_copilot.admin.router import router as admin_router
 from retail_insights_copilot.api.voice import router as voice_router
@@ -60,14 +65,15 @@ async def lifespan(app: FastAPI):
     app.state.repo, app.state.context, app.state.directory, app.state.redis, app.state.pool = (
         repo, context, directory, redis, pool)
     app.state.uploads, app.state.ingestor = uploads, Ingestor(uploads)
-    app.state.chat = ChatService(repo, context, Copilot(directory), uploads, sessions)
+    app.state.accounts, app.state.credits = AccountRepository(pool), CreditService(pool)
+    app.state.chat = ChatService(repo, context, Copilot(directory), uploads, sessions, app.state.credits)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
         await app.state.ingestor.resume_pending()
     except Exception as e:  # noqa: BLE001 - chat works without uploads; upload calls report the error
         log.warning("object store unavailable at %s: %s", s.s3_endpoint, e)
     app.state.admin_repo = AdminRepository(pool)
-    app.state.current_user = lambda req: current_user(req, req.headers.get("x-user"))
+    app.state.current_user = current_user
     try:
         yield
     finally:
@@ -79,6 +85,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Retail Insights Copilot API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Voice-Parts"])
+app.include_router(auth_router)
 app.include_router(voice_router)
 app.include_router(admin_router)
 app.include_router(uploads_router)
@@ -88,12 +95,13 @@ def repo(request: Request) -> ChatRepository:
     return request.app.state.repo
 
 
-async def current_user(request: Request, x_user: Annotated[str | None, Header()] = None) -> dict:
-    if not x_user:
-        raise HTTPException(401, "Sign in: send the X-User header (dev auth).")
-    user = await request.app.state.repo.get_user(x_user)
+async def current_user(request: Request) -> dict:
+    """The signed-in user, from the session cookie (401 when there is none or it expired)."""
+    session = await request.app.state.accounts.resolve(request.cookies.get(COOKIE, ""))
+    user = await request.app.state.repo.get_user(session["username"]) if session else None
     if not user:
-        raise HTTPException(401, f"Unknown user {x_user!r}.")
+        raise HTTPException(401, "Please sign in.")
+    user["metered"] = session["metered"]          # False only for local scripts (chat_cli, eval runs)
     return user
 
 
@@ -122,15 +130,16 @@ async def health(request: Request) -> dict:
     return out
 
 
-@app.get("/api/users")
-async def users(request: Request) -> list[dict]:
-    """Dev login: the users you can sign in as."""
-    return await repo(request).list_users()
+def _need_persona(user: dict) -> None:
+    """An account that hasn't picked a profile yet has no persona and no data scope."""
+    if not user.get("default_persona"):
+        raise HTTPException(409, "Choose a profile first.")
 
 
 async def _me(request: Request, user: dict, ctx: dict) -> dict:
     persona = user["default_persona"]
-    return {**{k: v for k, v in user.items() if k != "tenant_id"},
+    return {**{k: v for k, v in user.items() if k not in ("tenant_id", "metered")},
+            "credits": (await request.app.state.credits.balance(user["user_id"])).to_dict(),
             "pinned_kpis": await repo(request).pinned_kpis(user["user_id"], persona),
             "suggestions": ctx.get("starter_questions", [])}
 
@@ -140,6 +149,7 @@ async def start_session(request: Request, user: User) -> dict:
     """Sign-in: build the user's session context (the prompt variables every agent is filled with: use-case
     profile + persona + data scope + KPIs + knowledge sources) and keep it in Redis with a TTL. Chat turns read
     it from there; an expired key is rebuilt on the next turn. Returns the same body as GET /api/me."""
+    _need_persona(user)
     ctx = await request.app.state.sessions.warm(user, user["default_persona"])
     return await _me(request, user, ctx)
 
@@ -160,8 +170,15 @@ async def session_context(request: Request, user: User) -> dict:
 
 @app.get("/api/me")
 async def me(request: Request, user: User) -> dict:
+    _need_persona(user)
     ctx, _ = await request.app.state.sessions.get(user, user["default_persona"])
     return await _me(request, user, ctx)
+
+
+@app.get("/api/me/credits")
+async def my_credits(request: Request, user: User) -> dict:
+    """Today's credit balance: used, remaining, and when it resets (the user's local midnight)."""
+    return (await request.app.state.credits.balance(user["user_id"])).to_dict()
 
 
 @app.get("/api/me/kpi-definitions")
@@ -270,13 +287,18 @@ class NewMessage(BaseModel):
 
 
 @app.post("/api/conversations/{conversation_id}/messages")
-async def send_message(request: Request, user: User, conversation_id: str, body: NewMessage) -> StreamingResponse:
+async def send_message(request: Request, user: User, conversation_id: str, body: NewMessage,
+                       x_eval_experiment: Annotated[str | None, Header()] = None) -> StreamingResponse:
     """Send a message and stream the turn as Server-Sent Events:
     turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed, suggestions?,
-    conversation.title?, error?, done."""
+    conversation.title?, error?, done.
+    X-Eval-Experiment: an eval run's MLflow experiment id - the turn's trace goes there instead of the app
+    experiment (ignored unless the experiment is tagged eval_type=regression)."""
+    trace_experiment = await asyncio.to_thread(obs.eval_experiment, x_eval_experiment) if x_eval_experiment else None
     try:
         stream = await request.app.state.chat.start_turn(user, conversation_id, body.content, body.parent_message_id,
-                                                         [str(a) for a in body.attachment_ids])
+                                                         [str(a) for a in body.attachment_ids],
+                                                         trace_experiment_id=trace_experiment)
     except TurnRejected as e:
         raise HTTPException(e.status, e.detail) from e
     return StreamingResponse(stream, media_type="text/event-stream",

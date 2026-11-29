@@ -78,10 +78,16 @@ def _gateway_headers() -> dict:
     return {"Authorization": f"Bearer {settings().llm_api_key}"}
 
 
+async def _require_credit(request: Request, user: dict) -> None:
+    """Voice isn't priced per call (see accounts/credits.py), but it stops when the day's credits are used up."""
+    if user.get("metered", True) and (await request.app.state.credits.balance(user["user_id"])).exhausted:
+        raise HTTPException(402, "You've used today's credits. Voice is back at midnight.")
+
+
 @router.post("/transcribe")
 async def transcribe(request: Request, audio: UploadFile) -> dict:
     """Speech -> text for the composer (the user reviews the text before sending)."""
-    await request.app.state.current_user(request)          # auth
+    await _require_credit(request, await request.app.state.current_user(request))
     data = await audio.read()
     if not data:
         raise HTTPException(422, "Empty recording.")
@@ -125,6 +131,7 @@ def spoken(sentence: str) -> str:
 async def speak(request: Request, body: SpeakRequest) -> Response:
     """Text -> speech for one part of an answer the caller owns. Header X-Voice-Parts = number of parts."""
     user = await request.app.state.current_user(request)
+    await _require_credit(request, user)
     async with request.app.state.pool.connection() as conn:
         row = await (await conn.execute("""
             SELECT m.content FROM app.messages m JOIN app.conversations c USING (conversation_id)

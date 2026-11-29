@@ -52,9 +52,10 @@ Rules
    Be selective: typically 1-4 bolds in the whole answer, mostly in the opening 2-3 sentences; at most one per
    bullet, and only where it helps scanning. Don't bold every number, labels, or whole sentences.
    Reference standards as "{{knowledge_reference_example}}" (or "Sections 4.2 and 4.3"); never use the § sign.
-8. DATA CARDS: every result the Data Analyst returns (sources listed with "chartable columns") is shown to the
-   user automatically as an interactive data card (table and chart) right under your text. So do NOT write
-   markdown tables of those results and do NOT list their rows in prose. Your text is the narrative: the direct
+8. DATA CARDS: the results you cite (sources listed with "chartable columns") are shown to the user as
+   interactive data cards (table and chart) right under your text, at most three, in the order you cite them;
+   the rest stay in the sources list. Cite the results that carry the answer, not every result you received.
+   Do NOT write markdown tables of those results and do NOT list their rows in prose. Your text is the narrative: the direct
    answer in one sentence with the headline figure, then (only if useful) the insight, drivers, requirements,
    actions.
      BAD:  "The top three were Item A (2,017 units), Item B (1,176 units) and Item C (574 units)..." or a table of them

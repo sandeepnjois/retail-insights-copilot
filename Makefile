@@ -24,7 +24,7 @@ BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_c
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
-        up backend frontend stop restart status health chat mlflow storage ui-build docs logs-db psql redis-cli clean
+        up share share-url share-stop set-password backend frontend stop restart status health chat eval mlflow storage ui-build docs logs-db psql redis-cli clean
 
 help: ## Show this help
 	@printf "\nRetail Insights Copilot\n\n"
@@ -90,8 +90,42 @@ up: infra ## Start infra, all backend services and the UI together (Ctrl-C stops
 	  (cd $(BE) && uv run python scripts/run_backend.py) & \
 	  for i in $$(seq 1 120); do curl -sf $(API)/api/health >/dev/null && break; sleep 0.5; done; \
 	  (cd $(FE) && npm run dev -- --clearScreen false) & \
-	  sleep 2; printf "\n  UI      \033[1m$(UI)\033[0m  (Platform Admin tile = governance screen)\n  API     $(API)/api/health\n  MLflow  $(MLFLOW)  (agent traces)\n\n"; \
+	  sleep 2; printf "\n  UI      \033[1m$(UI)\033[0m  (admins: make set-password U=platform.admin)\n  API     $(API)/api/health\n  MLflow  $(MLFLOW)  (agent traces)\n\n"; \
 	  wait
+
+# ---------------------------------------------------------------------------------------------
+# Sharing: a public link for colleagues (Cloudflare quick tunnel), all inside one tmux session so it
+# keeps running after you close the terminal. `caffeinate` keeps the Mac from idle-sleeping while it runs
+# (a sleeping Mac is unreachable, tmux or not). Closing the lid still sleeps the Mac.
+# Needs: brew install tmux cloudflared
+# ---------------------------------------------------------------------------------------------
+SHARE_SESSION ?= ric-share
+SHARE_LOG     := $(ROOT)/.share-tunnel.log
+
+share: ## Share the app: tmux session with the app + a Cloudflare tunnel; prints the public link
+	@command -v tmux >/dev/null || { echo "tmux not found. Install it: brew install tmux"; exit 1; }
+	@command -v cloudflared >/dev/null || { echo "cloudflared not found. Install it: brew install cloudflared"; exit 1; }
+	@set -e; if tmux has-session -t $(SHARE_SESSION) 2>/dev/null; then \
+	  echo "Already sharing (tmux session '$(SHARE_SESSION)')."; $(MAKE) --no-print-directory share-url; exit 0; fi; \
+	: > $(SHARE_LOG); \
+	tmux new-session -d -s $(SHARE_SESSION) -n app -c $(ROOT) "caffeinate -ims $(MAKE) up"; \
+	tmux set-option -t $(SHARE_SESSION) remain-on-exit on >/dev/null; \
+	tmux new-window -t $(SHARE_SESSION) -n tunnel -c $(ROOT) \
+	  "until curl -sf $(UI) >/dev/null; do sleep 1; done; cloudflared tunnel --url $(UI) 2>&1 | tee $(SHARE_LOG)"; \
+	echo "Starting the app and the tunnel (about a minute on first start) ..."; \
+	for i in $$(seq 1 240); do grep -Eq 'https://[a-z0-9-]+\.trycloudflare\.com' $(SHARE_LOG) 2>/dev/null && break; sleep 1; done; \
+	$(MAKE) --no-print-directory share-url; \
+	printf "  Watch / stop:  tmux attach -t $(SHARE_SESSION)   (Ctrl-b d to detach)  |  make share-stop\n\n"
+
+share-url: ## Print the public link of a running `make share`
+	@url=$$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' $(SHARE_LOG) 2>/dev/null | tail -1); \
+	if [ -n "$$url" ]; then printf "\n  Public link  \033[1m$$url\033[0m\n\n"; \
+	else echo "No tunnel link yet. Check: tmux attach -t $(SHARE_SESSION)  (window 'tunnel')"; fi
+
+share-stop: ## Stop sharing: close the tunnel, the app and the tmux session
+	@tmux kill-session -t $(SHARE_SESSION) 2>/dev/null && echo "Tunnel closed." || echo "No share session running."
+	@$(MAKE) --no-print-directory stop
+	@: > $(SHARE_LOG)
 
 backend: ## Run only the backend (3 MCP servers, 4 A2A agents, API) in the foreground
 	cd $(BE) && uv run python scripts/run_backend.py
@@ -119,6 +153,13 @@ health: ## Call the API health endpoint
 
 chat: ## Ask a question from the terminal: make chat Q="..." USER_=laura.mitchell
 	cd $(BE) && uv run python scripts/chat_cli.py --user $(USER_) "$(Q)"
+
+eval: ## Regression eval vs the answer key, tracked in MLflow: make eval ARGS="--conversations CV03,CV13"
+	cd $(BE) && uv run python ../eval/run_regression.py $(ARGS)
+
+set-password: ## Set a user's sign-in password: make set-password U=platform.admin
+	@[ -n "$(U)" ] || { echo "Usage: make set-password U=<username>"; exit 1; }
+	cd $(BE) && uv run python scripts/set_password.py $(U)
 
 prompts: ## Register the generic agent prompts in the MLflow Prompt Registry (never overwrites UI edits)
 	cd $(BE) && uv run python scripts/register_prompts.py

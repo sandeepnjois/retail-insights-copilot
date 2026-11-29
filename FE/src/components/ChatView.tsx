@@ -2,17 +2,21 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, ApiError, streamTurn, uploadFile } from '../api'
 import { makeCompleter, type Vocabulary } from '../complete'
 import { MAX_FILES_PER_CHAT, MAX_UPLOAD_MB, kindOf, pendingState, type PendingFile } from '../files'
-import type { Block, ChartBlock, Conversation, Me, Message, Step, Upload } from '../types'
+import type { Block, ChartBlock, CitationBlock, Conversation, Credits, Me, Message, Step, Upload } from '../types'
 import { ChatFiles } from './ChatFiles'
 import { Composer } from './Composer'
+import { refillTime } from './Credits'
 import { AssistantMessage, UserMessage } from './MessageItem'
 import { Welcome } from './Welcome'
+import { WorkingIndicator } from './WorkingIndicator'
 
 interface LiveTurn {
   user: Message
   assistantId: string | null
   steps: Step[]
   charts: ChartBlock[]
+  sources: CitationBlock[]                 // rows of the live charts (sent with each chart event)
+  startedAt: number
   draft: string
   running: boolean
   error: string | null
@@ -21,7 +25,7 @@ interface LiveTurn {
 
 const PAGE = 20
 
-export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity, pick, onFilesChanged, onChatFiles }: {
+export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity, pick, onFilesChanged, onChatFiles, onCredits }: {
   me: Me
   conversationId: string | null
   title: string | null
@@ -31,6 +35,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   pick?: { upload: Upload; n: number } | null        // "Use in this chat" from the files library
   onFilesChanged?: () => void
   onChatFiles?: (conversationId: string, count: number) => void   // keeps the sidebar paperclip in sync
+  onCredits?: (credits: Credits) => void                           // balance after each turn
 }) {
   const [messages, setMessages] = useState<Message[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -187,7 +192,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     setPending((l) => l.filter((p) => pendingState(p) === 'failed'))
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
       content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
-    setLive({ user: temp, assistantId: null, steps: [], charts: [], draft: '', running: true, error: null, context: null })
+    setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], startedAt: Date.now(), draft: '',
+              running: true, error: null, context: null })
 
     let cid = conversationId
     let userMsg = temp                     // replaced by the persisted message on turn.started
@@ -216,7 +222,9 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             })
             break
           case 'chart':
-            setLive((l) => l && { ...l, charts: [...l.charts, data.chart] })
+            setLive((l) => l && { ...l, charts: [...l.charts, data.chart],
+                                  sources: [...l.sources, ...((data.sources ?? []) as CitationBlock[])
+                                    .filter((c) => !l.sources.some((x) => x.id === c.id))] })
             break
           case 'answer.delta':
             setLive((l) => l && { ...l, draft: l.draft + data.text })
@@ -245,6 +253,9 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
           case 'conversation.title':
             onTitle(data.conversation_id, data.title)
             break
+          case 'credits':
+            onCredits?.(data as Credits)
+            break
           case 'error':
             setLive((l) => l && { ...l, running: false, error: data.message })
             break
@@ -253,7 +264,9 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     } catch (e) {
       setSuggesting(false)
       const msg = e instanceof ApiError && e.status === 409 ? 'A reply is still being generated. Try again in a moment.'
+        : e instanceof ApiError && e.status === 402 ? e.message
         : `Couldn't send: ${(e as Error).message}`
+      if (e instanceof ApiError && e.status === 402) api.credits().then((c) => onCredits?.(c)).catch(() => {})
       setLive((l) => l && { ...l, running: false, error: msg })
       if (e instanceof ApiError && attachmentIds.length) setPending(keep)     // rejected: keep the files for a retry
     }
@@ -303,7 +316,11 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                 : <AssistantMessage
                     message={{ message_id: live.assistantId ?? 'pending', parent_message_id: null, role: 'assistant',
                                content: [], status: 'streaming', created_at: '' }}
-                    live={{ steps: live.steps, running: live.running, draft: live.draft, charts: live.charts }} />}
+                    live={{ steps: live.steps, running: live.running, draft: live.draft, charts: live.charts,
+                            sources: live.sources }} />}
+              {live.running && !live.error && (
+                <WorkingIndicator steps={live.steps} writing={!!live.draft} startedAt={live.startedAt} />
+              )}
             </>
           )}
           {notice && <div className="error-text center">{notice}</div>}
@@ -311,7 +328,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
       </div>
 
       <div className="composer-wrap">
-        <Composer onSend={send} disabled={!!live?.running} attachments={pending} onAttach={addFiles} onRemoveAttachment={removePending}
+        <Composer onSend={send} disabled={!!live?.running} attachments={pending}
+                  locked={me.credits.exhausted ? `You've used today's credits. They refill at ${refillTime(me.credits)}.` : null} onAttach={addFiles} onRemoveAttachment={removePending}
                   completer={completer} fill={fill}
                   placeholder={live?.running ? 'Working on your answer…'
                     : pending.length ? 'Ask about the attached files…' : 'Ask about sales, stock, labor, the SOPs, or attach files…'} />

@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import decimal
 import logging
+import re
 import sys
 import uuid
 from contextlib import asynccontextmanager
@@ -33,6 +34,19 @@ from retail_insights_copilot.security.scope import (HDR_PERSONA, HDR_USER, Inter
                                                     resolve_scope)
 
 log = logging.getLogger("mcp")
+
+_COMMAND = re.compile(
+    r"^\s*(?:to\s+)?(?:find|get|retrieve|fetch|pull|calculate|compute|show|list|query|select|determine|identify|"
+    r"count|sum|aggregate|return|obtain|look\s+up|check|compare|analy[sz]e|display|measure)\b\s*(?:the\s+)?",
+    re.I)
+
+
+def result_title(purpose: str) -> str:
+    """The title shown above a query's data card: a noun phrase, even when the model wrote a command
+    ("Find highest weekly sales ..." -> "Highest weekly sales ...")."""
+    t = " ".join(str(purpose or "").split()).rstrip(".")
+    t = _COMMAND.sub("", t, count=1) or t
+    return t[:1].upper() + t[1:] if t else "Query result"
 
 
 @dataclass

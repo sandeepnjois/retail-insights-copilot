@@ -75,6 +75,7 @@ retail-insights-copilot/
 │       ├── observability.py        # MLflow tracing across API, A2A agents and MCP servers
 │       └── rag/sops.py             # SOP chunking + embedding
 ├── FE/                             # React 19 + Vite + TypeScript chat UI
+├── eval/                           # question set + answer key, regression runner (make eval), LLM judge
 ├── infra/mlflow/                   # MLflow tracking server image (adds the Postgres driver)
 ├── scripts/                        # repo tooling: gen_db_docs.sh, erd/
 └── docker-compose.yml              # Postgres 17 + pgvector, Redis 7, MLflow 3.18, RustFS (S3-compatible)
@@ -87,6 +88,8 @@ make setup          # .env from .env.example (fill in secrets + LLM key), uv + n
 make infra db       # Postgres + Redis + MLflow, then load tenant data, SOP embeddings, RLS, the app schema,
                     #   and register the agent prompts in MLflow (make prompts)
 make up             # all backend services + UI  ->  http://localhost:5173   (Ctrl-C stops)
+make set-password U=platform.admin   # seeded users (incl. the admin) need a password to sign in
+make share          # public link for others to try it (Cloudflare tunnel, in tmux); make share-stop
 make status         # containers, service ports, API health
 make stop           # stop app processes        (make infra-down stops the containers)
 make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from the terminal
@@ -229,8 +232,9 @@ has Chart, Table and CSV views, plus PNG/SVG export.
 "Download CSV" in the sources panel exports exactly the rows the answer used, and "Preview rows" shows
 them inline.
 
-**Personas and sessions.** A landing page shows one tile per persona. District and store personas are
-visually distinct: district in indigo, store in green. In the sidebar, Pinned chats sit above Recent
+**Personas and sessions.** People sign in with email and password (see
+[Sign-in and daily credits](#sign-in-and-daily-credits)); their persona decides what they see. District and
+store personas are visually distinct: district in indigo, store in green. In the sidebar, Pinned chats sit above Recent
 (lazy-loaded). Each chat has a ⋮ menu with Pin/Unpin, Rename (inline) and Delete (with confirmation).
 
 **Typing assistance.**
@@ -264,7 +268,8 @@ policy. Each one gets an id (`[D1]`, `[S2]`) that the model cites inline. The UI
 chips that open the sources panel (tables, generated SQL, SOP excerpts). Citations are collected from
 tool results, never from the model's memory.
 
-**Security, in layers.** The API authenticates the user (dev: `X-User` header). Each service hop
+**Security, in layers.** The API authenticates the user from an HttpOnly session cookie (password sign-in;
+swap `current_user` for SSO/OIDC). Each service hop
 carries an internal bearer token, and the user id and persona travel as headers, never set by the LLM.
 The MCP server resolves the user's stores from `app.user_data_access` itself. Agent SQL then goes through
 four checks:
@@ -280,6 +285,11 @@ four checks:
   write. On a miss (expired or evicted), the window is rebuilt from `app.get_thread`.
 - **Coherence:** the cache records the leaf message it ends at. If a new message's parent differs
   (edit, regenerate, another device), the window is treated as stale and rehydrated.
+- **Follow-ups from earlier results:** each answer in the window keeps its sources: data rows (capped) and SOP or
+  file excerpts. The orchestrator lists them as citable ids in the `orchestrator_prior_data` prompt section.
+  A question the earlier results already answer (the highest week, a difference, the total of two results, a
+  threshold already quoted) is answered from them without new agent calls. `chart_earlier_data` charts earlier
+  data without querying it again. Reused sources appear under the answer marked "earlier in this chat".
 - **Concurrency:** a per-conversation Redis lock prevents two generations racing on one thread.
 - **Debug view:** `GET /api/conversations/{id}/context` shows what the next turn will see.
 
@@ -298,6 +308,45 @@ uv run python scripts/chat_cli.py --conversation <id> "Why, and what does the SO
 
 **Model.** `LLM_MODEL_ID` in `.env` (default `openai/gpt-4.1-mini`, via llmgateway.io).
 `openai/gpt-4.1` gave noticeably better root-cause analysis in testing, at higher cost.
+
+## Sign-in and daily credits
+
+**Accounts.** People sign in with email and password. The browser holds only an opaque HttpOnly cookie, and
+the server stores its SHA-256 (`app.auth_sessions`, 7-day sliding expiry). Passwords are scrypt hashes
+(`app.user_credentials`). Ten wrong passwords in a row lock the account for 15 minutes.
+- **Self sign-up** needs the invite code in `SIGNUP_CODE` (empty = closed) and asks only for name, email
+  and password.
+- **Roles to try.** After signing in, people pick a tile: one per seeded persona user (Daniel, Store
+  Manager S101; Priya, Store Manager S103; Laura, District Manager D10). They can switch at any time.
+  - Picking a role the first time creates that person's **workspace** for it: an `app.users` row named
+    `<account>~<profile>` with a copy of the profile's persona, data access and KPIs.
+  - Chats, files, row-level security and the audit all key on the workspace, so each person's chats stay
+    private. Every turn records who (the account) used which role (Usage tab: "Jane Doe ·
+    jane.doe~daniel.okafor · Store Manager"; the user filter includes an account's workspaces).
+  - Credits are per person, shared across all their workspaces.
+  - Admins can try roles too, with "Try the copilot" on the admin screen and "Admin" in the sidebar to go
+    back. Admins aren't metered.
+- **Admins** add accounts, reset passwords and change a person's allowance on the Users tab, which also
+  lists the roles each person has tried.
+- **Seeded users** (demo personas, `platform.admin`) have no password until you set one:
+  `make set-password U=<username>`.
+- **Local scripts** (`make chat`, the eval runner) sign in through the database with an unmetered session,
+  so they never use or hit anyone's credits. This only works where the app's database is reachable.
+
+**Daily credits.** Every LLM call made for a user is priced and charged to `app.usage_ledger`: the chat turn
+(the orchestrator and all agents), the follow-up suggestions and the chat title.
+- Price = tokens × `LLM_PRICING` (USD per 1M input/output tokens, per model). Credits = cost /
+  `USD_PER_CREDIT`.
+- The default is `CREDITS_PER_DAY=5` at $0.05 each, so **$0.25 a day**. On `gpt-4.1-mini` a typical question
+  costs about $0.008–0.01, so that's roughly 25–30 questions.
+- The day is the user's own (their time zone is taken at sign-up), and the allowance refills at their
+  midnight.
+- A question only starts when credit is left. A started answer always finishes, so the last one of the day
+  can take the balance slightly below zero. After that, chat and voice are refused (HTTP 402) until midnight.
+- Voice isn't priced, but it stops with the credits. Embeddings for search aren't priced either (fractions
+  of a cent). Platform admins aren't metered.
+- The sidebar shows what's left and when it refills, updated after every answer (`credits` SSE event,
+  `GET /api/me/credits`).
 
 ## Prompts and use-case context
 
@@ -413,7 +462,8 @@ Users attach their own files to a chat and ask about them alongside the governed
 
 ## Governance & agent observability
 
-A **Platform Admin** tile on the landing page opens the governance screen. Admin access is an
+Signing in as an admin (`make set-password U=platform.admin` first) opens the governance screen. Its tabs:
+Usage, Agent traces, and Users (accounts, today's credits, add user, reset password, per-user allowance). Admin access is an
 application *role* (`app.user_roles`, seeded from `data/security/app_roles.csv`), not a persona: an admin
 has no data scope and no chats. Every `/api/admin/*` route checks the `platform_admin` role.
 
@@ -472,3 +522,11 @@ the same Postgres, created on first start. `make mlflow` opens the UI. Traces co
 data rows and SQL, so put the server behind the same access controls as the database in any shared
 deployment.
 
+## Evaluation
+
+`make eval` runs the regression suite: 146 questions in 38 multi-turn conversations, asked as the three
+users. Each answer is graded against the answer key and the run is logged to MLflow with three headline
+metrics: `accuracy` (0-100), `latency_p50_s` and `cost_per_question_usd`. Each run gets its own MLflow
+experiment (`retail-insights-copilot-eval/<run name>`) holding the run and its chat-turn traces, so the app
+experiment keeps real usage only. The traces carry the eval assessments, and `failures.md` shows what went wrong for each failing question and at which stage. See
+[eval/README.md](eval/README.md).

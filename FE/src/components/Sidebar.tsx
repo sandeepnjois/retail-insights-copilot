@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { CreditsMeter } from './Credits'
 import type { Conversation, Me } from '../types'
 import { BackIcon, FilesIcon, HelpIcon, PaperclipIcon, PinIcon, PlusIcon, SidebarIcon } from './Icons'
 
@@ -130,7 +131,9 @@ export function Sidebar(props: {
   onPin: (c: Conversation) => void
   onRename: (c: Conversation, title: string) => void
   onDelete: (c: Conversation) => void
-  onSwitchPersona: () => void
+  onSignOut: () => void
+  onSwitchRole?: () => void          // back to the role tiles (accounts using a profile)
+  onAdmin?: () => void               // admins: back to the governance screen
   onHelp: () => void
   onFiles: () => void
   collapsed: boolean
@@ -159,8 +162,9 @@ export function Sidebar(props: {
   )
 
   const back = (
-    <button type="button" className="icon-btn back" onClick={props.onSwitchPersona} title="Back to profiles"
-            aria-label="Back to profiles"><BackIcon /></button>
+    <button type="button" className="icon-btn back" onClick={props.onSwitchRole ?? props.onSignOut}
+            title={props.onSwitchRole ? 'Switch role' : 'Sign out'} aria-label={props.onSwitchRole ? 'Switch role' : 'Sign out'}>
+      <BackIcon /></button>
   )
   const toggle = (
     <button type="button" className="icon-btn" onClick={props.onToggleCollapse}
@@ -230,11 +234,15 @@ export function Sidebar(props: {
         </div>
       </div>
 
+      <CreditsMeter credits={me.credits} />
       <div className="account">
         {avatar}
         <div className="account-who">
           <div className="account-name">{me.display_name}</div>
-          <div className="account-role">{me.personas[0]?.display_name}</div>
+          <div className="account-role">{me.personas[0]?.display_name}
+            {props.onAdmin && <> · <button type="button" className="link-btn" onClick={props.onAdmin}>Admin</button></>}
+            {' · '}<button type="button" className="link-btn" onClick={props.onSignOut}>Sign out</button>
+          </div>
         </div>
         {files}
         {help}

@@ -18,7 +18,7 @@ import time
 from datetime import date, timedelta
 
 from retail_insights_copilot.kpis import to_psycopg
-from retail_insights_copilot.mcp_servers.common import (Context, caller, jsonable, new_server, pools,
+from retail_insights_copilot.mcp_servers.common import (Context, caller, jsonable, new_server, pools, result_title,
                                                         scoped_query, serve, settings)
 from retail_insights_copilot.security.sql_guard import SqlRejected, check_sql
 
@@ -256,7 +256,9 @@ async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
 
     Args:
         sql: A single SELECT (CTEs allowed). Tables from get_data_catalog; unqualified or tenant.<table>.
-        purpose: One short sentence describing what this query answers (shown to the user).
+        purpose: A short title for the result, written as a noun phrase, e.g. 'Weekly units sold and
+            returned, SKU FW-1001 (weeks 27-39)'. Shown to the user above the data, so not a command
+            such as 'Find ...'.
     """
     scope = await caller(ctx)
     try:
@@ -274,7 +276,7 @@ async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
     return {
         "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
         "row_limit": settings().sql_row_limit,
-        "citation": {"kind": "sql", "title": purpose, "tables": checked.tables, "sql": checked.sql,
+        "citation": {"kind": "sql", "title": result_title(purpose), "tables": checked.tables, "sql": checked.sql,
                      "row_count": len(rows), "scope": list(scope.stores), "duration_ms": ms},
     }
 

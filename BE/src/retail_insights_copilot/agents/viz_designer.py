@@ -74,9 +74,10 @@ class VizExecutor(AgentExecutor):
                                                      "rows": len(s.get("rows", []))} for s in sources]},
                                 attributes={"agent": self.spec.key, "a2a.task_id": task.id}) as sp:
             try:
-                charts, trace, usage, prompt_ref = await self._run(context.get_user_input(), sources, meta,
-                                                                   updater, task.id)
-                text = f"{len(charts)} chart(s) designed." if charts else "No valid chart could be produced."
+                charts, trace, usage, prompt_ref, declined = await self._run(context.get_user_input(), sources, meta,
+                                                                             updater, task.id)
+                text = (f"{len(charts)} chart(s) designed." if charts
+                        else declined or "No valid chart could be produced.")
                 sp.set_outputs({"result": text, "charts": [{"title": c["title"], "spec": c["spec"]} for c in charts],
                                 "rejected_specs": sum(1 for x in trace if x["status"] == "error"), "usage": usage})
                 await updater.add_artifact([new_text_part(text), new_data_part(
@@ -191,7 +192,8 @@ class VizExecutor(AgentExecutor):
             out = await graph.ainvoke(
                 {"messages": [SystemMessage(system), HumanMessage(request)]},
                 {"recursion_limit": 20})
-            if not charts and not trace:      # replied without ever submitting: one explicit nudge
+            declined = _declined(out["messages"])
+            if not charts and not trace and not declined:   # replied without submitting or saying why: one nudge
                 out = await graph.ainvoke(
                     {"messages": [*out["messages"], HumanMessage("Design the chart now and submit it with submit_chart.")]},
                     {"recursion_limit": 12})
@@ -204,7 +206,14 @@ class VizExecutor(AgentExecutor):
                 usage["input_tokens"] += m.usage_metadata.get("input_tokens", 0)
                 usage["output_tokens"] += m.usage_metadata.get("output_tokens", 0)
                 usage["llm_calls"] += 1
-        return charts, trace, usage, prompt_ref
+        return charts, trace, usage, prompt_ref, _declined(out["messages"])
+
+
+def _declined(messages: list) -> str:
+    """The designer's "No chart needed: <reason>" reply, when it decided a chart doesn't help ('' otherwise)."""
+    last = next((m for m in reversed(messages) if isinstance(m, AIMessage) and not m.tool_calls), None)
+    text = (last.content if isinstance(last.content, str) else "") if last else ""
+    return text.strip() if text.strip().lower().startswith("no chart needed") else ""
 
 
 def _named(spec: dict):

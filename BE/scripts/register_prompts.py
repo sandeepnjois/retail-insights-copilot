@@ -27,6 +27,7 @@ PURPOSE = {
     "orchestrator": "Copilot orchestrator: persona framing, routing to specialist agents, citation and answer rules",
     "orchestrator_files": "Orchestrator: section added when the user attached files to the chat",
     "orchestrator_wrap_up": "Orchestrator: final-answer instruction when the agent loop hits its step limit",
+    "orchestrator_prior_data": "Orchestrator: sources from earlier answers in the chat, to answer follow-ups without new agent calls",
     "data_analyst": "Data Analyst agent: governed KPIs and read-only SQL over the organisation's database",
     "sop_advisor": "SOP / knowledge advisor agent: answers from the organisation's procedures with citations",
     "document_analyst": "Document Analyst agent: answers from files uploaded to the chat (text search + SQL)",

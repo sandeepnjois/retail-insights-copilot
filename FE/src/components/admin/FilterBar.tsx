@@ -1,4 +1,4 @@
-import type { AdminFilters, DevUser, TurnOnly } from '../../types'
+import type { AccountRow, AdminFilters, TurnOnly } from '../../types'
 import { PRESETS, presetOf, rangeFor } from './format'
 
 const SHOW: { id: TurnOnly; label: string }[] = [
@@ -8,10 +8,10 @@ const SHOW: { id: TurnOnly; label: string }[] = [
 
 /** One row of filters above the content: time range, user, persona (and, on the traces tab, which turns). */
 export function FilterBar({ value, onChange, users, showOnly }: {
-  value: AdminFilters; onChange: (f: AdminFilters) => void; users: DevUser[]; showOnly: boolean
+  value: AdminFilters; onChange: (f: AdminFilters) => void; users: AccountRow[]; showOnly: boolean
 }) {
   const preset = presetOf(value.from, value.to)
-  const personas = [...new Map(users.map((u) => [u.persona_code, u.persona_name])).entries()]
+  const personas = [...new Map(users.filter((u) => u.persona_code).map((u) => [u.persona_code!, u.persona_name ?? ''])).entries()]
   const set = (p: Partial<AdminFilters>) => onChange({ ...value, ...p })
   return (
     <div className="filter-bar" role="search">

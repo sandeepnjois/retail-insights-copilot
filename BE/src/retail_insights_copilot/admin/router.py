@@ -1,6 +1,9 @@
 """Admin / governance API. Every /api/admin route requires the platform_admin role.
 
-  GET /api/admins                      admin identities for the landing page (dev login, like /api/users)
+  GET /api/admin/users                 every account: persona, data scope, sign-in status, credits used today
+  POST /api/admin/users                add an account (no invite code needed); they sign in with the given password
+  POST /api/admin/users/{u}/password   set a new password (signs the user out everywhere)
+  PATCH /api/admin/users/{u}           daily credit allowance for one user (null = the default)
   GET /api/admin/overview              usage dashboard: totals, turns per day, per user, per agent/tool
   GET /api/admin/turns                 chat turns (newest first, keyset-paginated) with their trace ids
   GET /api/admin/turns/{message_id}    one turn: question, answer, sources, tool-call audit + MLflow trace
@@ -18,8 +21,10 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 from retail_insights_copilot import observability as obs
+from retail_insights_copilot.accounts.repository import AccountError
 from retail_insights_copilot.admin.repository import ADMIN_ROLE, AdminRepository, TurnFilter
 from retail_insights_copilot.prompts.registry import bundled_names, registry, variables_of
 
@@ -52,10 +57,51 @@ def turn_filter(date_from: Annotated[date | None, Query(alias="from")] = None,
 Filter = Annotated[TurnFilter, Depends(turn_filter)]
 
 
-@router.get("/admins")
-async def admins(request: Request) -> list[dict]:
-    """Dev login: the admin identities you can sign in as."""
-    return await admin_repo(request).list_admins()
+class NewUser(BaseModel):
+    display_name: str = Field(max_length=120)
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+    timezone: str = Field("", max_length=60)
+
+
+class NewPassword(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class UserPatch(BaseModel):
+    daily_credit_limit: float | None = Field(default=None, ge=0, le=10_000)
+
+
+@router.get("/admin/users")
+async def users(request: Request, _: Admin) -> list[dict]:
+    return await request.app.state.accounts.list_users()
+
+
+@router.post("/admin/users", status_code=201)
+async def add_user(request: Request, _: Admin, body: NewUser) -> dict:
+    try:
+        return await request.app.state.accounts.create_user(
+            display_name=body.display_name, email=body.email, password=body.password, tz=body.timezone,
+            created_via="admin")
+    except AccountError as e:
+        raise HTTPException(e.status, e.message) from e
+
+
+@router.post("/admin/users/{username}/password", status_code=204)
+async def reset_password(request: Request, _: Admin, username: str, body: NewPassword) -> None:
+    try:
+        await request.app.state.accounts.set_password(username, body.password)
+    except AccountError as e:
+        raise HTTPException(e.status, e.message) from e
+
+
+@router.patch("/admin/users/{username}", status_code=204)
+async def patch_user(request: Request, _: Admin, username: str, body: UserPatch) -> None:
+    async with request.app.state.pool.connection() as conn:
+        r = await conn.execute("UPDATE app.users SET daily_credit_limit = %s WHERE username = %s AND account_user_id IS NULL",
+                               (body.daily_credit_limit, username))
+    if r.rowcount == 0:
+        raise HTTPException(404, "User not found.")
 
 
 @router.get("/admin/overview")

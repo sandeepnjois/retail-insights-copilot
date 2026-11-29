@@ -21,6 +21,11 @@ trace id. The trace id is saved on the assistant message (`metadata.trace_id`), 
 screen can go from any answer to its trace, and 👍/👎 feedback is attached to the trace as an
 assessment for evaluation.
 
+Eval runs send their turns' traces to their own experiment: the API starts the root span with
+`experiment_id` (only for experiments tagged eval_type=regression, see `eval_experiment`), and the id
+travels with the trace context (`mlflow_experiment_id` next to `traceparent`) so the A2A agents and MCP
+servers export their spans to the same experiment. Everything else goes to MLFLOW_EXPERIMENT.
+
 Tracing is optional. If MLFLOW_TRACKING_URI is unset or the server is unreachable at startup,
 every helper here is a no-op and the app behaves exactly as before.
 """
@@ -31,6 +36,8 @@ import logging
 import threading
 import urllib.request
 from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 from typing import Any
 
 from retail_insights_copilot.config import settings
@@ -40,6 +47,8 @@ log = logging.getLogger("observability")
 _enabled = False
 _experiment_id: str | None = None
 _service = ""
+_trace_experiment: ContextVar[str | None] = ContextVar("trace_experiment", default=None)   # non-default destination
+EXPERIMENT_KEY = "mlflow_experiment_id"     # carrier key next to `traceparent`
 
 
 class _NoSpan:
@@ -96,17 +105,44 @@ def init_tracing(service: str) -> bool:
 
 # -- spans --------------------------------------------------------------------------------------
 @contextmanager
-def span(name: str, span_type: str = "UNKNOWN", inputs: Any = None, attributes: dict | None = None):
-    """A child of the active span (or a new trace if there is none)."""
+def span(name: str, span_type: str = "UNKNOWN", inputs: Any = None, attributes: dict | None = None,
+         experiment_id: str | None = None):
+    """A child of the active span (or a new trace if there is none). `experiment_id` sends a new trace (root
+    span only) and every span other services add to it to that experiment instead of MLFLOW_EXPERIMENT."""
     if not _enabled:
         yield NO_SPAN
         return
     import mlflow
 
-    with mlflow.start_span(name, span_type=span_type, attributes={"service": _service, **(attributes or {})}) as sp:
-        if inputs is not None:
-            sp.set_inputs(inputs)
-        yield sp
+    kwargs = {}
+    if experiment_id:
+        from mlflow.entities.trace_location import MlflowExperimentLocation
+        kwargs["trace_destination"] = MlflowExperimentLocation(experiment_id)
+    token = _trace_experiment.set(experiment_id) if experiment_id else None
+    try:
+        with mlflow.start_span(name, span_type=span_type, attributes={"service": _service, **(attributes or {})},
+                               **kwargs) as sp:
+            if inputs is not None:
+                sp.set_inputs(inputs)
+            yield sp
+    finally:
+        if token is not None:
+            _trace_experiment.reset(token)
+
+
+@lru_cache(maxsize=256)
+def eval_experiment(experiment_id: str | None) -> str | None:
+    """`experiment_id` if it names an eval experiment (tag eval_type=regression), else None - so a request
+    header can't send traces anywhere else. Blocking (HTTP to MLflow); call it in a thread."""
+    if not _enabled or not experiment_id or not str(experiment_id).isdigit():
+        return None
+    from mlflow import MlflowClient
+
+    try:
+        exp = MlflowClient().get_experiment(str(experiment_id))
+    except Exception:  # noqa: BLE001
+        return None
+    return exp.experiment_id if exp.lifecycle_stage == "active" and exp.tags.get("eval_type") == "regression" else None
 
 
 def _chat_message(m) -> dict:
@@ -161,10 +197,31 @@ class _LlmHandle:
 
 async def ainvoke_llm(model, messages: list, agent: str, tools: list | None = None):
     """`model.ainvoke(messages)` as a CHAT_MODEL span (inputs, output, tool calls, token usage)."""
+    from retail_insights_copilot.llm import repair_tool_names
+
+    names = {getattr(t, "name", None) or (t.get("name") if isinstance(t, dict) else None) for t in tools or []}
     with llm_span(agent, messages, tools) as h:
-        out = await model.ainvoke(messages)
+        out = repair_tool_names(await model.ainvoke(messages), names - {None})
         h.record(out)
         return out
+
+
+async def acomplete(client, agent: str, **kwargs):
+    """`client.chat.completions.create(**kwargs)` (OpenAI SDK) as a CHAT_MODEL span with the model actually used
+    and its token usage - so side calls (titles, suggestions) count in the turn's tokens and cost too."""
+    if not _enabled:
+        return await client.chat.completions.create(**kwargs)
+    from mlflow.tracing.constant import SpanAttributeKey
+
+    with span(f"{agent} · LLM", "CHAT_MODEL", inputs={"messages": kwargs.get("messages", [])},
+              attributes={SpanAttributeKey.MODEL: kwargs.get("model"), "agent": agent}) as sp:
+        r = await client.chat.completions.create(**kwargs)
+        sp.set_outputs({"role": "assistant", "content": r.choices[0].message.content if r.choices else None})
+        if u := getattr(r, "usage", None):
+            sp.set_attribute(SpanAttributeKey.CHAT_USAGE, {"input_tokens": u.prompt_tokens or 0,
+                                                           "output_tokens": u.completion_tokens or 0,
+                                                           "total_tokens": u.total_tokens or 0})
+        return r
 
 
 def fail(sp, error: BaseException) -> None:
@@ -241,7 +298,10 @@ def propagation_headers() -> dict[str, str]:
 
     if mlflow.get_current_active_span() is None:
         return {}
-    return get_tracing_context_headers_for_http_request()
+    headers = get_tracing_context_headers_for_http_request()
+    if exp := _trace_experiment.get():
+        headers[EXPERIMENT_KEY] = exp
+    return headers
 
 
 # MLflow's own set_tracing_context_from_http_request_headers registers a placeholder for the remote
@@ -254,8 +314,9 @@ _remote_refs: dict[int, int] = {}
 _remote_lock = threading.Lock()
 
 
-def _acquire_remote(otel_trace_id: int) -> bool:
+def _acquire_remote(otel_trace_id: int, experiment_id: str | None = None) -> bool:
     from mlflow.entities.trace_info import TraceInfo, TraceState
+    from mlflow.entities.trace_location import TraceLocation
     from mlflow.tracing.trace_manager import InMemoryTraceManager
     from mlflow.tracing.utils import generate_mlflow_trace_id_from_otel_trace_id
 
@@ -267,7 +328,9 @@ def _acquire_remote(otel_trace_id: int) -> bool:
             with manager.get_trace(trace_id) as existing:
                 if existing is not None and not existing.is_remote_trace:
                     return False          # the trace started in this very process: nothing to manage
-            manager.register_trace(otel_trace_id, TraceInfo(trace_id=trace_id, trace_location=None,
+            # the experiment the exporter sends these spans to (None = this process's MLFLOW_EXPERIMENT)
+            location = TraceLocation.from_experiment_id(experiment_id) if experiment_id else None
+            manager.register_trace(otel_trace_id, TraceInfo(trace_id=trace_id, trace_location=location,
                                                             request_time=None, state=TraceState.IN_PROGRESS),
                                    is_remote_trace=True)
         _remote_refs[otel_trace_id] = n + 1
@@ -302,11 +365,15 @@ def continue_trace(carrier: dict | None, name: str, span_type: str = "UNKNOWN", 
 
     token = get_context_api().attach(TraceContextTextMapPropagator().extract({"traceparent": traceparent}))
     otel_trace_id = get_current_otel_span().get_span_context().trace_id
-    managed = _acquire_remote(otel_trace_id)
+    experiment = str((carrier or {}).get(EXPERIMENT_KEY) or "") or None
+    managed = _acquire_remote(otel_trace_id, experiment)
+    exp_token = _trace_experiment.set(experiment) if experiment else None   # pass it on (agent -> MCP)
     try:
         with span(name, span_type, inputs, attributes) as sp:
             yield sp
     finally:
+        if exp_token is not None:
+            _trace_experiment.reset(exp_token)
         try:
             provider.get().force_flush()   # hand ended spans to the exporter while the trace is registered
         except Exception as e:  # noqa: BLE001

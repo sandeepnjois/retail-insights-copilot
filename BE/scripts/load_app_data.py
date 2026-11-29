@@ -149,8 +149,10 @@ def seed(conn: psycopg.Connection) -> dict:
         cur.execute("DELETE FROM app.persona_kpis WHERE persona_id = %s", (pid,))
         primary = [k["id"] for k in catalog["kpis"] if k["persona"] == code]
         drivers = ps.get("driver_kpis", {}).get(code, [])
-        cur.executemany("INSERT INTO app.persona_kpis VALUES (%s, %s, %s, %s)",
-                        [(pid, kpi_ids[c], role, i + 1)
+        pinned = set(ps.get("pinned_kpis", {}).get(code, []))
+        cur.executemany("""INSERT INTO app.persona_kpis (persona_id, kpi_id, kpi_role, display_order, is_pinned)
+                           VALUES (%s, %s, %s, %s, %s)""",
+                        [(pid, kpi_ids[c], role, i + 1, c in pinned)
                          for i, (c, role) in enumerate([(c, "primary") for c in primary] +
                                                        [(c, "driver") for c in drivers])])
 

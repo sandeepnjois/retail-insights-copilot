@@ -1,7 +1,9 @@
 """Typing assistance for the chat composer.
 
-  follow_ups()   after each answer: 1-3 next questions the user is likely to ask, grounded in what this
-                 assistant can actually answer (the persona's data, knowledge sources, the chat's files).
+  follow_ups()   after a substantive answer (one built from data, SOPs or files; the caller decides): 0-3 next
+                 questions that move the user's own line of inquiry forward (it sees their earlier questions),
+                 grounded in what this assistant can actually answer (the persona's data, knowledge sources,
+                 the chat's files).
                  Prompt: `<namespace>.follow_ups` (registry), filled from the session context. Saved on the
                  assistant message (metadata.suggestions) and streamed as a `suggestions` SSE event.
   vocabulary()   terms and past questions for inline completion while typing. The browser completes
@@ -18,6 +20,7 @@ import re
 
 from psycopg_pool import AsyncConnectionPool
 
+from retail_insights_copilot import observability as obs
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.llm import async_openai_client
 from retail_insights_copilot.prompts.registry import registry
@@ -54,19 +57,26 @@ def parse_questions(raw: str) -> list[str]:
     return out[:3]
 
 
-async def follow_ups(*, session: dict, question: str, answer: str,
-                     documents: list[dict]) -> tuple[list[str], dict | None]:
-    """(questions, prompt ref). `session` is the user's session context."""
+async def follow_ups(*, session: dict, question: str, answer: str, documents: list[dict],
+                     earlier: list[str] = (), on_usage=None) -> tuple[list[str], dict | None]:
+    """(questions, prompt ref). `session` is the user's session context; `earlier` the user's previous questions
+    in this chat, oldest first. `on_usage(model, input_tokens, output_tokens)` is awaited with the call's token
+    usage (daily credits)."""
     files = (f", and the files the user attached to this chat: {', '.join(d['filename'] for d in documents)}"
              if documents else "")
+    thread = ("Earlier questions in this chat (oldest first):\n" + "\n".join(f"- {q[:200]}" for q in earlier) + "\n\n"
+              if earlier else "")
     try:
         prompt = await registry().aget("follow_ups")
         system = prompt.render(prompt_vars(session, "follow_ups", files_note=files))
-        r = await async_openai_client().chat.completions.create(
-            model=settings().suggest_model, max_tokens=220, temperature=0.3,
-            response_format={"type": "json_object"},
+        r = await obs.acomplete(
+            # No response_format: JSON mode is OpenAI-only (Anthropic models behind the gateway reject it), and
+            # parse_questions accepts JSON, fenced JSON or one question per line.
+            async_openai_client(), "Follow-ups", model=settings().suggest_model, max_tokens=220, temperature=0.3,
             messages=[{"role": "system", "content": system},
-                      {"role": "user", "content": f"Question: {question}\n\nAnswer:\n{answer[:3000]}"}])
+                      {"role": "user", "content": thread + f"Question: {question}\n\nAnswer:\n{answer[:3000]}"}])
+        if on_usage and (u := getattr(r, "usage", None)):
+            await on_usage(settings().suggest_model, u.prompt_tokens or 0, u.completion_tokens or 0)
         qs = parse_questions(r.choices[0].message.content or "")
     except Exception as e:  # noqa: BLE001 - suggestions are optional
         log.warning("follow-up suggestions failed: %s", e)

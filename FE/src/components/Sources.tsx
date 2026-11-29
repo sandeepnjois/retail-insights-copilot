@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { downloadCsv, slug } from '../csv'
 import type { CitationBlock } from '../types'
 import { AGENT_NAMES } from './AgentActivity'
+import { DataTable } from './DataTable'
 import { DownloadIcon, TableIcon } from './Icons'
 
 /** Where the answer came from: tenant tables / governed KPIs (D#), SOP sections (S#) and the user's files (U#). */
@@ -13,6 +14,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
 }) {
   const refs = useRef<Record<string, HTMLLIElement | null>>({})
   const [preview, setPreview] = useState<string | null>(null)
+  const [showAll, setShowAll] = useState(false)
   useEffect(() => {
     if (open && highlight) refs.current[highlight]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [open, highlight])
@@ -20,6 +22,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
 
   const cited = citations.filter((c) => c.cited !== false)
   const shown = cited.length ? cited : citations
+  const others = citations.filter((c) => !shown.includes(c))
   const tables = [...new Set(shown.filter((c) => c.kind !== 'doc_sql').flatMap((c) => c.tables ?? []))]
   const sops = [...new Set(shown.map((c) => c.sop_id ?? c.source).filter(Boolean))]
   const files = [...new Set(shown.flatMap((c) => (c.kind === 'doc' ? [c.filename] : c.kind === 'doc_sql' ? c.files ?? [] : [])))]
@@ -35,7 +38,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
       </button>
       {open && (
         <ul className="source-list">
-          {citations.map((c, i) => {
+          {(showAll ? [...shown, ...others] : shown).map((c, i) => {
             const id = c.id ?? `${c.source}-${i}`
             const isSop = c.kind === 'sop' || !!c.source
             const isDoc = c.kind === 'doc'
@@ -46,6 +49,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
                   {c.id && <span className={`cite cite-${c.id[0]}`}>{c.id}</span>}
                   <span className="source-title">{(c.title ?? `${c.source} Section ${c.section}`).replace(/§\s?/g, 'Section ')}</span>
                   {c.agent && <span className="muted small">via {AGENT_NAMES[c.agent] ?? c.agent}</span>}
+                  {c.reused && <span className="pill pill-reused" title="This answer reused a source from earlier in the conversation; no new query was run.">earlier in this chat</span>}
                 </div>
                 {isDoc ? (
                   <>
@@ -81,25 +85,19 @@ export function Sources({ citations, open, setOpen, highlight }: {
                         )}
                       </div>
                     )}
-                    {preview === id && c.result && (
-                      <div className="table-wrap preview">
-                        <table>
-                          <thead><tr>{c.result.columns.map((k) => <th key={k}>{k}</th>)}</tr></thead>
-                          <tbody>
-                            {c.result.rows.slice(0, 25).map((r, i) => (
-                              <tr key={i}>{c.result!.columns.map((k) => <td key={k}>{r[k] == null ? '' : String(r[k])}</td>)}</tr>
-                            ))}
-                          </tbody>
-                        </table>
-                        {c.result.rows.length > 25 && <div className="muted small pad">Showing 25 of {c.result.rows.length} rows; download the CSV for all.</div>}
-                      </div>
-                    )}
+                    {preview === id && c.result && <DataTable columns={c.result.columns} rows={c.result.rows} />}
                   </>
                 )}
               </li>
             )
           })}
         </ul>
+      )}
+      {open && others.length > 0 && (
+        <button type="button" className="link-btn sources-more" onClick={() => setShowAll(!showAll)}>
+          {showAll ? 'Hide the other sources'
+            : `Show ${others.length} more source${others.length === 1 ? '' : 's'} the agents checked but the answer doesn't cite`}
+        </button>
       )}
     </div>
   )

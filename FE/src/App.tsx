@@ -1,20 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
-import { adminApi, api, getUser, setUser } from './api'
+import { api, authApi, UNAUTHORIZED } from './api'
 import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
 import { HelpPanel } from './components/HelpPanel'
-import { Landing } from './components/Landing'
 import { LibraryPanel } from './components/LibraryPanel'
+import { ProfilePicker } from './components/ProfilePicker'
+import { SignIn } from './components/SignIn'
 import { Sidebar } from './components/Sidebar'
-import type { AdminUser, Conversation, DevUser, Me, Upload } from './types'
+import type { Conversation, Me, Upload, Whoami } from './types'
 
 const byRecency = (a: Conversation, b: Conversation) =>
   (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)
 
 export default function App() {
-  const [users, setUsers] = useState<DevUser[] | null>(null)
-  const [admins, setAdmins] = useState<AdminUser[] | null>(null)
-  const [user, setUserState] = useState(getUser())
+  const [who, setWho] = useState<Whoami | null | undefined>(undefined)   // undefined = checking the session
   const [me, setMe] = useState<Me | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -38,12 +37,15 @@ export default function App() {
     return !c
   })
 
+  // Is there a signed-in session (HttpOnly cookie)? Any later 401 (expired session) returns to sign-in.
   useEffect(() => {
-    Promise.all([api.users(), adminApi.admins().catch(() => [] as AdminUser[])]).then(([u, a]) => {
-      setUsers(u); setAdmins(a)
-      const known = [...u.map((x) => x.username), ...a.map((x) => x.username)]
-      if (getUser() && !known.includes(getUser())) { setUser(''); setUserState('') }
-    }).catch(() => setError('Cannot reach the API. Start the backend: cd BE && uv run python scripts/run_backend.py'))
+    authApi.whoami().then(setWho).catch((e) => {
+      if (e.status === 401) setWho(null)
+      else setError('Cannot reach the API. Start the backend: cd BE && uv run python scripts/run_backend.py')
+    })
+    const out = () => { setWho(null); setMe(null) }
+    window.addEventListener(UNAUTHORIZED, out)
+    return () => window.removeEventListener(UNAUTHORIZED, out)
   }, [])
 
   const loadMore = useCallback(async (reset = false) => {
@@ -56,22 +58,33 @@ export default function App() {
     } finally { setLoadingConvs(false) }
   }, [cursor])
 
-  const admin = admins?.find((a) => a.username === user) ?? null
+  // Admins choose between the governance screen and trying the copilot like everyone else.
+  const [adminView, setAdminView] = useState<'admin' | 'chat' | null>(null)
+  const isAdmin = !!who?.roles.includes('platform_admin')
+  const mode = adminView ?? (who?.acting ? 'chat' : 'admin')
+  const showAdmin = isAdmin && mode === 'admin'
+  // A chat needs a persona: the profile the account is using, or a seeded user's own
+  const chatting = !!who && !showAdmin && (!!who.acting || who.has_persona)
+  const user = chatting ? `${who!.username}|${who!.acting?.profile ?? ''}` : ''     // changes on every role switch
 
-  // (Re)load identity + sessions whenever the signed-in persona changes (admins have no chat sessions)
+  // (Re)load identity + sessions whenever the account starts or switches a role
   useEffect(() => {
-    if (!user || admins === null || admins.some((a) => a.username === user)) return
+    if (!chatting) return
     setMe(null); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
     api.startSession().then(setMe).catch((e) => setError(e.message))
     api.conversations(null, 50, true).then((p) => setPinned(p.items)).catch(() => setPinned([]))
     loadMore(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, admins])
+  }, [user])
 
-  const enter = (u: string) => { setUser(u); setUserState(u) }
   const signOut = () => {
-    if (me) api.endSession().catch(() => { /* the context expires on its own */ })
-    setUser(''); setUserState(''); setMe(null); setActiveId(null)
+    authApi.logout().catch(() => { /* the cookie is cleared or expires anyway */ })
+    setWho(null); setMe(null); setActiveId(null); setRecent([]); setPinned([]); setAdminView(null)
+  }
+  // Back to the role tiles (the account keeps every workspace and its chats)
+  const switchRole = () => {
+    setMe(null); setActiveId(null); setRecent([]); setPinned([])
+    authApi.useProfile(null).then(setWho).catch((e) => setError(e.message))
   }
   const all = [...pinned, ...recent]
   const active = all.find((c) => c.conversation_id === activeId)
@@ -81,9 +94,11 @@ export default function App() {
   }
 
   if (error) return <div className="fatal"><h2>Retail Insights Copilot</h2><p>{error}</p></div>
-  if (!users || !admins) return <div className="fatal muted">Loading…</div>
-  if (!user) return <Landing users={users} admins={admins} onEnter={enter} />
-  if (admin) return <AdminView admin={admin} onSignOut={signOut} />
+  if (who === undefined) return <div className="fatal muted">Loading…</div>
+  if (!who) return <SignIn onSignedIn={setWho} />
+  if (showAdmin) return <AdminView admin={who} onSignOut={signOut} onTryCopilot={() => setAdminView('chat')} />
+  if (!chatting) return <ProfilePicker who={who} onPicked={setWho} onSignOut={signOut}
+                                       onAdmin={isAdmin ? () => setAdminView('admin') : undefined} />
   if (!me) return <div className="fatal muted">Loading…</div>
 
   return (
@@ -91,7 +106,9 @@ export default function App() {
       <Sidebar
         me={me} pinned={pinned} recent={recent} hasMore={hasMore} loading={loadingConvs}
         loadMore={() => loadMore()} activeId={activeId} onSelect={setActiveId} onNew={() => setActiveId(null)}
-        onSwitchPersona={signOut}
+        onSignOut={signOut}
+        onSwitchRole={who.acting ? switchRole : undefined}
+        onAdmin={isAdmin ? () => { setAdminView('admin'); setActiveId(null) } : undefined}
         onHelp={() => setHelpOpen(true)}
         onFiles={() => setFilesOpen(true)}
         collapsed={collapsed}
@@ -128,6 +145,7 @@ export default function App() {
         pick={pick}
         onFilesChanged={() => setFilesVersion((v) => v + 1)}
         onChatFiles={(id, n) => { if ((all.find((c) => c.conversation_id === id)?.file_count ?? 0) !== n) patch(id, { file_count: n }) }}
+        onCredits={(credits) => setMe((m) => m && { ...m, credits })}
       />
       {helpOpen && <HelpPanel me={me} onClose={() => setHelpOpen(false)} />}
       {filesOpen && (

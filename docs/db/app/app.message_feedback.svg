@@ -105,54 +105,69 @@
 <!-- app.users -->
 <g id="node3" class="node">
 <title>app.users</title>
-<polygon fill="#efefef" stroke="none" points="1093.76,-474.4 1093.76,-520.4 1910.9,-520.4 1910.9,-474.4 1093.76,-474.4"/>
-<polygon fill="none" stroke="black" points="1093.76,-474.4 1093.76,-520.4 1910.9,-520.4 1910.9,-474.4 1093.76,-474.4"/>
-<text text-anchor="start" x="1406.34" y="-498.2" font-family="Arial Bold" font-size="18.00">app.users</text>
-<text text-anchor="start" x="1473.83" y="-498.2" font-family="Arial" font-size="14.00">    </text>
-<text text-anchor="start" x="1504.94" y="-498.2" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
-<text text-anchor="start" x="1100.76" y="-483.8" font-family="Arial" font-size="14.00" fill="#333333">Application users. employee_id links to the tenant HR record; it is a soft reference because tenant data is reloaded independently.</text>
+<polygon fill="#efefef" stroke="none" points="1093.76,-536 1093.76,-582 1910.9,-582 1910.9,-536 1093.76,-536"/>
+<polygon fill="none" stroke="black" points="1093.76,-536 1093.76,-582 1910.9,-582 1910.9,-536 1093.76,-536"/>
+<text text-anchor="start" x="1406.34" y="-559.8" font-family="Arial Bold" font-size="18.00">app.users</text>
+<text text-anchor="start" x="1473.83" y="-559.8" font-family="Arial" font-size="14.00">    </text>
+<text text-anchor="start" x="1504.94" y="-559.8" font-family="Arial" font-size="14.00" fill="#666666">[BASE TABLE]</text>
+<text text-anchor="start" x="1100.76" y="-545.4" font-family="Arial" font-size="14.00" fill="#333333">Application users. employee_id links to the tenant HR record; it is a soft reference because tenant data is reloaded independently.</text>
+<polygon fill="none" stroke="black" points="1093.76,-505.2 1093.76,-536 1910.9,-536 1910.9,-505.2 1093.76,-505.2"/>
+<text text-anchor="start" x="1100.76" y="-517.4" font-family="Arial" font-size="14.00">user_id </text>
+<text text-anchor="start" x="1150.56" y="-517.4" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<polygon fill="none" stroke="black" points="1093.76,-474.4 1093.76,-505.2 1910.9,-505.2 1910.9,-474.4 1093.76,-474.4"/>
+<text text-anchor="start" x="1100.76" y="-486.6" font-family="Arial" font-size="14.00">tenant_id </text>
+<text text-anchor="start" x="1162.25" y="-486.6" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
 <polygon fill="none" stroke="black" points="1093.76,-443.6 1093.76,-474.4 1910.9,-474.4 1910.9,-443.6 1093.76,-443.6"/>
-<text text-anchor="start" x="1100.76" y="-455.8" font-family="Arial" font-size="14.00">user_id </text>
-<text text-anchor="start" x="1150.56" y="-455.8" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<text text-anchor="start" x="1100.76" y="-455.8" font-family="Arial" font-size="14.00">username </text>
+<text text-anchor="start" x="1166.9" y="-455.8" font-family="Arial" font-size="14.00" fill="#666666">[varchar(60)]</text>
 <polygon fill="none" stroke="black" points="1093.76,-412.8 1093.76,-443.6 1910.9,-443.6 1910.9,-412.8 1093.76,-412.8"/>
-<text text-anchor="start" x="1100.76" y="-425" font-family="Arial" font-size="14.00">tenant_id </text>
-<text text-anchor="start" x="1162.25" y="-425" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<text text-anchor="start" x="1100.76" y="-425" font-family="Arial" font-size="14.00">email </text>
+<text text-anchor="start" x="1138.1" y="-425" font-family="Arial" font-size="14.00" fill="#666666">[varchar(254)]</text>
 <polygon fill="none" stroke="black" points="1093.76,-382 1093.76,-412.8 1910.9,-412.8 1910.9,-382 1093.76,-382"/>
-<text text-anchor="start" x="1100.76" y="-394.2" font-family="Arial" font-size="14.00">username </text>
-<text text-anchor="start" x="1166.9" y="-394.2" font-family="Arial" font-size="14.00" fill="#666666">[varchar(60)]</text>
+<text text-anchor="start" x="1100.76" y="-394.2" font-family="Arial" font-size="14.00">display_name </text>
+<text text-anchor="start" x="1191.03" y="-394.2" font-family="Arial" font-size="14.00" fill="#666666">[varchar(120)]</text>
 <polygon fill="none" stroke="black" points="1093.76,-351.2 1093.76,-382 1910.9,-382 1910.9,-351.2 1093.76,-351.2"/>
-<text text-anchor="start" x="1100.76" y="-363.4" font-family="Arial" font-size="14.00">email </text>
-<text text-anchor="start" x="1138.1" y="-363.4" font-family="Arial" font-size="14.00" fill="#666666">[varchar(254)]</text>
+<text text-anchor="start" x="1100.76" y="-363.4" font-family="Arial" font-size="14.00">employee_id </text>
+<text text-anchor="start" x="1184.03" y="-363.4" font-family="Arial" font-size="14.00" fill="#666666">[varchar(10)]</text>
 <polygon fill="none" stroke="black" points="1093.76,-320.4 1093.76,-351.2 1910.9,-351.2 1910.9,-320.4 1093.76,-320.4"/>
-<text text-anchor="start" x="1100.76" y="-332.6" font-family="Arial" font-size="14.00">display_name </text>
-<text text-anchor="start" x="1191.03" y="-332.6" font-family="Arial" font-size="14.00" fill="#666666">[varchar(120)]</text>
+<text text-anchor="start" x="1100.76" y="-332.6" font-family="Arial" font-size="14.00">timezone </text>
+<text text-anchor="start" x="1161.45" y="-332.6" font-family="Arial" font-size="14.00" fill="#666666">[varchar(50)]</text>
 <polygon fill="none" stroke="black" points="1093.76,-289.6 1093.76,-320.4 1910.9,-320.4 1910.9,-289.6 1093.76,-289.6"/>
-<text text-anchor="start" x="1100.76" y="-301.8" font-family="Arial" font-size="14.00">employee_id </text>
-<text text-anchor="start" x="1184.03" y="-301.8" font-family="Arial" font-size="14.00" fill="#666666">[varchar(10)]</text>
+<text text-anchor="start" x="1100.76" y="-301.8" font-family="Arial" font-size="14.00">locale </text>
+<text text-anchor="start" x="1141.22" y="-301.8" font-family="Arial" font-size="14.00" fill="#666666">[varchar(10)]</text>
 <polygon fill="none" stroke="black" points="1093.76,-258.8 1093.76,-289.6 1910.9,-289.6 1910.9,-258.8 1093.76,-258.8"/>
-<text text-anchor="start" x="1100.76" y="-271" font-family="Arial" font-size="14.00">timezone </text>
-<text text-anchor="start" x="1161.45" y="-271" font-family="Arial" font-size="14.00" fill="#666666">[varchar(50)]</text>
+<text text-anchor="start" x="1100.76" y="-271" font-family="Arial" font-size="14.00">is_active </text>
+<text text-anchor="start" x="1159.11" y="-271" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
 <polygon fill="none" stroke="black" points="1093.76,-228 1093.76,-258.8 1910.9,-258.8 1910.9,-228 1093.76,-228"/>
-<text text-anchor="start" x="1100.76" y="-240.2" font-family="Arial" font-size="14.00">locale </text>
-<text text-anchor="start" x="1141.22" y="-240.2" font-family="Arial" font-size="14.00" fill="#666666">[varchar(10)]</text>
+<text text-anchor="start" x="1100.76" y="-240.2" font-family="Arial" font-size="14.00">last_login_at </text>
+<text text-anchor="start" x="1183.26" y="-240.2" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="1093.76,-197.2 1093.76,-228 1910.9,-228 1910.9,-197.2 1093.76,-197.2"/>
-<text text-anchor="start" x="1100.76" y="-209.4" font-family="Arial" font-size="14.00">is_active </text>
-<text text-anchor="start" x="1159.11" y="-209.4" font-family="Arial" font-size="14.00" fill="#666666">[boolean]</text>
+<text text-anchor="start" x="1100.76" y="-209.4" font-family="Arial" font-size="14.00">created_at </text>
+<text text-anchor="start" x="1170.8" y="-209.4" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="1093.76,-166.4 1093.76,-197.2 1910.9,-197.2 1910.9,-166.4 1093.76,-166.4"/>
-<text text-anchor="start" x="1100.76" y="-178.6" font-family="Arial" font-size="14.00">last_login_at </text>
-<text text-anchor="start" x="1183.26" y="-178.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="1100.76" y="-178.6" font-family="Arial" font-size="14.00">updated_at </text>
+<text text-anchor="start" x="1174.71" y="-178.6" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
 <polygon fill="none" stroke="black" points="1093.76,-135.6 1093.76,-166.4 1910.9,-166.4 1910.9,-135.6 1093.76,-135.6"/>
-<text text-anchor="start" x="1100.76" y="-147.8" font-family="Arial" font-size="14.00">created_at </text>
-<text text-anchor="start" x="1170.8" y="-147.8" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="1100.76" y="-147.8" font-family="Arial" font-size="14.00">created_via </text>
+<text text-anchor="start" x="1177.02" y="-147.8" font-family="Arial" font-size="14.00" fill="#666666">[varchar(10)]</text>
 <polygon fill="none" stroke="black" points="1093.76,-104.8 1093.76,-135.6 1910.9,-135.6 1910.9,-104.8 1093.76,-104.8"/>
-<text text-anchor="start" x="1100.76" y="-117" font-family="Arial" font-size="14.00">updated_at </text>
-<text text-anchor="start" x="1174.71" y="-117" font-family="Arial" font-size="14.00" fill="#666666">[timestamp with time zone]</text>
+<text text-anchor="start" x="1100.76" y="-117" font-family="Arial" font-size="14.00">daily_credit_limit </text>
+<text text-anchor="start" x="1208.13" y="-117" font-family="Arial" font-size="14.00" fill="#666666">[numeric(8,2)]</text>
+<text text-anchor="start" x="1294.49" y="-117" font-family="Arial" font-size="14.00"> Per&#45;user override of the daily credit allowance (NULL = CREDITS_PER_DAY).</text>
+<polygon fill="none" stroke="black" points="1093.76,-74 1093.76,-104.8 1910.9,-104.8 1910.9,-74 1093.76,-74"/>
+<text text-anchor="start" x="1100.76" y="-86.2" font-family="Arial" font-size="14.00">account_user_id </text>
+<text text-anchor="start" x="1207.38" y="-86.2" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<text text-anchor="start" x="1241.63" y="-86.2" font-family="Arial" font-size="14.00"> Set on a workspace: the account (real person) it belongs to. NULL for accounts and seeded users.</text>
+<polygon fill="none" stroke="black" points="1093.76,-43.2 1093.76,-74 1910.9,-74 1910.9,-43.2 1093.76,-43.2"/>
+<text text-anchor="start" x="1100.76" y="-55.4" font-family="Arial" font-size="14.00">profile_of </text>
+<text text-anchor="start" x="1162.24" y="-55.4" font-family="Arial" font-size="14.00" fill="#666666">[uuid]</text>
+<text text-anchor="start" x="1196.49" y="-55.4" font-family="Arial" font-size="14.00"> Set on a workspace: the seeded persona user whose persona and data access it mirrors.</text>
 </g>
 <!-- app.message_feedback&#45;&gt;app.users -->
 <g id="edge2" class="edge">
 <title>app.message_feedback:user_id&#45;&gt;app.users:user_id</title>
-<path fill="none" stroke="black" d="M1172.52,-845.37C1239.23,-836.49 1184.86,-736.02 1161.28,-661.2 1145.43,-610.89 1109.72,-613.88 1093.76,-563.6 1079.69,-519.29 1046.26,-459 1092.76,-459"/>
-<polygon fill="black" stroke="black" points="1172.6,-845.36 1162.34,-841.49 1167.27,-845.69 1162.95,-845.96 1162.95,-845.96 1162.95,-845.96 1167.27,-845.69 1162.89,-850.47 1172.6,-845.36"/>
+<path fill="none" stroke="black" d="M1172.62,-845.32C1240.76,-835.8 1201.83,-728.35 1161.28,-661.2 1143.7,-632.08 1111.4,-654.28 1093.76,-625.2 1069.64,-585.45 1046.26,-520.6 1092.76,-520.6"/>
+<polygon fill="black" stroke="black" points="1172.6,-845.32 1162.32,-841.49 1167.27,-845.67 1162.95,-845.96 1162.95,-845.96 1162.95,-845.96 1167.27,-845.67 1162.91,-850.47 1172.6,-845.32"/>
 </g>
 </g>
 </svg>

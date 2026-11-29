@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { adminApi } from '../../api'
-import type { TurnDetail } from '../../types'
+import { adminApi, ApiError } from '../../api'
+import type { AuditCall, TurnDetail } from '../../types'
 import { CloseIcon } from '../Icons'
 import { Markdown } from '../Markdown'
 import { AGENT_LABEL, fmtDateTime, fmtInt, fmtMs, pretty } from './format'
 import { SpanDetail } from './SpanDetail'
 import { SpanTree } from './SpanTree'
+import { SqlBlock } from '../Sql'
+import { VerifiedBadge } from './VerifiedTab'
 
 type Tab = 'trace' | 'answer' | 'audit'
 
@@ -118,7 +120,7 @@ export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose:
                       {turn.sources.map((s) => (
                         <tr key={s.id}>
                           <td><code>{s.id}</code></td><td>{AGENT_LABEL[s.agent ?? ''] ?? s.agent}</td>
-                          <td>{s.title ?? s.sop_id}{s.sql && <details><summary className="small muted">SQL</summary><pre className="json">{s.sql}</pre></details>}</td>
+                          <td>{s.title ?? s.sop_id}{s.sql && <details><summary className="small muted">SQL</summary><SqlBlock sql={s.sql} /></details>}</td>
                           <td>{s.cited ? 'yes' : <span className="muted">no</span>}</td>
                           <td className="num">{s.row_count ?? ''}</td>
                         </tr>
@@ -162,8 +164,10 @@ export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose:
                       <td className="small">{c.data_scope.join(', ')}</td>
                       <td className="audit-detail">
                         <details><summary className="small">input</summary><pre className="json">{pretty(c.input)}</pre></details>
-                        {c.sql_text && <details><summary className="small">SQL</summary><pre className="json">{c.sql_text}</pre></details>}
+                        {c.sql_text && <details><summary className="small">SQL</summary><SqlBlock sql={c.sql_text} /></details>}
                         {c.error_message && <div className="error-text small">{c.error_message}</div>}
+                        {c.tool_name === 'run_sql' && c.status === 'success' && c.sql_text && <FlagQuery call={c} />}
+                        {c.tool_name === 'run_verified_query' && <div className="small"><VerifiedBadge status="approved" /> verified query</div>}
                       </td>
                     </tr>
                   ))}
@@ -174,6 +178,26 @@ export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose:
           )}
         </div>
       </aside>
+    </div>
+  )
+}
+
+/** Propose an agent-written query for the verified-query review queue (or show where it already is). */
+function FlagQuery({ call }: { call: AuditCall }) {
+  const [state, setState] = useState(call.verified_status)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  if (state) return <div className="small vq-flagged"><VerifiedBadge status={state} /> in verified queries</div>
+  const flag = async () => {
+    setBusy(true); setError(null)
+    try { await adminApi.flagQuery(call.tool_call_id); setState('candidate') }
+    catch (e) { setError(e instanceof ApiError ? e.message : 'Could not flag the query.') }
+    finally { setBusy(false) }
+  }
+  return (
+    <div className="small">
+      <button type="button" className="link-btn" onClick={flag} disabled={busy}>⚑ Propose as verified query</button>
+      {error && <div className="error-text">{error}</div>}
     </div>
   )
 }

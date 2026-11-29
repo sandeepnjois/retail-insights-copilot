@@ -94,6 +94,7 @@ class AdminRepository:
                        COALESCE(sum(t.tool_calls), 0) AS tool_calls,
                        COALESCE(sum(t.tool_errors), 0) AS tool_errors,
                        count(*) FILTER (WHERE t.trace_id IS NOT NULL) AS traced,
+                       count(*) FILTER (WHERE t.stop_reason = 'cache') AS cache_hits,
                        min(t.asked_at) AS first_at, max(t.asked_at) AS last_at
                 FROM app.v_chat_turns t WHERE {where}""", p)).fetchone()
             by_day = await (await conn.execute(f"""
@@ -159,10 +160,17 @@ class AdminRepository:
             if not t:
                 return None
             calls = await (await conn.execute("""
-                SELECT tool_use_id, agent_name, tool_name, a2a_task_id, input, output, status, sql_text, row_count,
-                       data_scope, duration_ms, error_message, created_at
-                FROM app.tool_calls WHERE message_id = %s
-                ORDER BY (agent_name = 'copilot'), created_at, tool_call_id""", (message_id,))).fetchall()
+                SELECT tc.tool_call_id, tc.tool_use_id, tc.agent_name, tc.tool_name, tc.a2a_task_id, tc.input, tc.output,
+                       tc.status, tc.sql_text, tc.row_count, tc.data_scope, tc.duration_ms, tc.error_message, tc.created_at,
+                       vq.query_id AS verified_query_id, vq.status AS verified_status
+                FROM app.tool_calls tc
+                LEFT JOIN LATERAL (     -- already in the verified-query queue (from this call or the same SQL)?
+                    SELECT q.query_id, q.status FROM app.verified_query_sources s
+                    JOIN app.verified_queries q USING (query_id)
+                    WHERE s.tool_call_id = tc.tool_call_id OR (tc.tool_name = 'run_sql' AND q.original_sql = tc.sql_text)
+                    LIMIT 1) vq ON true
+                WHERE tc.message_id = %s
+                ORDER BY (tc.agent_name = 'copilot'), tc.created_at, tc.tool_call_id""", (message_id,))).fetchall()
         out = _row(dict(t))
         content = out.pop("content") or []
         out["answer"] = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")

@@ -41,6 +41,8 @@ def main() -> int:
     ap.add_argument("--user", default="daniel.okafor")
     ap.add_argument("--conversation")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--cache", choices=["use", "refresh", "off"], default="use",
+                    help="answer cache for a chat's first question: use (default), refresh (answer anew), off")
     a = ap.parse_args()
     base = f"http://127.0.0.1:{settings().api_port}/api"
     from retail_insights_copilot.accounts.repository import mint_session_sync
@@ -51,7 +53,7 @@ def main() -> int:
         cid = a.conversation or c.post(f"{base}/conversations", json={}).raise_for_status().json()["conversation_id"]
         print(f"{DIM}conversation {cid}  user {a.user}{RST}\n{BOLD}You:{RST} {a.message}\n")
         t0, answer, final = time.time(), "", None
-        with c.stream("POST", f"{base}/conversations/{cid}/messages", json={"content": a.message}) as r:
+        with c.stream("POST", f"{base}/conversations/{cid}/messages", json={"content": a.message, "cache": a.cache}) as r:
             if r.status_code != 200:
                 print(f"HTTP {r.status_code}: {r.read().decode()}")
                 return 1
@@ -78,6 +80,9 @@ def main() -> int:
                     answer = ""
                 elif ev == "answer.completed":
                     final = d["message"]
+                    if cache := (final.get("metadata") or {}).get("cache"):
+                        print(f"\n{DIM}answer cache: reused the answer from {cache['cached_at'][:16]} "
+                              f"(similarity {cache['similarity']}){RST}")
                 elif ev == "conversation.title":
                     print(f"\n{DIM}title: {d['title']}{RST}", end="")
                 elif ev == "error":

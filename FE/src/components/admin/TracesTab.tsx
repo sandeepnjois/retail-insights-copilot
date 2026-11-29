@@ -59,7 +59,8 @@ export function TracesTab({ filters, selected, onSelect }: {
                     <span className={`persona-chip p-${t.persona_code}`}>{t.persona_name}</span></td>
                   <td className="question-cell"><div className="clamp">{t.question}</div>
                     {t.conversation_title && <div className="muted small clamp1">in “{t.conversation_title}”</div>}</td>
-                  <td>{t.agents.length ? t.agents.map((a) => (
+                  <td>{t.stop_reason === 'cache' ? <span className="agent-tag a-cache" title="Reused from the answer cache: no LLM calls">⚡ answer cache</span>
+                    : t.agents.length ? t.agents.map((a) => (
                     <span key={a} className={`agent-tag a-${a}`}>{AGENT_LABEL[a] ?? a}</span>)) : <span className="muted small">none</span>}</td>
                   <td className="num">{fmtMs(t.latency_ms)}</td>
                   <td className="num">{t.input_tokens != null ? fmtInt((t.input_tokens ?? 0) + (t.output_tokens ?? 0)) : '–'}</td>

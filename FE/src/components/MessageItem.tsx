@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { api } from '../api'
-import type { AttachmentBlock, ChartBlock, CitationBlock, Message, Step } from '../types'
+import type { AttachmentBlock, CacheMeta, ChartBlock, CitationBlock, Message, Step } from '../types'
 import { downloadUpload } from '../api'
 import { formatBytes } from '../files'
 import { FileChip } from './FileChip'
@@ -51,12 +51,26 @@ function ReadAloud({ messageId, root }: { messageId: string; root: RefObject<HTM
   )
 }
 
-export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp }: {
+/** "Reused answer from earlier": this answer came from the answer cache, with a way to answer it anew. */
+function CachedNote({ cache, onRefresh }: { cache: CacheMeta; onRefresh?: () => void }) {
+  const at = new Date(cache.cached_at)
+  const today = at.toDateString() === new Date().toDateString()
+  const when = at.toLocaleString('en-US', today ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+  return (
+    <div className="cached-note" title={`Reused for the same question in the same data scope: “${cache.question}”. Data, prompts and model are unchanged since.`}>
+      <span aria-hidden>⚡</span> Answered {today ? 'earlier today' : 'earlier'} at {when} · reused instantly, no new queries
+      {onRefresh && <button type="button" className="link-btn" onClick={onRefresh}>Refresh</button>}
+    </div>
+  )
+}
+
+export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp, onRefresh }: {
   message: Message
   live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[]; sources: CitationBlock[] }
   followUps?: string[]                     // "ask next": only on the latest answer
   suggesting?: boolean
   onFollowUp?: (question: string) => void
+  onRefresh?: () => void                   // a cached answer: answer anew (only on the latest answer)
 }) {
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [highlight, setHighlight] = useState<string | null>(null)
@@ -82,6 +96,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
       <div className="assistant-body">
         {live ? <LiveActivity steps={live.steps} running={live.running} />
               : <HistoryActivity blocks={message.content} messageId={message.message_id} />}
+        {!live && !!message.metadata?.cache && <CachedNote cache={message.metadata.cache as CacheMeta} onRefresh={onRefresh} />}
         <div ref={textRef}>{text ? <Markdown text={text} onCite={cite} sources={citations} /> : null}</div>
         {live?.running && text && <span className="caret" />}
         {charts.map((c) => <Chart key={c.id} chart={c} sources={citations.filter((s) => c.source_ids?.includes(s.id ?? ''))} />)}

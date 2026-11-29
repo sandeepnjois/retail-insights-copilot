@@ -6,12 +6,13 @@ import { rangeFor } from './format'
 import { TracesTab } from './TracesTab'
 import { UsageTab } from './UsageTab'
 import { UsersTab } from './UsersTab'
+import { VerifiedTab } from './VerifiedTab'
 
-type Tab = 'usage' | 'traces' | 'users'
+type Tab = 'usage' | 'traces' | 'verified' | 'users'
 
-// Deep links: #/admin/usage, #/admin/traces, #/admin/traces/<assistant message id>
+// Deep links: #/admin/usage, #/admin/traces, #/admin/traces/<assistant message id>, #/admin/verified
 function fromHash(): { tab: Tab; turn: string | null } {
-  const m = location.hash.match(/^#\/admin\/(usage|traces|users)(?:\/([\w-]+))?/)
+  const m = location.hash.match(/^#\/admin\/(usage|traces|verified|users)(?:\/([\w-]+))?/)
   return { tab: (m?.[1] as Tab) ?? 'usage', turn: m?.[2] ?? null }
 }
 
@@ -43,6 +44,8 @@ export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser
                   onClick={() => setTab('usage')}>Usage</button>
           <button type="button" role="tab" aria-selected={tab === 'traces'} className={tab === 'traces' ? 'on' : ''}
                   onClick={() => setTab('traces')}>Agent traces</button>
+          <button type="button" role="tab" aria-selected={tab === 'verified'} className={tab === 'verified' ? 'on' : ''}
+                  onClick={() => setTab('verified')}>Verified queries</button>
           <button type="button" role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'on' : ''}
                   onClick={() => setTab('users')}>Users</button>
         </nav>
@@ -52,11 +55,12 @@ export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser
           <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
         </div>
       </header>
-      {tab !== 'users' && <FilterBar value={filters} onChange={setFilters} users={users} showOnly={tab === 'traces'} />}
+      {(tab === 'usage' || tab === 'traces') && <FilterBar value={filters} onChange={setFilters} users={users} showOnly={tab === 'traces'} />}
       <main className="admin-main">
         {tab === 'usage'
           ? <UsageTab filters={filters} onDrill={(p) => { setFilters((f) => ({ ...f, ...p })); setTab('traces') }} />
           : tab === 'traces' ? <TracesTab filters={filters} selected={turn} onSelect={setTurn} />
+          : tab === 'verified' ? <VerifiedTab onOpenTurn={(id) => { setTurn(id); setTab('traces') }} />
           : <UsersTab users={users} onChanged={loadUsers} />}
       </main>
     </div>

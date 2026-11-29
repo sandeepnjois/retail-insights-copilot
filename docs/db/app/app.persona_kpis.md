@@ -8,6 +8,7 @@
 | kpi_id        | uuid        |         | false    |          | [app.kpi_definitions](app.kpi_definitions.md) |         |
 | kpi_role      | varchar(10) |         | false    |          |                                               |         |
 | display_order | smallint    |         | false    |          |                                               |         |
+| is_pinned     | boolean     | false   | false    |          |                                               |         |
 
 ## Constraints
 

@@ -135,7 +135,7 @@ async def run_turn(c: httpx.AsyncClient, base: str, cid: str, question: str, tim
 
     async def consume() -> None:
         headers = {"X-Eval-Experiment": _mlflow_state["experiment_id"]} if _mlflow_state["experiment_id"] else {}
-        async with c.stream("POST", f"{base}/conversations/{cid}/messages", json={"content": question},
+        async with c.stream("POST", f"{base}/conversations/{cid}/messages", json={"content": question, "cache": "off"},   # measure the system, not the answer cache
                             headers=headers) as r:
             if r.status_code != 200:
                 turn["error"] = f"HTTP {r.status_code}: {(await r.aread()).decode()[:300]}"

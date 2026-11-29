@@ -90,6 +90,13 @@ class Settings:
     # Guardrails
     sql_row_limit: int = _int("SQL_ROW_LIMIT", 500)
     sql_timeout_ms: int = _int("SQL_TIMEOUT_MS", 10000)
+    # Verified queries: matches below this cosine similarity are not offered to the Data Analyst
+    verified_min_similarity: float = float(os.getenv("VERIFIED_QUERY_MIN_SIMILARITY", "0.6"))
+    verified_matches: int = _int("VERIFIED_QUERY_MATCHES", 3)
+    # Semantic answer cache (first questions of chats). A hit also needs identical distinguishing terms.
+    answer_cache_enabled: bool = os.getenv("ANSWER_CACHE_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+    answer_cache_ttl_hours: int = _int("ANSWER_CACHE_TTL_HOURS", 24)
+    answer_cache_min_similarity: float = float(os.getenv("ANSWER_CACHE_MIN_SIMILARITY", "0.9"))
 
     # User uploads: S3-compatible object store (RustFS locally; MinIO / AWS S3 work unchanged)
     s3_endpoint: str = os.getenv("S3_ENDPOINT", "http://127.0.0.1:9000")

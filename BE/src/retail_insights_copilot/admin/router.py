@@ -10,6 +10,8 @@
   GET /api/admin/prompts               the registry prompts: version served, source, variables, MLflow link
   POST /api/admin/prompts/refresh      drop this process's prompt cache (agents refresh within PROMPT_CACHE_SECONDS)
   POST /api/admin/session-contexts/flush  drop every user's session context (after persona / profile edits)
+  GET  /api/admin/answer-cache         answer cache: live entries, hits, settings
+  POST /api/admin/answer-cache/flush   stop serving every cached answer (they are rebuilt as questions come in)
 
 Filters (overview and turns): from, to (dates, tenant timezone, inclusive), user, persona, only.
 """
@@ -163,3 +165,13 @@ async def refresh_prompts(_: Admin) -> None:
 @router.post("/admin/session-contexts/flush")
 async def flush_session_contexts(request: Request, _: Admin) -> dict:
     return {"deleted": await request.app.state.sessions.clear_all()}
+
+
+@router.get("/admin/answer-cache")
+async def answer_cache(request: Request, _: Admin) -> dict:
+    return await request.app.state.answer_cache.stats()
+
+
+@router.post("/admin/answer-cache/flush")
+async def flush_answer_cache(request: Request, _: Admin) -> dict:
+    return {"flushed": await request.app.state.answer_cache.flush()}

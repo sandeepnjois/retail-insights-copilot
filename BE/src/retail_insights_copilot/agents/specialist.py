@@ -65,7 +65,7 @@ MAX_ROWS_KEPT = 500          # rows kept with a citation (charts, CSV download)
 
 def _result_of(tool: str, data: dict) -> dict | None:
     """The tabular result behind a data citation, normalised to {columns, rows, truncated}."""
-    rows = (data.get("rows") if tool in ("run_sql", "query_tables") else data.get("by_store") if tool == "run_kpi"
+    rows = (data.get("rows") if tool in ("run_sql", "query_tables", "run_verified_query") else data.get("by_store") if tool == "run_kpi"
             else data.get("weeks") if tool == "run_kpi_by_week" else None)
     if not rows:
         return None
@@ -89,6 +89,10 @@ class Specialist:
     # Context loaded through an MCP tool before the LLM starts (e.g. the data catalog), appended to the prompt
     preload_tool: str | None = None
     preload_format: Callable[[dict], str] | None = None
+    # Called with the request ({"question": ...}) before the LLM starts, e.g. verified queries that may answer it;
+    # the formatted result is added to the preloaded context (empty text = nothing relevant, nothing added)
+    recall_tool: str | None = None
+    recall_format: Callable[[dict], str] | None = None
 
     def __post_init__(self) -> None:
         """The use-case profile's `agents.<key>.card` overrides the generic defaults given in code."""
@@ -190,6 +194,15 @@ class SpecialistExecutor(AgentExecutor):
                 if not pre.isError:
                     data = pre.structuredContent or json.loads(pre.content[0].text)
                     preloaded = self.spec.preload_format(data)
+            if self.spec.recall_tool and self.spec.recall_format:
+                try:
+                    rec = await session.call_tool(self.spec.recall_tool, {"question": question},
+                                                  meta=obs.propagation_headers() or None)
+                    if not rec.isError and (text := self.spec.recall_format(
+                            rec.structuredContent or json.loads(rec.content[0].text))):
+                        preloaded = f"{preloaded}\n\n{text}" if preloaded else text
+                except Exception:  # noqa: BLE001 - recall is an optimisation; the agent works without it
+                    log.exception("%s: %s failed", self.spec.key, self.spec.recall_tool)
             system, prompt_ref = await self.spec.system_prompt(meta, preloaded_context=preloaded)
             tools = [self._wrap(t, session, collector, trace, updater, task_id) for t in await load_mcp_tools(session)]
             model = chat_model().bind_tools(tools)

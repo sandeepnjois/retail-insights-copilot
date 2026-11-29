@@ -1,6 +1,7 @@
 import type {
-  AccountRow, AdminFilters, AuthOptions, Conversation, Credits, KpiCard, KpiDef, Me, Message, NewAccount, Profile,
-  ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, Whoami,
+  AccountRow, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, KpiCard, KpiDef, Me, Message, NewAccount,
+  Profile, QueryFields, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
+  VerifiedQueryRow, VerifiedStats, VerifiedStatus, Whoami,
 } from './types'
 import type { Vocabulary } from './complete'
 
@@ -127,6 +128,26 @@ export const adminApi = {
   turns: (f: Partial<AdminFilters>, cursor?: string | null, limit = 50) =>
     req<{ items: TurnRow[]; next_cursor: string | null }>(`/admin/turns${filterQuery(f, { cursor, limit })}`),
   turn: (messageId: string) => req<TurnDetail>(`/admin/turns/${messageId}`),
+  answerCache: () => req<AnswerCacheStats>('/admin/answer-cache'),
+  flushAnswerCache: () => req<{ flushed: number }>('/admin/answer-cache/flush', { method: 'POST', body: '{}' }),
+  // verified queries: the review queue
+  verifiedQueries: (status?: VerifiedStatus | '') =>
+    req<{ items: VerifiedQueryRow[]; stats: VerifiedStats; personas: { persona_code: string; display_name: string }[] }>(
+      `/admin/verified-queries${status ? `?status=${status}` : ''}`),
+  verifiedQuery: (id: string) => req<VerifiedQuery>(`/admin/verified-queries/${id}`),
+  flagQuery: (tool_call_id: string) =>
+    req<{ query_id: string; created: boolean }>('/admin/verified-queries/candidates', { method: 'POST', body: JSON.stringify({ tool_call_id }) }),
+  importLiked: () => req<{ created: number }>('/admin/verified-queries/import', { method: 'POST', body: '{}' }),
+  saveQuery: (id: string, f: QueryFields) =>
+    req<{ check: TemplateCheck }>(`/admin/verified-queries/${id}`, { method: 'PUT', body: JSON.stringify(f) }),
+  checkQuery: (id: string, f: QueryFields, values: Record<string, unknown>, run = true) =>
+    req<CheckResult>(`/admin/verified-queries/${id}/check`, { method: 'POST', body: JSON.stringify({ ...f, values, run }) }),
+  draftQuery: (id: string) =>
+    req<{ draft: Omit<QueryFields, 'personas'>; check: TemplateCheck }>(`/admin/verified-queries/${id}/draft`, { method: 'POST', body: '{}' }),
+  approveQuery: (id: string, f: QueryFields, note: string) =>
+    req<{ version: number }>(`/admin/verified-queries/${id}/approve`, { method: 'POST', body: JSON.stringify({ ...f, note: note || null }) }),
+  setQueryStatus: (id: string, status: 'rejected' | 'retired' | 'candidate', note = '') =>
+    req<void>(`/admin/verified-queries/${id}/status`, { method: 'POST', body: JSON.stringify({ status, note: note || null }) }),
 }
 
 /** Speech -> text: upload a recording, get the transcript. */
@@ -169,11 +190,14 @@ export async function streamTurn(
   onEvent: (event: TurnEvent, data: any) => void,
   signal?: AbortSignal,
   attachmentIds: string[] = [],
+  // parentMessageId: answer again from that point (a sibling); cache: 'refresh' answers anew instead of reusing
+  opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh' | 'off' } = {},
 ): Promise<void> {
   const res = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ content, attachment_ids: attachmentIds }),
+    body: JSON.stringify({ content, attachment_ids: attachmentIds, cache: opts.cache ?? 'use',
+                           ...(opts.parentMessageId ? { parent_message_id: opts.parentMessageId } : {}) }),
     signal,
   })
   if (!res.ok || !res.body) {

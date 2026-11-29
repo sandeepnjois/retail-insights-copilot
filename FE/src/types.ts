@@ -24,6 +24,9 @@ export type CitationBlock = {
   location?: string
   files?: string[]
   result?: { columns: string[]; rows: Record<string, unknown>[]; truncated?: boolean }
+  // a verified query (known-good SQL approved by an admin) produced this result, with these parameter values
+  verified?: { query_id: string; name: string; version: number }
+  params?: Record<string, unknown>
   // legacy demo-seed shape
   source?: string
   quote?: string
@@ -140,7 +143,8 @@ export interface NewAccount { display_name: string; email: string; password: str
 export interface AccountRow {
   username: string; display_name: string; email: string
   persona_code: string | null; persona_name: string | null; persona_description: string | null
-  data_scope_level: string | null; district_id: string | null; stores: string[]; store_details: Store[] created_via: 'seed' | 'signup' | 'admin'; created_at: string; last_login_at: string | null
+  data_scope_level: string | null; district_id: string | null; stores: string[]; store_details: Store[]
+  created_via: 'seed' | 'signup' | 'admin' | 'profile'; created_at: string; last_login_at: string | null
   timezone: string; can_sign_in: boolean; roles: string[]; credits_used_today: number; credits_limit: number
   profiles_used: string[]
   unlimited: boolean
@@ -210,8 +214,12 @@ export interface UsageTotals {
   avg_latency_ms: number | null; p50_latency_ms: number | null; p95_latency_ms: number | null
   errors: number; turns_with_tool_errors: number; thumbs_up: number; thumbs_down: number
   input_tokens: number; output_tokens: number; tool_calls: number; tool_errors: number; traced: number
+  cache_hits: number
   first_at: string | null; last_at: string | null
 }
+/** message.metadata.cache: this answer was reused from the answer cache. */
+export interface CacheMeta { entry_id: string; source_message_id: string; cached_at: string; similarity: number; question: string }
+export interface AnswerCacheStats { live: number; total: number; hits: number; enabled: boolean; ttl_hours: number; min_similarity: number }
 export interface UsageDay { day: string; persona_code: string; persona_name: string; turns: number; errors: number; avg_latency_ms: number | null }
 export interface UsageUser {
   username: string; display_name: string; persona_code: string; persona_name: string
@@ -248,9 +256,10 @@ export interface Trace {
   spans: TraceSpan[]; mlflow_url: string | null
 }
 export interface AuditCall {
-  tool_use_id: string; agent_name: string; tool_name: string; a2a_task_id: string | null
+  tool_call_id: string; tool_use_id: string; agent_name: string; tool_name: string; a2a_task_id: string | null
   input: Record<string, unknown>; output: unknown; status: string; sql_text: string | null; row_count: number | null
   data_scope: string[]; duration_ms: number | null; error_message: string | null; created_at: string
+  verified_query_id: string | null; verified_status: VerifiedStatus | null   // already in the verified-query queue
 }
 export interface TurnDetail extends TurnRow {
   answer: string
@@ -263,4 +272,62 @@ export interface TurnDetail extends TurnRow {
   trace_status: 'ok' | 'pending' | 'untraced' | 'tracing_off' | 'unavailable'
   trace_error?: string
   mlflow_session_url?: string | null
+}
+
+// ---- verified queries (admin review queue) ---------------------------------------------------------
+export type VerifiedStatus = 'candidate' | 'approved' | 'rejected' | 'retired'
+export type ParamType = 'text' | 'integer' | 'number' | 'date' | 'text_list'
+export interface QueryParam { name: string; type: ParamType; description: string; default: unknown }
+export interface VerifiedQueryRow {
+  query_id: string
+  status: VerifiedStatus
+  name: string | null
+  description: string | null
+  questions: string[]
+  original_question: string | null
+  tables: string[]
+  version: number
+  personas: string[]
+  created_at: string
+  updated_at: string
+  reviewed_at: string | null
+  reviewed_by_name: string | null
+  upvotes: number; flags: number; last_evidence_at: string | null
+  uses: number; answers: number; thumbs_up: number; thumbs_down: number; errors: number; last_used_at: string | null
+}
+export interface VerifiedStats {
+  counts: Record<VerifiedStatus, number>
+  days: number; data_turns: number; verified_turns: number; hit_rate: number | null
+  verified_thumbs_up: number; verified_thumbs_down: number
+}
+export interface VerifiedQuery extends VerifiedQueryRow {
+  sql_template: string
+  parameters: QueryParam[]
+  original_sql: string
+  review_note: string | null
+  sources: {
+    origin: 'feedback' | 'admin'; created_at: string; message_id: string; conversation_id: string; added_by: string | null
+    username: string; display_name: string; persona_name: string; persona_code: string; data_scope: string[] | null
+    tool_call_id: string | null; question: string | null
+  }[]
+  recent_uses: {
+    message_id: string; created_at: string; status: string; parameters: Record<string, unknown> | null; row_count: number | null
+    error_message: string | null; data_scope: string[]; username: string; display_name: string; rating: 1 | -1 | null
+  }[]
+  scope: { username: string; persona_code: string; data_scope: string[] | null } | null
+}
+export interface QueryFields {
+  name: string; description: string; questions: string[]; sql_template: string; parameters: QueryParam[]; personas: string[]
+}
+export interface TemplateCheck { ok: boolean; errors: string[]; warnings: string[]; tables: string[]; placeholders: string[] }
+export interface CheckResult {
+  check: TemplateCheck
+  run_error?: string
+  sql?: string
+  values?: Record<string, unknown>
+  columns?: string[]
+  rows?: Record<string, unknown>[]
+  truncated?: boolean
+  duration_ms?: number
+  scope?: { username: string; persona: string; stores: string[] }
 }

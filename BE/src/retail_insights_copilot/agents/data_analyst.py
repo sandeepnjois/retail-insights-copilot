@@ -19,6 +19,8 @@ LABELS = {
     "run_kpi_by_week": lambda a: f"Computing KPI {a.get('kpi_code', '')} by week" + (
         f" (wk {a.get('first_week', '…')}-{a.get('last_week', '…')})" if a.get("first_week") or a.get("last_week") else ""),
     "run_sql": lambda a: f"Running SQL: {a.get('purpose', 'query')}",
+    "search_verified_queries": lambda a: "Searching verified queries",
+    "run_verified_query": lambda a: "Running a verified query" + (f": {a['purpose']}" if a.get("purpose") else ""),
 }
 
 def _short_type(t: str) -> str:
@@ -42,6 +44,21 @@ def schema_brief(catalog: dict) -> str:
     return "\n".join(lines)
 
 
+def verified_brief(data: dict) -> str:
+    """Verified queries that may answer the request, for the system prompt (empty when none match)."""
+    matches = data.get("matches") or []
+    if not matches:
+        return ""
+    lines = ["## Verified queries that may answer this request",
+             "Known-good SQL approved by the organisation. If one answers the request, possibly with other "
+             "parameter values, run it with run_verified_query instead of writing SQL. Write SQL only for what "
+             "none of them answers."]
+    for m in matches:
+        lines.append(f"- query_id {m['query_id']}: {m['name']} (match {m['similarity']:.2f}). {m['description']}\n"
+                     f"    parameters: {m['parameters']}\n    answers questions like: \"{m['answers_questions_like']}\"")
+    return "\n".join(lines)
+
+
 SPEC = Specialist(
     key="data_analyst",
     name="Data Analyst",          # card name, description and skills: use-case profile (agents.data_analyst.card)
@@ -54,6 +71,8 @@ SPEC = Specialist(
     labels=LABELS,
     preload_tool="get_data_catalog",
     preload_format=schema_brief,
+    recall_tool="search_verified_queries",
+    recall_format=verified_brief,
 )
 
 

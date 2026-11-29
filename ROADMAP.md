@@ -38,6 +38,8 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Answers | Inline citations (`[D#]` data, `[S#]` SOP, `[U#]` uploads), LLM-designed Vega-Lite charts, data cards, CSV export |
 | Assistance | "Ask next" follow-up questions; inline completion of domain terms and past questions; voice in (STT) and out (TTS) |
 | Governance | Admin screen: usage dashboard, an MLflow trace of every turn across all services, a tool-call audit with the exact SQL and store scope, 👍/👎 linked to traces |
+| Answer cache | A chat's first question, asked again in the same data scope, is answered from an earlier answer in about a second with no LLM calls, while data, prompts and model are unchanged; similar wording alone isn't enough (distinguishing terms must match). Marked in the chat with a Refresh link (theme 26) |
+| Verified queries | Agent SQL behind 👍 answers or flagged by admins goes to a review queue. Admins name, parameterise (with an LLM draft), test-run and approve it; the Data Analyst reuses approved queries instead of writing SQL, shown with a "verified" badge, and the hit rate and 👍/👎 per query are tracked (theme 9) |
 | Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
 
 See the [README](README.md) for how each piece works.
@@ -155,19 +157,62 @@ Each theme lists what it is, why it matters, how it fits the current architectur
     `show_sql`.
   - Add a settings screen. Preferences flow into prompts, voice calls and UI tokens.
 
-### 8. User memory
-- **What:** the assistant remembers what matters across sessions:
-  - **Episodic:** "last week we looked at S104 shrink and agreed on locked fixtures".
-  - **Distilled / semantic:** "prefers weekly views", "focuses on footwear", "uses 'comp' to mean
-    comparable-store sales".
-- **How:**
-  - After a conversation, a memory job distils candidate memories. These are stored with provenance
-    and an expiry, and are retrieved by relevance at the start of each turn.
-  - Users can see, edit and delete their memories.
-  - Memory never widens data access: entitlements are always resolved fresh.
+### 8. Memory layer
+- **What:** the assistant remembers what matters, within a chat and across chats. Four kinds of memory,
+  each answering a different question. All of them come down to choosing what goes into the context window
+  on a turn; they differ in how they are written, retrieved and expired.
 
-### 9. Verified queries (known-good SQL)
+  | Memory | Answers | Example | Today |
+  |---|---|---|---|
+  | **Short-term / working** | What are we doing right now? | "those two weeks" in a follow-up | ✅ Redis window of the last 5 messages with their sources (rows, excerpts), citable again; the within-turn LangGraph state |
+  | **Episodic** | What happened before? | "On Nov 12 you reviewed S104 shrink, traced it to high-theft SKUs and planned locked fixtures" | ❌ the raw material is stored (messages, tool calls, feedback, traces) but nothing is recalled across chats |
+  | **Semantic** | What do I know to be true? | "prefers weekly views", "focuses on footwear", "'comp' = comparable-store sales" | Organisational facts are curated (KPI catalog, `domain_notes`, SOPs). User facts: `app.user_preferences` exists but is not read into prompts yet |
+  | **Procedural** | How do I do this well? | "aggregate SKU-week to store-week before joining plan"; "my WBR prep: sales vs plan, then OOS by category, then labor" | Hand-written only: prompts, `root_cause_method`, persona guidance, governed KPI SQL |
+
+- **How:**
+  - **Short-term:** keep the window and add a rolling summary of everything older than it, refreshed every
+    few turns, so long chats keep their thread.
+  - **Episodic:** when a conversation goes idle, a memory job distils it into a few episodes: topic,
+    entities (stores, KPIs, SOPs), what was found, what was decided, and a pointer to the message and trace.
+    Episodes are embedded (pgvector) and retrieved by relevance plus entity match at the start of a turn.
+    An episode stores the *recipe* (KPI code or SQL), not the figures. On recall the numbers are fetched
+    again, or labelled with the date they were true.
+  - **Semantic:** wire `app.user_preferences` into the session context first. Then add facts that users
+    state ("remember that ...") and facts the memory job proposes, which the user confirms.
+  - **Procedural:** organisation-level procedures are learned from what worked and what failed, and go
+    live only after admin approval. Examples: verified queries (theme 9), and recurring SQL errors and
+    their fixes in `app.tool_calls` proposed as new domain notes. User-level procedures are saved routines
+    ("prep my WBR") the user can run again.
+  - **Reaching the prompts:** memories reach the prompts as variables (e.g. `{{user_memory}}`,
+    `{{relevant_episodes}}`), so the prompts stay generic.
+- **Scope: who a memory belongs to:**
+
+  | Level | Holds | Why |
+  |---|---|---|
+  | **Workspace** (`<account>~<profile>`) | Episodes; role-specific facts ("watching S101 footwear") | Episodes contain data from one role's stores. Chats, files, RLS and the audit already key on the workspace |
+  | **Account** | Personal facts with no data in them (answer style, vocabulary) | Safe to share across a person's roles |
+  | **Tenant** | Procedural memory | Changes how everyone's answers are produced, so it is approved like a prompt version |
+
+  Episodes shared across a team are left out for now: they need entitlement filtering on every read, and
+  shared business events belong in annotations (theme 24) or automated insights (theme 3).
+- **Rules:**
+  - Memory never widens data access. Each episode records the store ids it touches, which are checked
+    against the user's current access on every recall.
+  - Memory is context, never evidence. It is not a citation source, and numbers still come from agents.
+  - Every memory has provenance (message, trace), an optional expiry, and is shown in a "what I remember"
+    screen where the user can edit or delete it.
+  - Memories are not distilled from uploaded-file text without checks, so a document can't plant a
+    lasting instruction (prompt injection).
+  - Memories follow the same retention and deletion rules as chats and uploads.
+- **Order:** explicit semantic memory (preferences, "remember this"), then episodic recall, then
+  procedural learning (with theme 9), then the rolling summary.
+
+### 9. Verified queries (known-good SQL) ✅ shipped
 - **What:** stop regenerating SQL for questions that have already been answered well.
+- **Status:** shipped as described below; see the README, *Verified queries*. Next steps:
+  - Add the verified hit rate to the eval (`make eval`), per question.
+  - Alert when a verified query's answers collect 👎, or when its SQL starts failing after a schema change.
+  - Let the semantic layer (theme 10) compile verified queries from metrics and dimensions, rather than storing SQL.
 - **How:**
   - Generated SQL behind 👍 answers, or flagged by admins, becomes a *candidate*. The admin screen
     gets a review queue to approve, parameterise (store, period) and name each one.
@@ -352,20 +397,159 @@ retail analytics copilot into an enterprise decision-intelligence platform.
 
 ---
 
+## Quality, workflow and platform
+
+These themes make answers more accurate, cheaper and easier to act on, and they build directly on the
+current code.
+
+**Answer quality & trust**
+
+### 21. Number-grounding verifier
+- **What:** a deterministic check, with no LLM, that every number in an answer matches the source it cites.
+- **How:**
+  - After the answer is written, find each number next to a `[D#]` / `[U#]` and check it against that
+    source's rows, or against a value derivable from them (difference, ratio, share, total).
+  - On a mismatch: regenerate once with the error as feedback; if it still fails, flag the number in the
+    UI ("check this").
+  - Record the verdict on the trace and in the eval, as a groundedness metric for numbers.
+- **Why:** eval run smoke-2 scored grounding 1.0 but correctness 0.8, and analytics accuracy 49.7. Answers
+  cite sources, but the numbers in them don't always match. Rows are already kept on every citation.
+
+### 22. Clarify before running
+- **What:** when a question is ambiguous ("last month", "my best store", "margin"), the orchestrator asks
+  one short question with clickable options instead of guessing.
+- **How:** a `clarify` tool for the orchestrator that ends the turn with options. The options are rendered
+  as chips, like "Ask next". Ambiguity rules (periods, metric names) come from the use-case profile.
+- **Why:** wrong period or metric shows up as `missing_fact` failures, and each wasted turn costs credits.
+
+### 23. Data-health awareness
+- **What:** the agent knows when the data itself is unusual (gaps, partial weeks, zero-traffic days,
+  outliers) and says so instead of reading it as performance.
+- **How:** a `data_health` tool in `tenant-data` that profiles the rows behind a result. The Data Analyst
+  calls it when a value fails a sanity check. For example, S103's zero-traffic day on 2026-09-22 is
+  explained as a power outage, not reported as a conversion collapse.
+
+### 24. Event annotations
+- **What:** managers tag dates and stores with what happened ("power outage", "atmospheric-river weekend",
+  "Fall Gear Up promo"). The data shows *what* happened; annotations say *why*.
+- **How:**
+  - Table `app.annotations` (store or district, date range, text, author).
+  - Added from the chat ("note that...") or from a chart point.
+  - Filtered by store entitlements, so it is shared context, not private memory.
+  - The Data Analyst receives the annotations that overlap the period of a "why" question. They feed
+    diagnostics (theme 2) and insights (theme 3).
+
+**Cost & speed**
+
+### 25. Model routing
+- **What:** use the cheapest model that answers each question well.
+- **How:**
+  - A small classifier per turn sends lookups to a small model and root-cause and multi-agent analysis to
+    a stronger one (`gpt-4.1` gave noticeably better root-cause analysis in testing).
+  - The routing table is configuration. The chosen model is recorded on the message and the trace.
+  - The eval measures accuracy and cost per route.
+
+### 26. Semantic answer cache ✅ shipped
+- **What:** reuse a recent answer when the same question is asked again in the same scope.
+- **Status:** shipped for a chat's first question; see the README, *Answer cache*. Next steps:
+  - Cache follow-ups too, keyed on the self-contained request the orchestrator writes for the agents.
+  - Track the hit rate and 👎 on cached answers in the eval and admin trends.
+  - An explicit data version from the client's pipeline (load id, lakehouse snapshot) instead of Postgres
+    statistics, through the `AnalyticsStore` port (theme 12).
+- **How:**
+  - Cache key: question embedding, store scope, data version and prompt versions.
+  - A hit returns the saved answer, sources and charts, marked "from earlier today", with a refresh button.
+  - Invalidated when the data or a prompt version changes.
+- **Why:** store managers ask the same few questions every week, and the data doesn't change in between.
+
+**Closing the loop**
+
+### 27. Action register with impact tracking
+- **What:** "Recommended actions" in an answer become tracked items, and the copilot later measures
+  whether they worked.
+- **How:**
+  - One click turns an action into an item: owner, due date, the SOP clause behind it, and **the KPI and
+    target to watch**.
+  - Table `app.actions`, listed on the welcome screen and in the WBR. SOP deadlines ("escalate within 48h")
+    are tracked as compliance.
+  - After the due date the copilot runs the governed KPI before and after, and reports the outcome: "Locked
+    fixtures at S104 from wk 36; shrink 3.4% → 2.6% [D1]".
+  - Outcomes feed episodic memory (theme 8) and are the first concrete step towards decision records
+    (theme 20).
+
+### 28. Share a thread under the recipient's access
+- **What:** a user shares an analysis, e.g. a District Manager sends the S104 thread to that store's
+  manager.
+- **How:** sharing stores the recipe (governed queries, verified SQL, chart specs), not the rows. The
+  recipient's view re-runs the recipe under *their* row-level security, as dashboards do (theme 6).
+  Shares are audited. Built around the DM ↔ SM weekly review cadence.
+
+### 29. Drill-down from data cards
+- **What:** clicking a bar, point or cell asks "why did this move?" with that store, week and KPI
+  already filled in.
+- **How:** the chart passes the selected datum and its source id to the composer as a structured
+  follow-up. The orchestrator resolves it against the earlier sources it already keeps.
+
+**Field use & people**
+
+### 30. Hands-free "floor mode"
+- **What:** a continuous voice conversation for a manager walking the selling floor.
+- **How:** builds on today's STT and TTS. Adds voice activity detection for turn-taking, interruption, and
+  a spoken answer style (short, no tables, numbers rounded for listening), set as a prompt variable.
+
+### 31. Coaching mode for new managers
+- **What:** teaches KPIs and SOPs with the user's own store data, and runs short scenario drills ("OOS hit
+  8% in footwear: what does SOP-SM-001 require?").
+- **How:** a persona-aware mode that uses the SOP Advisor and Data Analyst. Progress is kept per
+  workspace. Content comes from the SOPs and the KPI catalog, so it stays generic.
+- **Why:** high turnover (S104 is above 130%, including a Department Lead) means managers new to the role
+  are common.
+
+**Platform & governance**
+
+### 32. Prompt release gate
+- **What:** a prompt version can only reach `@production` if it passes the eval.
+- **How:**
+  - Saving a new version in the MLflow UI triggers the regression suite against the current
+    `@production`.
+  - Accuracy, cost and latency are compared, and the alias move is blocked on a regression.
+  - An optional canary serves the new version to a share of turns first.
+  - 👎-rated traces are proposed as new eval cases after review, so the suite grows from real use.
+- **Why:** business users can edit prompts today without a safety net. The registry, `make eval` and
+  feedback linked to traces already exist.
+
+### 33. The copilot as an MCP / A2A server
+- **What:** expose the copilot itself as a tool other assistants and channels can call: Teams, Slack,
+  other copilots.
+- **How:** an MCP server and an A2A agent card in front of the chat service, with the caller's identity
+  mapped to a workspace. Entitlements, credits and audit apply as in the app. Connectors (theme 11) bring
+  context in; this takes the copilot out to where users already work.
+
+### 34. Register specialist agents without code
+- **What:** an admin adds a new specialist (e.g. pricing, workforce planning) by registering its A2A agent
+  card, and the orchestrator starts using it.
+- **How:** an agent registry in the admin screen (URL, card, which personas may use it, a health check).
+  The orchestrator's `AgentDirectory` already discovers agents from their cards. Calls are traced and
+  audited like the built-in agents.
+
+---
+
 ## Suggested sequencing
 
 The themes depend on each other, so foundations come first.
 
 | Phase | Focus | Themes | Why this order |
 |---|---|---|---|
-| **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models | Everything after builds on governed metrics, swappable infrastructure and real identity |
+| **A0. Quality gates** | Measurable, safe changes | 21 Number-grounding verifier · 32 Prompt release gate | Small, and they make every later change measurable and safe to ship |
+| **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries (✅ shipped) · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models · 25 Model routing · 26 Answer cache (✅ shipped) | Everything after builds on governed metrics, swappable infrastructure and real identity; routing and caching cut cost per question |
 | **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding |
-| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics · 1 Forecasting & simulation | Turns the copilot from a reporter into an analyst |
+| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics · 1 Forecasting & simulation · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down | Turns the copilot from a reporter into an analyst; annotations and data health explain what the numbers alone can't |
+| **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
 | **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
-| **D. Personal** | Fits each user | 7 Settings · 8 Memory | Low risk, high delight; memory benefits from usage data gathered in earlier phases |
-| **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine | Needs a solid permission and audit model (A) and good content to export (B, C) |
+| **D. Personal** | Fits each user | 7 Settings · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
+| **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine · 33 Copilot as MCP / A2A server · 34 Agent registry | Needs a solid permission and audit model (A) and good content to export (B, C) |
 | **F. Decide** | Decision intelligence | 20 Decision intelligence | Combines diagnostics, simulation, context and actions into the decision loop |
 | **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness | Matures with every phase |
 
 The order is a recommendation. Themes 7 and 5 are small enough to bring forward whenever a pilot needs
-them.
+them, and so is explicit semantic memory (wiring `app.user_preferences` into prompts, theme 8).

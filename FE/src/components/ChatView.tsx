@@ -179,17 +179,28 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     if (el.scrollTop < 80) loadOlder()
   }
 
-  const send = async (text: string) => {
+  // Refresh a cached answer: ask the same question again from the same point, bypassing the answer cache. The
+  // new exchange replaces the cached one on screen (on the server it is a sibling branch, like a regenerate).
+  const refresh = (index: number) => {
+    const question = messages[index - 1]
+    if (live?.running || !question || question.role !== 'user') return
+    const text = question.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n')
+    send(text, { parentMessageId: question.parent_message_id, cache: 'refresh', replaceFrom: index - 1 })
+  }
+
+  const send = async (text: string, opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh'; replaceFrom?: number } = {}) => {
     if (live?.running) return
     setNotice(null)
     stickToBottom.current = true
-    const sending = pending.filter((p) => p.upload && pendingState(p) !== 'failed')
+    const replaced = opts.replaceFrom != null ? messages.slice(opts.replaceFrom) : []
+    if (opts.replaceFrom != null) setMessages((m) => m.slice(0, opts.replaceFrom))
+    const sending = opts.replaceFrom != null ? [] : pending.filter((p) => p.upload && pendingState(p) !== 'failed')
     const attachmentIds = sending.map((p) => p.upload!.upload_id)
     const attachBlocks: Block[] = sending.map((p) => ({ type: 'attachment', upload_id: p.upload!.upload_id,
       filename: p.upload!.filename, doc_kind: p.upload!.doc_kind, size_bytes: p.upload!.size_bytes }))
     const keep = pending
     completer.learn(text)
-    setPending((l) => l.filter((p) => pendingState(p) === 'failed'))
+    if (opts.replaceFrom == null) setPending((l) => l.filter((p) => pendingState(p) === 'failed'))
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
       content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
     setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], startedAt: Date.now(), draft: '',
@@ -260,9 +271,10 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             setLive((l) => l && { ...l, running: false, error: data.message })
             break
         }
-      }, undefined, attachmentIds)
+      }, undefined, attachmentIds, { parentMessageId: opts.parentMessageId, cache: opts.cache })
     } catch (e) {
       setSuggesting(false)
+      if (replaced.length) { setMessages((m) => [...m, ...replaced]); setLive(null) }   // put the cached answer back
       const msg = e instanceof ApiError && e.status === 409 ? 'A reply is still being generated. Try again in a moment.'
         : e instanceof ApiError && e.status === 402 ? e.message
         : `Couldn't send: ${(e as Error).message}`
@@ -306,7 +318,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                                 followUps={!live && i === messages.length - 1 && m.status === 'complete'
                                   ? (m.metadata?.suggestions as string[] | undefined) ?? [] : undefined}
                                 suggesting={!live && i === messages.length - 1 && suggesting}
-                                onFollowUp={(q) => setFill((f) => ({ text: q, n: (f?.n ?? 0) + 1 }))} />)}
+                                onFollowUp={(q) => setFill((f) => ({ text: q, n: (f?.n ?? 0) + 1 }))}
+                                onRefresh={!live && i === messages.length - 1 && m.metadata?.cache ? () => refresh(i) : undefined} />)}
           {live && (
             <>
               <UserMessage message={live.user} />

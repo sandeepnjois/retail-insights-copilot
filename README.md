@@ -11,6 +11,10 @@ conversation history.
 > shows usage and an MLflow trace of every chat turn. See [Governance & agent observability](#governance--agent-observability).
 > Users can **attach their own files** (PDF, PowerPoint, Word, Excel, CSV, Markdown, text) to a chat for ad-hoc
 > analysis next to the governed data. See [Ad-hoc analysis over your files](#ad-hoc-analysis-over-your-files).
+> **Verified queries:** agent SQL behind 👍 answers (or flagged by an admin) goes to a review queue; approved,
+> parameterised queries are reused by the Data Analyst instead of writing new SQL. See [Verified queries](#verified-queries-known-good-sql).
+> **Answer cache:** a chat's first question, asked again in the same data scope, is answered in under a second from an
+> earlier answer while data, prompts and model are unchanged. See [Answer cache](#answer-cache).
 >
 > **What's next:** forecasting and what-if simulation, KPI driver-tree diagnostics, automated insights,
 > alerts, dashboards, generated reports/decks, memory, a semantic layer, connectors and a cloud-agnostic
@@ -62,7 +66,8 @@ retail-insights-copilot/
 │   ├── scripts/                    # generate/validate data, loaders, run_backend.py, chat_cli.py
 │   └── src/retail_insights_copilot/
 │       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit
-│       ├── chat/                   # service (one turn), repository (Postgres), context_cache (Redis)
+│       ├── chat/                   # service (one turn), repository (Postgres), context_cache (Redis),
+│       │                           #   answer_cache (reuse a first answer for the same question and scope)
 │       ├── copilot/                # orchestrator (LangGraph) + A2A client
 │       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst (LangGraph + MCP)
 │       ├── prompts/                # MLflow prompt registry client, generic templates, use-case profile,
@@ -71,6 +76,7 @@ retail-insights-copilot/
 │       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets)
 │       ├── security/               # service auth + user scope, SQL guard
 │       ├── admin/                  # governance API: usage dashboard, chat turns, turn + trace detail
+│       ├── verified/               # verified queries: templates + parameters, candidates, review API, LLM draft
 │       ├── uploads/                # user files: S3 storage, extraction, ingestion, DuckDB tables, REST API
 │       ├── observability.py        # MLflow tracing across API, A2A agents and MCP servers
 │       └── rag/sops.py             # SOP chunking + embedding
@@ -168,6 +174,10 @@ tenants ─< personas ─< persona_kpis >─ kpi_definitions ─< kpi_thresholds
                    └──────────< messages ─< tool_calls        (audit: exact SQL + store scope)
                    │  (user_id, persona_id) → user_personas
                    └── current_leaf_message_id ─┘  └─< message_feedback (👍/👎)
+
+tenants ─< verified_queries ─< verified_query_sources >─ messages   (👍 / admin flag: why it's a candidate)
+                  └────────< verified_query_examples                 (example questions, embedded)
+tenants ─< answer_cache >─ messages                                  (first questions + the answer to reuse)
 ```
 The chat model works like Claude and ChatGPT:
 - **Messages form a tree.** `parent_message_id` links each message to the one before it. Editing a
@@ -207,7 +217,7 @@ their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are M
 
 | MCP server | Tools |
 |---|---|
-| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_week` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT) |
+| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_week` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
 | `sop-knowledge` | `list_sops`, `search_sops` (pgvector cosine + full-text, RRF fused), `get_sop_section` |
 | `user-docs` | `list_documents`, `search_documents` (hybrid, like SOPs), `read_document` (page / slide range), `query_tables` (DuckDB SQL over spreadsheet sheets) |
 
@@ -463,7 +473,8 @@ Users attach their own files to a chat and ask about them alongside the governed
 ## Governance & agent observability
 
 Signing in as an admin (`make set-password U=platform.admin` first) opens the governance screen. Its tabs:
-Usage, Agent traces, and Users (accounts, today's credits, add user, reset password, per-user allowance). Admin access is an
+Usage, Agent traces, Verified queries (see [below](#verified-queries-known-good-sql)) and Users (accounts, today's credits, add
+user, reset password, per-user allowance). Admin access is an
 application *role* (`app.user_roles`, seeded from `data/security/app_roles.csv`), not a persona: an admin
 has no data scope and no chats. Every `/api/admin/*` route checks the `platform_admin` role.
 
@@ -521,6 +532,93 @@ has no authentication, so it is bound to localhost. Its metadata lives in its ow
 the same Postgres, created on first start. `make mlflow` opens the UI. Traces contain prompts, tenant
 data rows and SQL, so put the server behind the same access controls as the database in any shared
 deployment.
+
+## Verified queries (known-good SQL)
+
+Questions that were answered well once shouldn't need new SQL each time. Agent-written SQL that worked becomes a
+*verified query*: reviewed, named and parameterised by an admin, then reused by the Data Analyst. Answers built on
+one are faster, cheaper and consistent, and say so with a **✓ verified** badge.
+
+```
+ 👍 on an answer ──► each run_sql result it cites ────┐         admin flags a run_sql call in a turn's audit log
+                                                     ▼                       │
+            app.verified_queries  status: candidate (one per distinct SQL; evidence in verified_query_sources)
+                                                     │  Governance → Verified queries: name, example questions,
+                                                     ▼  :parameters (✨ Draft with AI), check & test run, approve
+            status: approved, version + 1, questions embedded (app.verified_query_examples, pgvector)
+                                                     │
+ Data Analyst ─ preloaded: matches for the request (search_verified_queries, cosine ≥ VERIFIED_QUERY_MIN_SIMILARITY)
+             └─ run_verified_query(query_id, {store_id: "S103", first_week: 31, ...}) ─► guard ─► RLS ─► rows [D#]
+```
+
+- **Candidates.**
+  - A 👍 adds the agent SQL that the answer *cites* (cited `run_sql` results only; KPIs are already governed, file
+    queries and reused sources are skipped). Changing the vote to 👎 withdraws it.
+  - An admin can also open any turn under *Agent traces* → *Audit log* and click **⚑ Propose as verified query** on a
+    `run_sql` call.
+  - The same SQL from several answers is one candidate with all of them as evidence. **Import 👍 answers** adds every
+    earlier 👍 (idempotent).
+- **Review** (Governance → *Verified queries*; candidates with the most evidence first):
+  - **✨ Draft with AI** proposes a name, 4-6 example questions and the template with parameters
+    (prompt `copilot.verified_query_draft` in the registry). Nothing is saved until the admin approves.
+  - **Template:** the SELECT with `:name` placeholders. Parameter types: `text`, `integer`, `number`, `date`,
+    `text_list` (used as `IN (:x)` or `= ANY(:x)`). A parameter without a default must be supplied.
+  - **Check & test run:** the template passes the SQL guard, every placeholder has a parameter and vice versa, and
+    hard-coded store ids are flagged (the query would only work for users who can see them). The test run uses the
+    least-privilege role and row-level security of the user whose answer it came from.
+  - **Approve** embeds the questions (plus name and description) and serves the query; each approval is a new
+    version. An approved query changes only through *Save & approve*. *Retire* stops serving it; *Reopen* sends it
+    back to the queue. Personas can be restricted per query.
+- **Use.** Before the Data Analyst's LLM starts, the tenant-data MCP server's `search_verified_queries` finds the
+  approved queries closest to the request (at most `VERIFIED_QUERY_MATCHES`, above `VERIFIED_QUERY_MIN_SIMILARITY`)
+  and they are listed in its prompt. It runs a match with `run_verified_query`, setting parameters from the request
+  ("September" → weeks 31-35). Values are checked against their types and inserted as typed SQL literals (never
+  pasted as text), then the SQL goes through the same guard, read-only role and row-level security as `run_sql`.
+- **Badge.** The result cites like any data source (`[D1]`), with **✓ verified** in the sources panel and the query
+  name on its SQL.
+- **Measured.** Every use is a `run_verified_query` row in `app.tool_calls` (query id, parameters, exact SQL, store
+  scope). The tab shows each query's uses and the 👍/👎 its answers got (`app.v_verified_query_usage`), and the
+  *verified hit rate*: the share of Data Analyst answers in the last 30 days that used a verified query. A 👎 on a
+  verified answer is the signal to look at that query again.
+
+## Answer cache
+
+Store and district managers ask the same few questions every week, and the data doesn't change in between. The first
+question of a chat is looked up in `app.answer_cache` before any agent runs. A hit copies the earlier answer (text,
+charts, sources) in about a second, with no LLM calls and no credits. The answer shows **⚡ Answered earlier today ·
+reused instantly** with a **Refresh** link that answers the question anew and replaces the cached answer.
+
+```
+ first question of a chat, no files ─► embed + distinguishing terms ─► lookup ── hit ─► copy the answer (audited)
+                                                                        └─ miss ─► normal turn ─► store it
+```
+
+**What makes a hit** (all of them):
+- **Same data scope:** tenant, persona and exactly the same stores, so answers are only shared between users entitled
+  to the same data. An answer that mentions its original asker by name is only reused for that user.
+- **Same versions:** model, data version, use-case profile, and every registry prompt version the answer used must
+  still be the one served. The data version is a fingerprint of writes to the tenant tables and the KPI and persona
+  definitions (Postgres statistics), so any load or edit invalidates every cached answer.
+- **Same question:** embedding similarity of at least `ANSWER_CACHE_MIN_SIMILARITY` (0.9) **and** exactly the same
+  distinguishing terms: numbers, months and periods, ranking words (top, worst), question words (why, what),
+  comparisons (vs plan), and the domain vocabulary (stores, KPIs, categories, products, vendors, SOPs).
+  Embeddings alone aren't enough: "why did conversion dip in late August?" vs "... late September?" scores 0.97,
+  higher than a real paraphrase (0.91), and "top 5" vs "bottom 5" scores 0.93. A doubtful case misses, which only
+  costs a normal answer.
+- **Fresh:** younger than `ANSWER_CACHE_TTL_HOURS` (24) and not invalidated.
+
+**Never cached:** follow-up questions (their meaning depends on the conversation), chats with files, answers with no
+sources (greetings, clarifications), answers where an agent failed, and eval runs (`make eval` never reads or writes
+the cache, so it measures the system).
+
+**Invalidation:** a 👎 on the answer or on a cached copy of it; **Refresh**; a data, prompt, model or profile change;
+the TTL; or *Flush* on the admin Usage tab.
+
+**Governance:** a cached answer is saved like any other (`stop_reason = cache`, `metadata.cache` names the source
+answer and similarity) and records an `answer_cache` row in `app.tool_calls` with the user's store scope, so the
+audit shows who saw which data. The Usage tab shows the share of turns answered from the cache and the live entries;
+Agent traces tags those turns **⚡ answer cache**. `chat_cli.py --cache use|refresh|off` and the API's
+`"cache": "use" | "refresh" | "off"` choose per question.
 
 ## Evaluation
 

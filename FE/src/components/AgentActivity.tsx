@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { Block, Step, ToolCallAudit } from '../types'
+import { SqlBlock } from './Sql'
 
 export const AGENT_NAMES: Record<string, string> = {
   copilot: 'Copilot',
@@ -97,7 +98,7 @@ export function HistoryActivity({ blocks, messageId }: { blocks: Block[]; messag
                   {t.data_scope?.length ? ` · scope ${t.data_scope.join(',')}` : ''}
                 </span>
               </div>
-              {t.sql_text && <details><summary>SQL</summary><pre>{t.sql_text}</pre></details>}
+              {t.sql_text && <details><summary>SQL</summary><SqlBlock sql={t.sql_text} /></details>}
               {t.error_message && <div className="error-text small">{t.error_message}</div>}
             </li>
           ))}

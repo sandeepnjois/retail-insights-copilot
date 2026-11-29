@@ -135,7 +135,7 @@
     {
       "name": "app.personas",
       "type": "BASE TABLE",
-      "comment": "Business personas (store manager, district manager). Drives default KPIs, data scope level and the assistant system prompt.",
+      "comment": "Business personas (store manager, district manager). Drives default KPIs, data scope level, and the persona values the generic prompts are filled with.",
       "columns": [
         {
           "name": "persona_id",
@@ -174,18 +174,6 @@
           "nullable": true
         },
         {
-          "name": "system_prompt",
-          "type": "text",
-          "nullable": false,
-          "comment": "Template with {placeholders}. Rendered at conversation start and stored as that conversation's root system message, so later prompt edits never rewrite history."
-        },
-        {
-          "name": "system_prompt_version",
-          "type": "integer",
-          "nullable": false,
-          "default": "1"
-        },
-        {
           "name": "is_active",
           "type": "boolean",
           "nullable": false,
@@ -202,6 +190,26 @@
           "type": "timestamp with time zone",
           "nullable": false,
           "default": "now()"
+        },
+        {
+          "name": "guidance",
+          "type": "text",
+          "nullable": true,
+          "comment": "How the assistant should work for this persona ({{persona_guidance}} in the orchestrator prompt)."
+        },
+        {
+          "name": "starter_questions",
+          "type": "jsonb",
+          "nullable": false,
+          "default": "'[]'::jsonb",
+          "comment": "JSON array of example questions shown on the welcome screen and used for inline completion."
+        },
+        {
+          "name": "knowledge_refs",
+          "type": "text[]",
+          "nullable": false,
+          "default": "'{}'::text[]",
+          "comment": "Knowledge documents (e.g. SOP ids) this persona may read ({{knowledge_list}} in prompts)."
         }
       ],
       "indexes": [
@@ -346,6 +354,30 @@
           "type": "timestamp with time zone",
           "nullable": false,
           "default": "now()"
+        },
+        {
+          "name": "created_via",
+          "type": "varchar(10)",
+          "nullable": false,
+          "default": "'seed'::character varying"
+        },
+        {
+          "name": "daily_credit_limit",
+          "type": "numeric(8,2)",
+          "nullable": true,
+          "comment": "Per-user override of the daily credit allowance (NULL = CREDITS_PER_DAY)."
+        },
+        {
+          "name": "account_user_id",
+          "type": "uuid",
+          "nullable": true,
+          "comment": "Set on a workspace: the account (real person) it belongs to. NULL for accounts and seeded users."
+        },
+        {
+          "name": "profile_of",
+          "type": "uuid",
+          "nullable": true,
+          "comment": "Set on a workspace: the seeded persona user whose persona and data access it mirrors."
         }
       ],
       "indexes": [
@@ -368,15 +400,44 @@
         },
         {
           "name": "ux_users_email",
-          "def": "CREATE UNIQUE INDEX ux_users_email ON app.users USING btree (tenant_id, lower((email)::text))",
+          "def": "CREATE UNIQUE INDEX ux_users_email ON app.users USING btree (tenant_id, lower((email)::text)) WHERE (account_user_id IS NULL)",
           "table": "app.users",
           "columns": [
             "tenant_id",
             "lower"
           ]
+        },
+        {
+          "name": "ux_users_workspace",
+          "def": "CREATE UNIQUE INDEX ux_users_workspace ON app.users USING btree (account_user_id, profile_of) WHERE (account_user_id IS NOT NULL)",
+          "table": "app.users",
+          "columns": [
+            "account_user_id",
+            "profile_of"
+          ]
         }
       ],
       "constraints": [
+        {
+          "name": "users_created_via_check",
+          "type": "CHECK",
+          "def": "CHECK (((created_via)::text = ANY ((ARRAY['seed'::character varying, 'signup'::character varying, 'admin'::character varying, 'profile'::character varying])::text[])))",
+          "table": "app.users",
+          "referenced_table": "",
+          "columns": [
+            "created_via"
+          ]
+        },
+        {
+          "name": "users_daily_credit_limit_check",
+          "type": "CHECK",
+          "def": "CHECK ((daily_credit_limit \u003e= (0)::numeric))",
+          "table": "app.users",
+          "referenced_table": "",
+          "columns": [
+            "daily_credit_limit"
+          ]
+        },
         {
           "name": "users_tenant_id_fkey",
           "type": "FOREIGN KEY",
@@ -391,12 +452,38 @@
           ]
         },
         {
+          "name": "users_account_user_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (account_user_id) REFERENCES app.users(user_id) ON DELETE CASCADE",
+          "table": "app.users",
+          "referenced_table": "app.users",
+          "columns": [
+            "account_user_id"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
           "name": "users_pkey",
           "type": "PRIMARY KEY",
           "def": "PRIMARY KEY (user_id)",
           "table": "app.users",
           "referenced_table": "",
           "columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "users_profile_of_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (profile_of) REFERENCES app.users(user_id) ON DELETE SET NULL",
+          "table": "app.users",
+          "referenced_table": "app.users",
+          "columns": [
+            "profile_of"
+          ],
+          "referenced_columns": [
             "user_id"
           ]
         },
@@ -1005,6 +1092,12 @@
           "name": "display_order",
           "type": "smallint",
           "nullable": false
+        },
+        {
+          "name": "is_pinned",
+          "type": "boolean",
+          "nullable": false,
+          "default": "false"
         }
       ],
       "indexes": [
@@ -1934,6 +2027,14 @@
           "columns": [
             "agent_name",
             "created_at"
+          ]
+        },
+        {
+          "name": "ix_tool_calls_verified",
+          "def": "CREATE INDEX ix_tool_calls_verified ON app.tool_calls USING btree (((input -\u003e\u003e 'query_id'::text))) WHERE ((tool_name)::text = 'run_verified_query'::text)",
+          "table": "app.tool_calls",
+          "columns": [
+            "expr"
           ]
         }
       ],
@@ -3203,6 +3304,998 @@
           "def": "CREATE TRIGGER trg_conversation_uploads_validate BEFORE INSERT OR UPDATE ON app.conversation_uploads FOR EACH ROW EXECUTE FUNCTION app.conversation_uploads_validate()"
         }
       ]
+    },
+    {
+      "name": "app.user_credentials",
+      "type": "BASE TABLE",
+      "comment": "Password sign-in. Ten wrong passwords in a row lock the account for 15 minutes.",
+      "columns": [
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "password_hash",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "failed_attempts",
+          "type": "smallint",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "locked_until",
+          "type": "timestamp with time zone",
+          "nullable": true
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "user_credentials_pkey",
+          "def": "CREATE UNIQUE INDEX user_credentials_pkey ON app.user_credentials USING btree (user_id)",
+          "table": "app.user_credentials",
+          "columns": [
+            "user_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "user_credentials_user_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE",
+          "table": "app.user_credentials",
+          "referenced_table": "app.users",
+          "columns": [
+            "user_id"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "user_credentials_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (user_id)",
+          "table": "app.user_credentials",
+          "referenced_table": "",
+          "columns": [
+            "user_id"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "app.auth_sessions",
+      "type": "BASE TABLE",
+      "comment": "Signed-in sessions. Sliding expiry; deleted on sign-out. metered=false: a session minted by a local script with database access (chat_cli, eval runs); its turns use no daily credits.",
+      "columns": [
+        {
+          "name": "token_hash",
+          "type": "character(64)",
+          "nullable": false
+        },
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        },
+        {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        },
+        {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "nullable": false
+        },
+        {
+          "name": "user_agent",
+          "type": "varchar(300)",
+          "nullable": true
+        },
+        {
+          "name": "ip",
+          "type": "varchar(64)",
+          "nullable": true
+        },
+        {
+          "name": "metered",
+          "type": "boolean",
+          "nullable": false,
+          "default": "true"
+        },
+        {
+          "name": "acting_user_id",
+          "type": "uuid",
+          "nullable": true
+        }
+      ],
+      "indexes": [
+        {
+          "name": "auth_sessions_pkey",
+          "def": "CREATE UNIQUE INDEX auth_sessions_pkey ON app.auth_sessions USING btree (token_hash)",
+          "table": "app.auth_sessions",
+          "columns": [
+            "token_hash"
+          ]
+        },
+        {
+          "name": "ix_auth_sessions_user",
+          "def": "CREATE INDEX ix_auth_sessions_user ON app.auth_sessions USING btree (user_id)",
+          "table": "app.auth_sessions",
+          "columns": [
+            "user_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "auth_sessions_acting_user_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (acting_user_id) REFERENCES app.users(user_id) ON DELETE SET NULL",
+          "table": "app.auth_sessions",
+          "referenced_table": "app.users",
+          "columns": [
+            "acting_user_id"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "auth_sessions_user_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE",
+          "table": "app.auth_sessions",
+          "referenced_table": "app.users",
+          "columns": [
+            "user_id"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "auth_sessions_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (token_hash)",
+          "table": "app.auth_sessions",
+          "referenced_table": "",
+          "columns": [
+            "token_hash"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "app.usage_ledger",
+      "type": "BASE TABLE",
+      "comment": "LLM cost per user and call, priced from LLM_PRICING. Daily credits = sum(cost_usd) / USD_PER_CREDIT.",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "bigint",
+          "nullable": false,
+          "default": "nextval('app.usage_ledger_entry_id_seq'::regclass)"
+        },
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "message_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "kind",
+          "type": "varchar(20)",
+          "nullable": false
+        },
+        {
+          "name": "model",
+          "type": "varchar(80)",
+          "nullable": false
+        },
+        {
+          "name": "input_tokens",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "output_tokens",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "cost_usd",
+          "type": "numeric(12,6)",
+          "nullable": false
+        },
+        {
+          "name": "usage_date",
+          "type": "date",
+          "nullable": false
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "usage_ledger_pkey",
+          "def": "CREATE UNIQUE INDEX usage_ledger_pkey ON app.usage_ledger USING btree (entry_id)",
+          "table": "app.usage_ledger",
+          "columns": [
+            "entry_id"
+          ]
+        },
+        {
+          "name": "ix_usage_ledger_user_day",
+          "def": "CREATE INDEX ix_usage_ledger_user_day ON app.usage_ledger USING btree (user_id, usage_date)",
+          "table": "app.usage_ledger",
+          "columns": [
+            "user_id",
+            "usage_date"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "usage_ledger_kind_check",
+          "type": "CHECK",
+          "def": "CHECK (((kind)::text = ANY ((ARRAY['chat_turn'::character varying, 'suggestions'::character varying, 'title'::character varying])::text[])))",
+          "table": "app.usage_ledger",
+          "referenced_table": "",
+          "columns": [
+            "kind"
+          ]
+        },
+        {
+          "name": "usage_ledger_user_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE",
+          "table": "app.usage_ledger",
+          "referenced_table": "app.users",
+          "columns": [
+            "user_id"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "usage_ledger_message_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE SET NULL",
+          "table": "app.usage_ledger",
+          "referenced_table": "app.messages",
+          "columns": [
+            "message_id"
+          ],
+          "referenced_columns": [
+            "message_id"
+          ]
+        },
+        {
+          "name": "usage_ledger_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (entry_id)",
+          "table": "app.usage_ledger",
+          "referenced_table": "",
+          "columns": [
+            "entry_id"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "app.verified_queries",
+      "type": "BASE TABLE",
+      "comment": "Known-good SQL. Candidates come from agent SQL behind 👍 answers or flagged by admins; approved ones are reused by the Data Analyst instead of writing new SQL.",
+      "columns": [
+        {
+          "name": "query_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()"
+        },
+        {
+          "name": "tenant_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "status",
+          "type": "varchar(10)",
+          "nullable": false,
+          "default": "'candidate'::character varying",
+          "comment": "candidate (in the review queue) | approved (served to agents) | rejected | retired (was approved, no longer served)"
+        },
+        {
+          "name": "name",
+          "type": "varchar(160)",
+          "nullable": true
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "questions",
+          "type": "text[]",
+          "nullable": false,
+          "default": "'{}'::text[]"
+        },
+        {
+          "name": "sql_template",
+          "type": "text",
+          "nullable": false,
+          "comment": "The SELECT with :name placeholders for its parameters. Starts as the original SQL; values are substituted as typed SQL literals at run time and the result passes the SQL guard and RLS."
+        },
+        {
+          "name": "parameters",
+          "type": "jsonb",
+          "nullable": false,
+          "default": "'[]'::jsonb",
+          "comment": "Parameter specs: [{name, type (text|integer|number|date|text_list), description, default}]. A parameter without a default must be supplied."
+        },
+        {
+          "name": "personas",
+          "type": "text[]",
+          "nullable": false,
+          "default": "'{}'::text[]",
+          "comment": "Persona codes that may use the query; empty = every persona. Row-level security still limits the rows."
+        },
+        {
+          "name": "original_sql",
+          "type": "text",
+          "nullable": false,
+          "comment": "The SQL exactly as the agent wrote it (provenance)."
+        },
+        {
+          "name": "original_question",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "sql_fingerprint",
+          "type": "character(32)",
+          "nullable": false,
+          "comment": "md5 of the normalised original SQL: one candidate per distinct query, however many answers it came from."
+        },
+        {
+          "name": "tables",
+          "type": "text[]",
+          "nullable": false,
+          "default": "'{}'::text[]"
+        },
+        {
+          "name": "version",
+          "type": "integer",
+          "nullable": false,
+          "default": "0",
+          "comment": "Incremented on every approval; recorded on each use."
+        },
+        {
+          "name": "review_note",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "reviewed_by",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "reviewed_at",
+          "type": "timestamp with time zone",
+          "nullable": true
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "verified_queries_pkey",
+          "def": "CREATE UNIQUE INDEX verified_queries_pkey ON app.verified_queries USING btree (query_id)",
+          "table": "app.verified_queries",
+          "columns": [
+            "query_id"
+          ]
+        },
+        {
+          "name": "verified_queries_tenant_id_sql_fingerprint_key",
+          "def": "CREATE UNIQUE INDEX verified_queries_tenant_id_sql_fingerprint_key ON app.verified_queries USING btree (tenant_id, sql_fingerprint)",
+          "table": "app.verified_queries",
+          "columns": [
+            "tenant_id",
+            "sql_fingerprint"
+          ]
+        },
+        {
+          "name": "ix_verified_queries_status",
+          "def": "CREATE INDEX ix_verified_queries_status ON app.verified_queries USING btree (tenant_id, status, updated_at DESC)",
+          "table": "app.verified_queries",
+          "columns": [
+            "tenant_id",
+            "status",
+            "updated_at"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "verified_queries_check",
+          "type": "CHECK",
+          "def": "CHECK ((((status)::text \u003c\u003e 'approved'::text) OR ((name IS NOT NULL) AND (cardinality(questions) \u003e 0))))",
+          "table": "app.verified_queries",
+          "referenced_table": "",
+          "columns": [
+            "status",
+            "name",
+            "questions"
+          ]
+        },
+        {
+          "name": "verified_queries_status_check",
+          "type": "CHECK",
+          "def": "CHECK (((status)::text = ANY ((ARRAY['candidate'::character varying, 'approved'::character varying, 'rejected'::character varying, 'retired'::character varying])::text[])))",
+          "table": "app.verified_queries",
+          "referenced_table": "",
+          "columns": [
+            "status"
+          ]
+        },
+        {
+          "name": "verified_queries_tenant_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE",
+          "table": "app.verified_queries",
+          "referenced_table": "app.tenants",
+          "columns": [
+            "tenant_id"
+          ],
+          "referenced_columns": [
+            "tenant_id"
+          ]
+        },
+        {
+          "name": "verified_queries_reviewed_by_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (reviewed_by) REFERENCES app.users(user_id) ON DELETE SET NULL",
+          "table": "app.verified_queries",
+          "referenced_table": "app.users",
+          "columns": [
+            "reviewed_by"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "verified_queries_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (query_id)",
+          "table": "app.verified_queries",
+          "referenced_table": "",
+          "columns": [
+            "query_id"
+          ]
+        },
+        {
+          "name": "verified_queries_tenant_id_sql_fingerprint_key",
+          "type": "UNIQUE",
+          "def": "UNIQUE (tenant_id, sql_fingerprint)",
+          "table": "app.verified_queries",
+          "referenced_table": "",
+          "columns": [
+            "tenant_id",
+            "sql_fingerprint"
+          ]
+        }
+      ],
+      "triggers": [
+        {
+          "name": "trg_verified_queries_updated",
+          "def": "CREATE TRIGGER trg_verified_queries_updated BEFORE UPDATE ON app.verified_queries FOR EACH ROW EXECUTE FUNCTION app.touch_updated_at()"
+        }
+      ]
+    },
+    {
+      "name": "app.verified_query_sources",
+      "type": "BASE TABLE",
+      "comment": "Why a query is a candidate: the assistant answers it came from, as a 👍 (feedback) or an admin flag.",
+      "columns": [
+        {
+          "name": "query_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "message_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "origin",
+          "type": "varchar(10)",
+          "nullable": false
+        },
+        {
+          "name": "tool_call_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "added_by",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "verified_query_sources_pkey",
+          "def": "CREATE UNIQUE INDEX verified_query_sources_pkey ON app.verified_query_sources USING btree (query_id, message_id, origin)",
+          "table": "app.verified_query_sources",
+          "columns": [
+            "query_id",
+            "message_id",
+            "origin"
+          ]
+        },
+        {
+          "name": "ix_verified_query_sources_message",
+          "def": "CREATE INDEX ix_verified_query_sources_message ON app.verified_query_sources USING btree (message_id)",
+          "table": "app.verified_query_sources",
+          "columns": [
+            "message_id"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "verified_query_sources_origin_check",
+          "type": "CHECK",
+          "def": "CHECK (((origin)::text = ANY ((ARRAY['feedback'::character varying, 'admin'::character varying])::text[])))",
+          "table": "app.verified_query_sources",
+          "referenced_table": "",
+          "columns": [
+            "origin"
+          ]
+        },
+        {
+          "name": "verified_query_sources_added_by_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (added_by) REFERENCES app.users(user_id) ON DELETE SET NULL",
+          "table": "app.verified_query_sources",
+          "referenced_table": "app.users",
+          "columns": [
+            "added_by"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "verified_query_sources_message_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE",
+          "table": "app.verified_query_sources",
+          "referenced_table": "app.messages",
+          "columns": [
+            "message_id"
+          ],
+          "referenced_columns": [
+            "message_id"
+          ]
+        },
+        {
+          "name": "verified_query_sources_tool_call_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (tool_call_id) REFERENCES app.tool_calls(tool_call_id) ON DELETE SET NULL",
+          "table": "app.verified_query_sources",
+          "referenced_table": "app.tool_calls",
+          "columns": [
+            "tool_call_id"
+          ],
+          "referenced_columns": [
+            "tool_call_id"
+          ]
+        },
+        {
+          "name": "verified_query_sources_query_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (query_id) REFERENCES app.verified_queries(query_id) ON DELETE CASCADE",
+          "table": "app.verified_query_sources",
+          "referenced_table": "app.verified_queries",
+          "columns": [
+            "query_id"
+          ],
+          "referenced_columns": [
+            "query_id"
+          ]
+        },
+        {
+          "name": "verified_query_sources_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (query_id, message_id, origin)",
+          "table": "app.verified_query_sources",
+          "referenced_table": "",
+          "columns": [
+            "query_id",
+            "message_id",
+            "origin"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "app.verified_query_examples",
+      "type": "BASE TABLE",
+      "comment": "Questions an approved query answers (plus its name and description), embedded for retrieval. Rebuilt on every approval.",
+      "columns": [
+        {
+          "name": "query_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "question",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "embedding",
+          "type": "vector(1536)",
+          "nullable": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "verified_query_examples_pkey",
+          "def": "CREATE UNIQUE INDEX verified_query_examples_pkey ON app.verified_query_examples USING btree (query_id, question)",
+          "table": "app.verified_query_examples",
+          "columns": [
+            "query_id",
+            "question"
+          ]
+        },
+        {
+          "name": "ix_verified_query_examples_embedding",
+          "def": "CREATE INDEX ix_verified_query_examples_embedding ON app.verified_query_examples USING hnsw (embedding vector_cosine_ops)",
+          "table": "app.verified_query_examples",
+          "columns": [
+            "embedding"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "verified_query_examples_query_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (query_id) REFERENCES app.verified_queries(query_id) ON DELETE CASCADE",
+          "table": "app.verified_query_examples",
+          "referenced_table": "app.verified_queries",
+          "columns": [
+            "query_id"
+          ],
+          "referenced_columns": [
+            "query_id"
+          ]
+        },
+        {
+          "name": "verified_query_examples_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (query_id, question)",
+          "table": "app.verified_query_examples",
+          "referenced_table": "",
+          "columns": [
+            "query_id",
+            "question"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "app.v_verified_query_usage",
+      "type": "VIEW",
+      "comment": "Per verified query: how often agents ran it, in how many answers, and the 👍/👎 those answers got.",
+      "columns": [
+        {
+          "name": "query_id",
+          "type": "uuid",
+          "nullable": true
+        },
+        {
+          "name": "uses",
+          "type": "bigint",
+          "nullable": true
+        },
+        {
+          "name": "answers",
+          "type": "bigint",
+          "nullable": true
+        },
+        {
+          "name": "thumbs_up",
+          "type": "bigint",
+          "nullable": true
+        },
+        {
+          "name": "thumbs_down",
+          "type": "bigint",
+          "nullable": true
+        },
+        {
+          "name": "errors",
+          "type": "bigint",
+          "nullable": true
+        },
+        {
+          "name": "last_used_at",
+          "type": "timestamp with time zone",
+          "nullable": true
+        }
+      ],
+      "def": "CREATE VIEW v_verified_query_usage AS (\n SELECT q.query_id,\n    count(tc.tool_call_id) AS uses,\n    count(DISTINCT tc.message_id) AS answers,\n    count(DISTINCT tc.message_id) FILTER (WHERE (f.rating = 1)) AS thumbs_up,\n    count(DISTINCT tc.message_id) FILTER (WHERE (f.rating = '-1'::integer)) AS thumbs_down,\n    count(tc.tool_call_id) FILTER (WHERE ((tc.status)::text \u003c\u003e 'success'::text)) AS errors,\n    max(tc.created_at) AS last_used_at\n   FROM ((app.verified_queries q\n     LEFT JOIN app.tool_calls tc ON ((((tc.tool_name)::text = 'run_verified_query'::text) AND ((tc.input -\u003e\u003e 'query_id'::text) = (q.query_id)::text))))\n     LEFT JOIN app.message_feedback f ON ((f.message_id = tc.message_id)))\n  GROUP BY q.query_id\n)",
+      "referenced_tables": [
+        "app.verified_queries",
+        "app.tool_calls",
+        "app.message_feedback"
+      ]
+    },
+    {
+      "name": "app.answer_cache",
+      "type": "BASE TABLE",
+      "comment": "Semantic answer cache: first questions of chats and the answers they got, reused for the same question in the same scope while data, prompts and model are unchanged.",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "uuid",
+          "nullable": false,
+          "default": "gen_random_uuid()"
+        },
+        {
+          "name": "tenant_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "scope_key",
+          "type": "text",
+          "nullable": false,
+          "comment": "tenant | persona | sorted store ids: answers are shared only between users entitled to exactly the same data."
+        },
+        {
+          "name": "persona_code",
+          "type": "varchar(40)",
+          "nullable": false
+        },
+        {
+          "name": "data_scope",
+          "type": "varchar(8)[]",
+          "nullable": false,
+          "default": "'{}'::character varying[]"
+        },
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "question",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "question_norm",
+          "type": "text",
+          "nullable": false
+        },
+        {
+          "name": "entities",
+          "type": "text[]",
+          "nullable": false,
+          "default": "'{}'::text[]",
+          "comment": "Distinguishing terms of the question (numbers, periods, ranking and question words, domain terms). Must match exactly for a hit."
+        },
+        {
+          "name": "embedding",
+          "type": "vector(1536)",
+          "nullable": false
+        },
+        {
+          "name": "source_message_id",
+          "type": "uuid",
+          "nullable": false
+        },
+        {
+          "name": "model",
+          "type": "varchar(80)",
+          "nullable": false
+        },
+        {
+          "name": "prompts",
+          "type": "jsonb",
+          "nullable": false,
+          "default": "'[]'::jsonb",
+          "comment": "Registry prompt versions the answer was produced with; a hit requires each to still be the version served."
+        },
+        {
+          "name": "data_version",
+          "type": "character(32)",
+          "nullable": false,
+          "comment": "Fingerprint of writes to the tenant data and the KPI / persona definitions when the answer was produced."
+        },
+        {
+          "name": "context_version",
+          "type": "character(32)",
+          "nullable": false,
+          "comment": "Fingerprint of the use-case profile (prompt variables) when the answer was produced."
+        },
+        {
+          "name": "hits",
+          "type": "integer",
+          "nullable": false,
+          "default": "0"
+        },
+        {
+          "name": "last_hit_at",
+          "type": "timestamp with time zone",
+          "nullable": true
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "default": "now()"
+        },
+        {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "nullable": false
+        },
+        {
+          "name": "invalidated_at",
+          "type": "timestamp with time zone",
+          "nullable": true
+        },
+        {
+          "name": "invalidated_reason",
+          "type": "varchar(40)",
+          "nullable": true,
+          "comment": "thumbs_down | refreshed | flushed"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "answer_cache_pkey",
+          "def": "CREATE UNIQUE INDEX answer_cache_pkey ON app.answer_cache USING btree (entry_id)",
+          "table": "app.answer_cache",
+          "columns": [
+            "entry_id"
+          ]
+        },
+        {
+          "name": "ix_answer_cache_lookup",
+          "def": "CREATE INDEX ix_answer_cache_lookup ON app.answer_cache USING btree (scope_key, data_version, expires_at) WHERE (invalidated_at IS NULL)",
+          "table": "app.answer_cache",
+          "columns": [
+            "scope_key",
+            "data_version",
+            "expires_at"
+          ]
+        },
+        {
+          "name": "ix_answer_cache_source",
+          "def": "CREATE INDEX ix_answer_cache_source ON app.answer_cache USING btree (source_message_id)",
+          "table": "app.answer_cache",
+          "columns": [
+            "source_message_id"
+          ]
+        },
+        {
+          "name": "ix_answer_cache_embedding",
+          "def": "CREATE INDEX ix_answer_cache_embedding ON app.answer_cache USING hnsw (embedding vector_cosine_ops)",
+          "table": "app.answer_cache",
+          "columns": [
+            "embedding"
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "name": "answer_cache_tenant_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE",
+          "table": "app.answer_cache",
+          "referenced_table": "app.tenants",
+          "columns": [
+            "tenant_id"
+          ],
+          "referenced_columns": [
+            "tenant_id"
+          ]
+        },
+        {
+          "name": "answer_cache_user_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE",
+          "table": "app.answer_cache",
+          "referenced_table": "app.users",
+          "columns": [
+            "user_id"
+          ],
+          "referenced_columns": [
+            "user_id"
+          ]
+        },
+        {
+          "name": "answer_cache_source_message_id_fkey",
+          "type": "FOREIGN KEY",
+          "def": "FOREIGN KEY (source_message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE",
+          "table": "app.answer_cache",
+          "referenced_table": "app.messages",
+          "columns": [
+            "source_message_id"
+          ],
+          "referenced_columns": [
+            "message_id"
+          ]
+        },
+        {
+          "name": "answer_cache_pkey",
+          "type": "PRIMARY KEY",
+          "def": "PRIMARY KEY (entry_id)",
+          "table": "app.answer_cache",
+          "referenced_table": "",
+          "columns": [
+            "entry_id"
+          ]
+        }
+      ]
     }
   ],
   "relations": [
@@ -3231,6 +4324,32 @@
       ],
       "parent_cardinality": "exactly_one",
       "def": "FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.users",
+      "columns": [
+        "account_user_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (account_user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.users",
+      "columns": [
+        "profile_of"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (profile_of) REFERENCES app.users(user_id) ON DELETE SET NULL"
     },
     {
       "table": "app.user_personas",
@@ -3629,6 +4748,201 @@
       ],
       "parent_cardinality": "exactly_one",
       "def": "FOREIGN KEY (upload_id) REFERENCES app.user_uploads(upload_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.user_credentials",
+      "columns": [
+        "user_id"
+      ],
+      "cardinality": "zero_or_one",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.auth_sessions",
+      "columns": [
+        "acting_user_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (acting_user_id) REFERENCES app.users(user_id) ON DELETE SET NULL"
+    },
+    {
+      "table": "app.auth_sessions",
+      "columns": [
+        "user_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.usage_ledger",
+      "columns": [
+        "user_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.usage_ledger",
+      "columns": [
+        "message_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.messages",
+      "parent_columns": [
+        "message_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE SET NULL"
+    },
+    {
+      "table": "app.verified_queries",
+      "columns": [
+        "tenant_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.tenants",
+      "parent_columns": [
+        "tenant_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.verified_queries",
+      "columns": [
+        "reviewed_by"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (reviewed_by) REFERENCES app.users(user_id) ON DELETE SET NULL"
+    },
+    {
+      "table": "app.verified_query_sources",
+      "columns": [
+        "added_by"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (added_by) REFERENCES app.users(user_id) ON DELETE SET NULL"
+    },
+    {
+      "table": "app.verified_query_sources",
+      "columns": [
+        "message_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.messages",
+      "parent_columns": [
+        "message_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.verified_query_sources",
+      "columns": [
+        "tool_call_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.tool_calls",
+      "parent_columns": [
+        "tool_call_id"
+      ],
+      "parent_cardinality": "zero_or_one",
+      "def": "FOREIGN KEY (tool_call_id) REFERENCES app.tool_calls(tool_call_id) ON DELETE SET NULL"
+    },
+    {
+      "table": "app.verified_query_sources",
+      "columns": [
+        "query_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.verified_queries",
+      "parent_columns": [
+        "query_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (query_id) REFERENCES app.verified_queries(query_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.verified_query_examples",
+      "columns": [
+        "query_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.verified_queries",
+      "parent_columns": [
+        "query_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (query_id) REFERENCES app.verified_queries(query_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.answer_cache",
+      "columns": [
+        "tenant_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.tenants",
+      "parent_columns": [
+        "tenant_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (tenant_id) REFERENCES app.tenants(tenant_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.answer_cache",
+      "columns": [
+        "user_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.users",
+      "parent_columns": [
+        "user_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (user_id) REFERENCES app.users(user_id) ON DELETE CASCADE"
+    },
+    {
+      "table": "app.answer_cache",
+      "columns": [
+        "source_message_id"
+      ],
+      "cardinality": "zero_or_more",
+      "parent_table": "app.messages",
+      "parent_columns": [
+        "message_id"
+      ],
+      "parent_cardinality": "exactly_one",
+      "def": "FOREIGN KEY (source_message_id) REFERENCES app.messages(message_id) ON DELETE CASCADE"
     },
     {
       "table": "app.users",

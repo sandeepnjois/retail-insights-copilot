@@ -65,15 +65,15 @@ CREATE VIEW v_user_kpi_targets AS (
 
 ## Referenced Tables
 
-| Name                                            | Columns | Comment                                                                                                                                  | Type       |
-| ----------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| [app.user_kpis](app.user_kpis.md)               | 9       | KPIs a user sees under a given persona. Seeded from persona_kpis; user customisations (pin, hide, reorder, add) are preserved on reseed. | BASE TABLE |
-| [app.users](app.users.md)                       | 12      | Application users. employee_id links to the tenant HR record; it is a soft reference because tenant data is reloaded independently.      | BASE TABLE |
-| [app.personas](app.personas.md)                 | 12      | Business personas (store manager, district manager). Drives default KPIs, data scope level and the assistant system prompt.              | BASE TABLE |
-| [app.kpi_definitions](app.kpi_definitions.md)   | 20      | Governed KPI definitions (semantic layer). The assistant should compute KPIs from sql_template rather than inventing formulas.           | BASE TABLE |
-| [app.user_data_access](app.user_data_access.md) | 8       | One row per store a user may see. RLS policies on tenant tables will filter store_id against this table.                                 | BASE TABLE |
-| [LATERAL](LATERAL.md)                           | 0       |                                                                                                                                          |            |
-| [app.kpi_thresholds](app.kpi_thresholds.md)     | 4       | Green/red cut-offs per KPI, optionally per store (format-specific targets). Between the two = AMBER.                                     | BASE TABLE |
+| Name                                            | Columns | Comment                                                                                                                                                 | Type       |
+| ----------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| [app.user_kpis](app.user_kpis.md)               | 9       | KPIs a user sees under a given persona. Seeded from persona_kpis; user customisations (pin, hide, reorder, add) are preserved on reseed.                | BASE TABLE |
+| [app.users](app.users.md)                       | 16      | Application users. employee_id links to the tenant HR record; it is a soft reference because tenant data is reloaded independently.                     | BASE TABLE |
+| [app.personas](app.personas.md)                 | 13      | Business personas (store manager, district manager). Drives default KPIs, data scope level, and the persona values the generic prompts are filled with. | BASE TABLE |
+| [app.kpi_definitions](app.kpi_definitions.md)   | 20      | Governed KPI definitions (semantic layer). The assistant should compute KPIs from sql_template rather than inventing formulas.                          | BASE TABLE |
+| [app.user_data_access](app.user_data_access.md) | 8       | One row per store a user may see. RLS policies on tenant tables will filter store_id against this table.                                                | BASE TABLE |
+| [LATERAL](LATERAL.md)                           | 0       |                                                                                                                                                         |            |
+| [app.kpi_thresholds](app.kpi_thresholds.md)     | 4       | Green/red cut-offs per KPI, optionally per store (format-specific targets). Between the two = AMBER.                                                    | BASE TABLE |
 
 ## Relations
 

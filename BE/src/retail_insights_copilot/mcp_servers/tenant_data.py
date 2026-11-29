@@ -6,6 +6,8 @@ Tools (the LLM chooses among them):
   run_kpi           compute a governed KPI (SQL from app.kpi_definitions) for a date range
   run_kpi_by_week   the same governed KPI, per fiscal week (trends, best/worst weeks)
   run_sql           run one read-only SELECT written by the agent (guarded + RLS)
+  search_verified_queries  approved, known-good queries that answer a question like this one
+  run_verified_query       run one of them with typed parameter values (guarded + RLS, like run_sql)
 
 Every result carries a `citation` describing exactly what data produced it.
 
@@ -15,12 +17,18 @@ Run:  uv run python -m retail_insights_copilot.mcp_servers.tenant_data     (http
 from __future__ import annotations
 
 import time
+import uuid
 from datetime import date, timedelta
+from typing import Any
 
 from retail_insights_copilot.kpis import to_psycopg
+from retail_insights_copilot.llm import aembed
 from retail_insights_copilot.mcp_servers.common import (Context, caller, jsonable, new_server, pools, result_title,
                                                         scoped_query, serve, settings)
 from retail_insights_copilot.security.sql_guard import SqlRejected, check_sql
+from retail_insights_copilot.verified.repository import VerifiedQueryRepository
+from retail_insights_copilot.verified.template import (TemplateError, describe_params, parse_params, render,
+                                                       resolve_values)
 
 DATA_PERIOD = {"fiscal_year": 2026, "quarter": 3, "fiscal_weeks": "27-39",
                "start_date": "2026-08-02", "end_date": "2026-10-31",
@@ -31,7 +39,8 @@ mcp = new_server(
     "tenant-data",
     instructions="Read-only access to Cascade Ridge Outfitters' retail operational data (sales, traffic, "
                  "inventory, labor, plan, employees) for the stores the caller may see. Prefer run_kpi for "
-                 "governed KPIs; use get_data_catalog before writing SQL for run_sql.",
+                 "governed KPIs; check search_verified_queries before writing SQL; use get_data_catalog before "
+                 "writing SQL for run_sql.",
 )
 
 _catalog_cache: dict | None = None
@@ -278,6 +287,81 @@ async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
         "row_limit": settings().sql_row_limit,
         "citation": {"kind": "sql", "title": result_title(purpose), "tables": checked.tables, "sql": checked.sql,
                      "row_count": len(rows), "scope": list(scope.stores), "duration_ms": ms},
+    }
+
+
+def _verified(ctx: Context) -> VerifiedQueryRepository:
+    return VerifiedQueryRepository(pools(ctx).meta)
+
+
+@mcp.tool()
+async def search_verified_queries(ctx: Context, question: str) -> dict:
+    """Find verified queries: known-good SQL approved by the organisation, that answer a request like this one.
+    Check this before writing SQL. If a match answers the request (possibly with other parameter values, e.g.
+    another store or period), run it with run_verified_query instead of writing new SQL.
+
+    Args:
+        question: the data request in plain language, e.g. 'weekly net sales vs plan for S101 in September'.
+    """
+    scope = await caller(ctx)
+    [vector] = await aembed([" ".join(question.split())[:2000]])
+    hits = await _verified(ctx).search(scope.user_id, scope.persona, vector, k=settings().verified_matches,
+                                       min_similarity=settings().verified_min_similarity)
+    return {"matches": [{"query_id": h["query_id"], "name": h["name"], "description": h["description"] or "",
+                         "parameters": describe_params(parse_params(h["parameters"])),
+                         "similarity": h["similarity"], "answers_questions_like": h["matched_question"],
+                         "tables": h["tables"]} for h in hits],
+            "note": "Run a match with run_verified_query(query_id, parameters). Parameters you leave out use "
+                    "their default. Write SQL with run_sql only for what no match answers."}
+
+
+@mcp.tool()
+async def run_verified_query(ctx: Context, query_id: str, parameters: dict[str, Any] | None = None,
+                             purpose: str = "") -> dict:
+    """Run a verified query (from search_verified_queries) with parameter values. Values are checked against
+    each parameter's type; parameters you leave out use their default. Row-level security limits results to
+    the caller's stores, as for run_sql.
+
+    Args:
+        query_id: the query_id of a verified query.
+        parameters: values by parameter name, e.g. {"store_id": "S103", "first_week": 31, "last_week": 35}.
+        purpose: optional title for the result as a noun phrase, e.g. 'Weekly net sales vs plan, S103
+            (September)'. Defaults to the query's name.
+    """
+    scope = await caller(ctx)
+    try:
+        qid = str(uuid.UUID(str(query_id).strip()))
+    except ValueError:
+        raise ValueError(f"'{query_id}' is not a verified query id. Use a query_id from search_verified_queries.") from None
+    q = await _verified(ctx).approved(qid, scope.user_id, scope.persona)
+    if not q:
+        raise ValueError("No approved verified query with that id is available to this user. Search again, or "
+                         "write the SQL with run_sql.")
+    params = parse_params(q["parameters"])
+    try:
+        values = resolve_values(params, parameters)
+        checked = check_sql(render(q["sql_template"], params, values), await _allowed_tables(ctx))
+    except TemplateError as e:
+        raise ValueError(f"{e} Parameters: {describe_params(params)}") from e
+    except SqlRejected as e:
+        raise ValueError(f"Verified query rejected by the SQL guard: {e}") from e
+    t0 = time.perf_counter()
+    try:
+        cols, rows, truncated = await scoped_query(pools(ctx).agent, scope, checked.sql,
+                                                   limit=settings().sql_row_limit)
+    except Exception as e:  # noqa: BLE001
+        msg = getattr(getattr(e, "diag", None), "message_primary", None) or str(e)
+        raise ValueError(f"Verified query failed in PostgreSQL: {msg}. Write the SQL with run_sql instead.") from e
+    ms = int((time.perf_counter() - t0) * 1000)
+    shown = ", ".join(f"{k} {', '.join(map(str, v)) if isinstance(v, list) else v}" for k, v in values.items())
+    return {
+        "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
+        "row_limit": settings().sql_row_limit, "verified_query": q["name"],
+        "citation": {"kind": "sql", "title": result_title(purpose) if purpose.strip() else
+                     (f"{q['name']} ({shown})" if shown else q["name"]),
+                     "tables": checked.tables, "sql": checked.sql, "params": values, "row_count": len(rows),
+                     "scope": list(scope.stores), "duration_ms": ms,
+                     "verified": {"query_id": q["query_id"], "name": q["name"], "version": q["version"]}},
     }
 
 

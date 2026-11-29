@@ -3,6 +3,7 @@
     POST /messages ─► lock conversation ─► load context (Redis, or rehydrate from Postgres)
                   ─► session context: the user's prompt variables (Redis; rebuilt if expired)
                   ─► persist user message ─► placeholder assistant message (status=streaming)
+                  ─► first question of a chat: answer cache lookup ── hit ─► copy that answer, done (no LLM calls)
                   ─► Copilot orchestrator (LangGraph -> A2A agents -> MCP tools)   ── SSE events ─►
                   ─► persist final message + citations + tool-call audit ─► update Redis window
                   ─► release lock ─► auto-title (first exchange) + 1-3 follow-up suggestions, in parallel
@@ -26,6 +27,7 @@ from collections.abc import AsyncIterator
 
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.accounts.credits import CreditService
+from retail_insights_copilot.chat.answer_cache import AnswerCache, CacheHit, Probe, cache_meta
 from retail_insights_copilot.chat.assist import follow_ups
 from retail_insights_copilot.chat.context_cache import ConversationContext, message_sources
 from retail_insights_copilot.chat.repository import ChatRepository
@@ -60,9 +62,10 @@ def sse(event: str, data: dict) -> str:
 
 class ChatService:
     def __init__(self, repo: ChatRepository, context: ConversationContext, copilot: Copilot,
-                 uploads: UploadRepository, sessions: SessionContextStore, credits: CreditService | None = None):
+                 uploads: UploadRepository, sessions: SessionContextStore, credits: CreditService | None = None,
+                 cache: AnswerCache | None = None):
         self.repo, self.context, self.copilot, self.uploads = repo, context, copilot, uploads
-        self.sessions, self.credits = sessions, credits
+        self.sessions, self.credits, self.cache = sessions, credits, cache
         self._tasks: set[asyncio.Task] = set()
 
     def _metered(self, user: dict) -> bool:
@@ -85,9 +88,10 @@ class ChatService:
 
     async def start_turn(self, user: dict, conversation_id: str, text: str,
                          parent_message_id: str | None = None, attachment_ids: list[str] | None = None,
-                         trace_experiment_id: str | None = None) -> AsyncIterator[str]:
+                         trace_experiment_id: str | None = None, cache_mode: str = "use") -> AsyncIterator[str]:
         """Validate synchronously (so HTTP errors are real status codes), then stream.
-        `trace_experiment_id`: MLflow experiment for this turn's trace (eval runs); default MLFLOW_EXPERIMENT."""
+        `trace_experiment_id`: MLflow experiment for this turn's trace (eval runs); default MLFLOW_EXPERIMENT.
+        `cache_mode`: use (reuse a cached answer if there is one) | refresh (answer anew and replace it) | off."""
         text = (text or "").strip()
         if not text:
             raise TurnRejected(422, "Message is empty.")
@@ -109,7 +113,7 @@ class ChatService:
             await queue.put((event, data))
 
         task = asyncio.create_task(self._run(user, conv, text, parent_message_id, attachments, emit, lock,
-                                             trace_experiment_id))
+                                             trace_experiment_id, cache_mode))
         self._tasks.add(task)
         task.add_done_callback(lambda t: (self._tasks.discard(t), queue.put_nowait(None)))
         return self._stream(queue)
@@ -127,7 +131,7 @@ class ChatService:
             yield sse(*item)
 
     async def _run(self, user: dict, conv: dict, text: str, parent_message_id: str | None, attachments: list[dict],
-                   emit, lock: str, trace_experiment_id: str | None = None) -> None:
+                   emit, lock: str, trace_experiment_id: str | None = None, cache_mode: str = "use") -> None:
         cid, persona = conv["conversation_id"], conv["persona_code"]
         with obs.span("chat_turn", "AGENT", inputs={"question": text}, experiment_id=trace_experiment_id,
                       attributes={"conversation_id": cid, "user.username": user["username"], "user.persona": persona,
@@ -135,7 +139,7 @@ class ChatService:
                                   "attachments": len(attachments)}) as root:
             obs.tag_trace(session_id=cid, user=user["username"], request_preview=text[:300],
                           tags={"persona": persona, "conversation_id": cid, "user_id": user["user_id"]})
-            await self._turn(user, conv, text, parent_message_id, attachments, emit, lock, root)
+            await self._turn(user, conv, text, parent_message_id, attachments, emit, lock, root, cache_mode)
 
     async def _wait_ready(self, files: list[dict], emit) -> None:
         """Files sent while still processing: wait (bounded) so this turn can already use them."""
@@ -155,7 +159,7 @@ class ChatService:
                                   "target": "document_analyst", "label": "Files ready"})
 
     async def _turn(self, user: dict, conv: dict, text: str, parent_message_id: str | None, attachments: list[dict],
-                    emit, lock: str, root) -> None:
+                    emit, lock: str, root, cache_mode: str = "use") -> None:
         cid, persona = conv["conversation_id"], conv["persona_code"]
         t0 = time.perf_counter()
         assistant = None
@@ -184,6 +188,15 @@ class ChatService:
                                         "assistant_message_id": assistant["message_id"],
                                         "context": {"source": window.source, "messages": len(window.messages),
                                                     "window": settings().chat_context_messages}})
+
+            # The first question of a chat, without files, can come from the answer cache (follow-ups never do:
+            # their meaning depends on the conversation)
+            probe = None
+            if (self.cache and self.cache.enabled and cache_mode != "off" and not window.messages and not attachments):
+                probe = await self._probe(user, persona, text, root)
+            if probe and cache_mode == "use" and (hit := await self._lookup(probe, user, root)):
+                await self._serve_cached(user, conv, text, assistant, hit, emit, lock, root, t0)
+                return
 
             await self._wait_ready(attachments, emit)
             session, session_source = await self.sessions.get(user, persona)
@@ -253,7 +266,21 @@ class ChatService:
                     root.set_attributes({"suggestions": " | ".join(qs)})
                 await emit("suggestions", {"message_id": final["message_id"], "questions": qs})
 
-            await asyncio.gather(suggest(), *([title()] if not conv.get("title") else []))
+            async def remember() -> None:
+                # a substantive, complete first answer becomes reusable (a refresh replaces the entry it refreshed).
+                # Not when an agent failed to answer; tool errors inside an agent (a SQL retry, a chart spec fixed
+                # after validation) are normal self-correction.
+                if not probe or not result.citations or result.stop_reason != "end_turn" or any(
+                        t.get("status") == "error" and t.get("agent_name") == "copilot" for t in result.tool_calls):
+                    return
+                try:
+                    entry = await self.cache.store(probe, user, persona, final["message_id"], result.model,
+                                                   result.prompts, supersede=cache_mode == "refresh")
+                    root.set_attributes({"answer_cache": f"stored {entry}"})
+                except Exception:  # noqa: BLE001 - the answer is saved; caching is an optimisation
+                    log.exception("answer cache store failed for %s", final["message_id"])
+
+            await asyncio.gather(suggest(), remember(), *([title()] if not conv.get("title") else []))
             if self._metered(user):        # the balance after this turn and its extras
                 await emit("credits", (await self.credits.balance(user["user_id"])).to_dict())
         except Exception as e:  # noqa: BLE001
@@ -271,6 +298,64 @@ class ChatService:
         finally:
             await self.context.release(cid, lock)
             await emit("done", {"conversation_id": cid})
+
+    # -- answer cache --------------------------------------------------------------------------------
+    async def _probe(self, user: dict, persona: str, text: str, root) -> Probe | None:
+        try:
+            return await self.cache.probe(user, persona, text)
+        except Exception as e:  # noqa: BLE001 - no cache this turn; answer normally
+            log.warning("answer cache probe failed: %s", e)
+            root.set_attributes({"answer_cache": f"unavailable: {type(e).__name__}"})
+            return None
+
+    async def _lookup(self, probe: Probe, user: dict, root) -> CacheHit | None:
+        try:
+            hit = await self.cache.lookup(probe, user)
+        except Exception as e:  # noqa: BLE001
+            log.warning("answer cache lookup failed: %s", e)
+            return None
+        root.set_attributes({"answer_cache": f"hit {hit.entry_id} ({hit.similarity})" if hit else "miss",
+                             "answer_cache.entities": ",".join(probe.entities)})
+        return hit
+
+    async def _serve_cached(self, user: dict, conv: dict, text: str, assistant: dict, hit: CacheHit, emit,
+                            lock: str, root, t0: float) -> None:
+        """Answer from the cache: the source answer's text, charts and sources, without any LLM call or credits.
+        The data the user sees is audited (tool call `answer_cache`), like any data access."""
+        cid = conv["conversation_id"]
+        citations = [b for b in hit.content if b.get("type") == "citation"]
+        charts = [b for b in hit.content if b.get("type") == "chart"]
+        answer = "\n\n".join(b.get("text", "") for b in hit.content if b.get("type") == "text").strip()
+        for ch in charts:      # with their rows, as the live view expects
+            await emit("chart", {"chart": ch, "sources": [c for c in citations if c.get("id") in (ch.get("source_ids") or [])]})
+        await emit("answer.delta", {"text": answer})
+        ms = int((time.perf_counter() - t0) * 1000)
+        final = await self.repo.complete_message(
+            assistant["message_id"], hit.content, status="complete", model=hit.model, stop_reason="cache",
+            usage={"input_tokens": 0, "output_tokens": 0}, latency_ms=ms,
+            metadata={"cache": cache_meta(hit), "agents": [], "llm_calls": 0, "citations": len(citations),
+                      "charts": len(charts), "prompts": {p["name"]: p["version"] for p in hit.prompts},
+                      **({"suggestions": hit.suggestions} if hit.suggestions else {})})
+        await self.repo.insert_tool_calls(assistant["message_id"], [{
+            "tool_use_id": f"cache-{hit.entry_id[:8]}", "tool_name": "answer_cache", "agent_name": "copilot",
+            "input": {"entry_id": hit.entry_id, "similarity": hit.similarity},
+            "output": {"source_message_id": hit.source_message_id, "cached_at": hit.cached_at,
+                       "sources": [c.get("id") for c in citations]},
+            "status": "success", "data_scope": [s["store_id"] for s in user["stores"]], "duration_ms": ms}])
+        await self.context.append(cid, {"id": final["message_id"], "role": "assistant", "text": answer,
+                                        **({"sources": src} if (src := message_sources(citations)) else {})},
+                                  final["message_id"])
+        await emit("answer.completed", {"message": final})
+        await self.context.release(cid, lock)
+        await self.cache.record_hit(hit.entry_id)
+        root.set_outputs({"answer": answer, "stop_reason": "cache", "cache": cache_meta(hit),
+                          "sources": [c.get("id") for c in citations]})
+        obs.tag_trace(response_preview=answer[:300], tags={"answer_cache": "hit"})
+        if not conv.get("title"):
+            t = hit.title or clean_title(text) or text[:60]
+            await self.repo.set_title(cid, t)
+            await emit("conversation.title", {"conversation_id": cid, "title": t})
+        await emit("suggestions", {"message_id": final["message_id"], "questions": hit.suggestions})
 
     async def _title(self, question: str, answer: str, session: dict, on_usage=None) -> str:
         try:

@@ -31,6 +31,7 @@ from retail_insights_copilot.accounts.router import router as auth_router
 from retail_insights_copilot.admin.repository import AdminRepository
 from retail_insights_copilot.admin.router import router as admin_router
 from retail_insights_copilot.api.voice import router as voice_router
+from retail_insights_copilot.chat.answer_cache import AnswerCache
 from retail_insights_copilot.chat.assist import vocabulary
 from retail_insights_copilot.chat.context_cache import ConversationContext
 from retail_insights_copilot.chat.repository import ChatRepository
@@ -45,6 +46,8 @@ from retail_insights_copilot.uploads import storage
 from retail_insights_copilot.uploads.ingest import Ingestor
 from retail_insights_copilot.uploads.repository import UploadRepository
 from retail_insights_copilot.uploads.router import router as uploads_router
+from retail_insights_copilot.verified.repository import VerifiedQueryRepository
+from retail_insights_copilot.verified.router import router as verified_router
 
 logging.basicConfig(level=logging.INFO, format="[api] %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("api")
@@ -66,18 +69,24 @@ async def lifespan(app: FastAPI):
         repo, context, directory, redis, pool)
     app.state.uploads, app.state.ingestor = uploads, Ingestor(uploads)
     app.state.accounts, app.state.credits = AccountRepository(pool), CreditService(pool)
-    app.state.chat = ChatService(repo, context, Copilot(directory), uploads, sessions, app.state.credits)
+    app.state.answer_cache = AnswerCache(pool)
+    app.state.chat = ChatService(repo, context, Copilot(directory), uploads, sessions, app.state.credits,
+                                 app.state.answer_cache)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
         await app.state.ingestor.resume_pending()
     except Exception as e:  # noqa: BLE001 - chat works without uploads; upload calls report the error
         log.warning("object store unavailable at %s: %s", s.s3_endpoint, e)
     app.state.admin_repo = AdminRepository(pool)
+    app.state.verified = VerifiedQueryRepository(pool)
+    # least-privilege role (RLS applies) for admin test runs of verified queries
+    app.state.agent_pool = await open_pool("agent", "copilot-api-agent", max_size=2)
     app.state.current_user = current_user
     try:
         yield
     finally:
         await directory.close()
+        await app.state.agent_pool.close()
         await redis.aclose()
         await pool.close()
 
@@ -88,6 +97,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http
 app.include_router(auth_router)
 app.include_router(voice_router)
 app.include_router(admin_router)
+app.include_router(verified_router)
 app.include_router(uploads_router)
 
 
@@ -284,6 +294,8 @@ class NewMessage(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
     parent_message_id: str | None = None
     attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)   # files from POST /api/uploads
+    # answer cache (first question of a chat): use a cached answer | refresh = answer anew and replace it | off
+    cache: Literal["use", "refresh", "off"] = "use"
 
 
 @app.post("/api/conversations/{conversation_id}/messages")
@@ -293,12 +305,14 @@ async def send_message(request: Request, user: User, conversation_id: str, body:
     turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed, suggestions?,
     conversation.title?, error?, done.
     X-Eval-Experiment: an eval run's MLflow experiment id - the turn's trace goes there instead of the app
-    experiment (ignored unless the experiment is tagged eval_type=regression)."""
+    experiment (ignored unless the experiment is tagged eval_type=regression). Eval turns never use the answer
+    cache, so they measure the system, not the cache."""
     trace_experiment = await asyncio.to_thread(obs.eval_experiment, x_eval_experiment) if x_eval_experiment else None
     try:
         stream = await request.app.state.chat.start_turn(user, conversation_id, body.content, body.parent_message_id,
                                                          [str(a) for a in body.attachment_ids],
-                                                         trace_experiment_id=trace_experiment)
+                                                         trace_experiment_id=trace_experiment,
+                                                         cache_mode="off" if x_eval_experiment else body.cache)
     except TurnRejected as e:
         raise HTTPException(e.status, e.detail) from e
     return StreamingResponse(stream, media_type="text/event-stream",
@@ -327,6 +341,17 @@ async def feedback(request: Request, user: User, message_id: str, body: Feedback
     if obs.enabled() and (trace_id := await repo(request).trace_id_for(message_id)):
         # the rating becomes an assessment on the turn's MLflow trace (sync client -> threadpool)
         tasks.add_task(obs.log_user_feedback, trace_id, body.rating, user["username"], body.reasons, body.comment)
+    # 👍: the agent SQL this answer cites becomes a verified-query candidate (👎 withdraws it)
+    tasks.add_task(verified_feedback, request.app.state.verified, message_id, body.rating)
+    if body.rating == -1:   # a disliked answer is never served from the answer cache again
+        await request.app.state.answer_cache.invalidate_message(message_id)
+
+
+async def verified_feedback(repo: VerifiedQueryRepository, message_id: str, rating: int) -> None:
+    try:
+        await (repo.from_feedback(message_id) if rating == 1 else repo.drop_feedback(message_id))
+    except Exception:  # noqa: BLE001 - feedback is saved either way; the admin can import 👍 answers later
+        log.exception("verified-query candidates from feedback on %s failed", message_id)
 
 
 @app.get("/api/messages/{message_id}/tool-calls")

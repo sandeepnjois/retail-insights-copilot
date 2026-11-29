@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'
-import type { AdminFilters, TurnOnly, UsageOverview } from '../../types'
+import type { AdminFilters, AnswerCacheStats, TurnOnly, UsageOverview } from '../../types'
 import { DayChart } from './DayChart'
 import { AGENT_LABEL, fmtCompact, fmtDateTime, fmtInt, fmtMs, fmtPct } from './format'
 
@@ -21,6 +21,14 @@ export function UsageTab({ filters, onDrill }: {
 }) {
   const [data, setData] = useState<UsageOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [cache, setCache] = useState<AnswerCacheStats | null>(null)
+  const [flushed, setFlushed] = useState<string | null>(null)
+  useEffect(() => { adminApi.answerCache().then(setCache).catch(() => setCache(null)) }, [])
+  const flush = async () => {
+    const r = await adminApi.flushAnswerCache()
+    setFlushed(`${r.flushed} cached answer${r.flushed === 1 ? '' : 's'} flushed`)
+    adminApi.answerCache().then(setCache).catch(() => {})
+  }
   const { from, to, user, persona } = filters
 
   useEffect(() => {
@@ -58,6 +66,11 @@ export function UsageTab({ filters, onDrill }: {
                     ? <a href={data.tracing.experiment_url} target="_blank" rel="noreferrer">{fmtInt(t.traced)} turns in MLflow ↗</a>
                     : `${fmtInt(t.traced)} turns`)
                 : 'tracing is off'} />
+        <Stat label="Answered from cache" value={fmtPct(t.cache_hits, t.turns)}
+              sub={<>{fmtInt(t.cache_hits)} turns, no LLM calls
+                {cache && <> · {cache.enabled ? `${fmtInt(cache.live)} cached answers` : 'cache off'}
+                  {cache.enabled && cache.live > 0 && <> · <button type="button" className="link-btn" onClick={flush}>flush</button></>}</>}
+                {flushed && <div>{flushed}</div>}</>} />
       </section>
 
       <section className="card">

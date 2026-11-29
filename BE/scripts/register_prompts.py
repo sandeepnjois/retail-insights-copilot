@@ -34,6 +34,7 @@ PURPOSE = {
     "viz_designer": "Visualization Designer agent: writes validated Vega-Lite chart specs",
     "follow_ups": "Ask-next suggestions after each answer (JSON output)",
     "chat_title": "Short title for a new chat",
+    "verified_query_draft": "Admin review: draft a verified query (name, questions, parameterised SQL) from agent SQL (JSON output)",
 }
 
 

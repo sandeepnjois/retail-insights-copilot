@@ -209,11 +209,25 @@ class AccountRepository:
                     (acc["tenant_id"], f"{acc['username']}{WORKSPACE_SEP}{pr['username']}"[:60], acc["email"],
                      acc["display_name"], acc["timezone"], acc["user_id"], pr["user_id"]))).fetchone())["user_id"]
                 await conn.execute("INSERT INTO app.user_preferences (user_id) VALUES (%s)", (wid,))
-            # persona, data access and KPIs mirror the profile
-            await conn.execute("DELETE FROM app.user_personas WHERE user_id = %s", (wid,))
+            # persona, data access and KPIs mirror the profile. Personas are synced in place, not deleted and
+            # re-inserted: the workspace's conversations reference (user_id, persona_id), so a persona that has
+            # chats must stay (it is only removed once the profile drops it and no chat uses it).
+            await conn.execute("UPDATE app.user_personas SET is_default = false WHERE user_id = %s AND is_default",
+                               (wid,))
             await conn.execute("""INSERT INTO app.user_personas (user_id, persona_id, is_default, assigned_by)
                                   SELECT %s, persona_id, is_default, 'profile' FROM app.user_personas
-                                  WHERE user_id = %s""", (wid, pr["user_id"]))
+                                  WHERE user_id = %s
+                                  ON CONFLICT (user_id, persona_id) DO UPDATE
+                                      SET is_default = EXCLUDED.is_default, assigned_by = EXCLUDED.assigned_by""",
+                               (wid, pr["user_id"]))
+            await conn.execute("""DELETE FROM app.user_personas wp
+                                  WHERE wp.user_id = %s
+                                    AND NOT EXISTS (SELECT 1 FROM app.user_personas pp
+                                                    WHERE pp.user_id = %s AND pp.persona_id = wp.persona_id)
+                                    AND NOT EXISTS (SELECT 1 FROM app.conversations c
+                                                    WHERE c.user_id = wp.user_id AND c.persona_id = wp.persona_id)""",
+                               (wid, pr["user_id"]))
+            await conn.execute("DELETE FROM app.user_kpis WHERE user_id = %s", (wid,))   # re-copied below
             await conn.execute("DELETE FROM app.user_data_access WHERE user_id = %s", (wid,))
             await conn.execute("""INSERT INTO app.user_data_access (user_id, store_id, district_id, access_level,
                                       valid_from, valid_to, granted_by)

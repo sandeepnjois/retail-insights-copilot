@@ -15,8 +15,11 @@ The pattern used by large chat products:
 
 Keys (all expire together):
   conv:{id}:ctx   LIST  JSON messages {id, role, text}, oldest first, at most N
-  conv:{id}:meta  HASH  leaf, system_prompt, persona, built_at, source
+  conv:{id}:meta  HASH  leaf, persona, built_at, source
   conv:{id}:lock  STR   holder id of an in-flight turn (short TTL)
+
+The system prompt is not part of the window: it is rendered on every turn from the prompt registry
+and the user's session context (prompts/session.py).
 """
 
 from __future__ import annotations
@@ -38,7 +41,6 @@ if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) 
 
 @dataclass
 class ContextWindow:
-    system_prompt: str
     persona: str
     messages: list[dict]       # previous messages, oldest first: {id, role, text}
     source: str                # cache | rehydrated:miss | rehydrated:stale
@@ -69,7 +71,7 @@ class ConversationContext:
             async with self.redis.pipeline(transaction=True) as p:          # sliding TTL
                 p.expire(ctx_k, self.ttl).expire(meta_k, self.ttl)
                 await p.execute()
-            return ContextWindow(meta["system_prompt"], meta.get("persona", ""), [json.loads(i) for i in items],
+            return ContextWindow(meta.get("persona", ""), [json.loads(i) for i in items],
                                  "cache", expected_leaf)
         return await self.rehydrate(conversation_id, expected_leaf, "rehydrated:stale" if meta else "rehydrated:miss")
 
@@ -84,7 +86,6 @@ class ConversationContext:
                 WHERE c.conversation_id = %s""", (conversation_id,))).fetchone()
         if not rows:
             raise LookupError(f"conversation {conversation_id} has no thread ending at {leaf}")
-        system_prompt = message_text(rows[0]["content"])
         window = [{"id": r["id"], "role": r["role"], "text": message_text(r["content"])}
                   for r in rows[1:] if r["status"] == "complete" and r["role"] in ("user", "assistant")]
         window = [w for w in window if w["text"]][-self.n:]
@@ -93,12 +94,13 @@ class ConversationContext:
             p.delete(ctx_k)
             if window:
                 p.rpush(ctx_k, *[json.dumps(w) for w in window])
-            p.hset(meta_k, mapping={"leaf": leaf, "system_prompt": system_prompt,
+            p.hdel(meta_k, "system_prompt")          # written by older versions
+            p.hset(meta_k, mapping={"leaf": leaf,
                                     "persona": persona["persona_code"] if persona else "",
                                     "built_at": str(int(time.time())), "source": reason})
             p.expire(ctx_k, self.ttl).expire(meta_k, self.ttl)
             await p.execute()
-        return ContextWindow(system_prompt, persona["persona_code"] if persona else "", window, reason, leaf)
+        return ContextWindow(persona["persona_code"] if persona else "", window, reason, leaf)
 
     # -- write --------------------------------------------------------------------------
     async def append(self, conversation_id: str, message: dict, new_leaf: str) -> None:

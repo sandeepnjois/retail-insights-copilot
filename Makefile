@@ -1,7 +1,7 @@
 # Retail Insights Copilot - developer commands
 #
 # First time:   make setup        (env file, Python + Node deps)
-#               make infra db     (Postgres + Redis, load tenant data + SOPs + app schema)
+#               make infra db     (Postgres + Redis + MLflow, load tenant data + SOPs + app schema + prompts)
 # Every day:    make up           (infra + all backend services + UI; Ctrl-C stops the app)
 #               make stop         (stop app processes; `make infra-down` stops containers too)
 #
@@ -23,7 +23,7 @@ Q      ?= How did my store do against plan last quarter?
 BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_copilot)
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
-.PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo data validate \
+.PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
         up backend frontend stop restart status health chat mlflow storage ui-build docs logs-db psql redis-cli clean
 
 help: ## Show this help
@@ -63,7 +63,7 @@ infra-reset: ## Delete containers AND the data volumes (asks first); re-run `mak
 # ---------------------------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------------------------
-db: db-tenant db-app ## Load everything: tenant data + SOP embeddings + RLS, then app schema + seeds
+db: db-tenant db-app prompts ## Load everything: tenant data + SOP embeddings + RLS, app schema + seeds, prompts
 
 db-tenant: ## (Re)load tenant schema: CSVs, SOP knowledge base (embeddings), RLS + agent role
 	cd $(BE) && uv run python scripts/load_tenant_data.py
@@ -119,6 +119,12 @@ health: ## Call the API health endpoint
 
 chat: ## Ask a question from the terminal: make chat Q="..." USER_=laura.mitchell
 	cd $(BE) && uv run python scripts/chat_cli.py --user $(USER_) "$(Q)"
+
+prompts: ## Register the generic agent prompts in the MLflow Prompt Registry (never overwrites UI edits)
+	cd $(BE) && uv run python scripts/register_prompts.py
+
+prompts-update: ## Add the repo's prompt templates as new MLflow versions where they differ (alias unchanged)
+	cd $(BE) && uv run python scripts/register_prompts.py --update
 
 mlflow: ## Open the MLflow UI (one trace per chat turn, across all agents and MCP servers)
 	@curl -sf $(MLFLOW)/health >/dev/null || { echo "MLflow is not running - start it with: make infra"; exit 1; }

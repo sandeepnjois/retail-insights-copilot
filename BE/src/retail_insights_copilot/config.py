@@ -64,6 +64,17 @@ class Settings:
     mlflow_experiment: str = os.getenv("MLFLOW_EXPERIMENT", "retail-insights-copilot")
     mlflow_ui_url: str = os.getenv("MLFLOW_UI_URL", "")
 
+    # Prompts: generic templates in the MLflow Prompt Registry (prompts/registry.py), resolved by alias.
+    # PROMPT_ALIAS=latest serves every saved version immediately; `production` needs an explicit promotion.
+    prompt_namespace: str = os.getenv("PROMPT_NAMESPACE", "copilot")
+    prompt_alias: str = os.getenv("PROMPT_ALIAS", "production")
+    prompt_cache_seconds: int = _int("PROMPT_CACHE_SECONDS", 60)
+
+    # Use-case profile: the domain-specific values the generic prompts are filled with (prompts/usecase.py)
+    usecase_file: str = os.getenv("USECASE_FILE", "")
+    # Session context: user + persona + use-case prompt variables, built at sign-in and kept in Redis
+    session_context_ttl_seconds: int = _int("SESSION_CONTEXT_TTL_SECONDS", 8 * 3600)
+
     # Guardrails
     sql_row_limit: int = _int("SQL_ROW_LIMIT", 500)
     sql_timeout_ms: int = _int("SQL_TIMEOUT_MS", 10000)

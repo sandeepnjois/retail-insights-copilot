@@ -52,18 +52,21 @@ retail-insights-copilot/
 │   ├── security/user_access.csv    # user → store entitlements (RLS)
 │   ├── security/app_roles.csv      # application roles (platform_admin) incl. admin-only users
 │   ├── kpis/kpi_catalog.yaml       # 10 governed KPI definitions with SQL + thresholds
+│   ├── usecase.yaml                # use-case profile: the domain values the generic prompts are filled with
 │   └── sops/
 │       ├── store_manager/          # SOP-SM-001 Inventory & OOS · SOP-SM-002 Labor & Productivity
 │       └── district_manager/       # SOP-DM-001 WBR & Performance · SOP-DM-002 Shrink & Margin
 ├── BE/                             # backend (uv project, Python 3.12)
 │   ├── db/tenant/                  # 001 schema · 002 SOP knowledge base (pgvector) · 003 RLS + agent role
-│   ├── db/app/                     # 001-005 migrations + seed/personas.yaml (prompts, pinned KPIs)
+│   ├── db/app/                     # 001-007 migrations + seed/personas.yaml (persona guidance, pinned KPIs)
 │   ├── scripts/                    # generate/validate data, loaders, run_backend.py, chat_cli.py
 │   └── src/retail_insights_copilot/
 │       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit
 │       ├── chat/                   # service (one turn), repository (Postgres), context_cache (Redis)
 │       ├── copilot/                # orchestrator (LangGraph) + A2A client
 │       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst (LangGraph + MCP)
+│       ├── prompts/                # MLflow prompt registry client, generic templates, use-case profile,
+│       │                           #   session context (Redis)
 │       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search),
 │       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets)
 │       ├── security/               # service auth + user scope, SQL guard
@@ -81,7 +84,8 @@ retail-insights-copilot/
 Everything is wrapped in the root [Makefile](Makefile) (`make help` lists all targets):
 ```bash
 make setup          # .env from .env.example (fill in secrets + LLM key), uv + npm dependencies
-make infra db       # Postgres + Redis, then load tenant data, SOP embeddings, RLS and the app schema
+make infra db       # Postgres + Redis + MLflow, then load tenant data, SOP embeddings, RLS, the app schema,
+                    #   and register the agent prompts in MLflow (make prompts)
 make up             # all backend services + UI  ->  http://localhost:5173   (Ctrl-C stops)
 make status         # containers, service ports, API health
 make stop           # stop app processes        (make infra-down stops the containers)
@@ -94,6 +98,7 @@ cp .env.example .env                           # fill in passwords + LLM_GATEWAY
 cd BE && uv sync
 uv run python scripts/load_tenant_data.py      # data + SOP embeddings + RLS
 uv run python scripts/load_app_data.py --demo  # app schema, users, KPIs, demo chats
+uv run python scripts/register_prompts.py      # generic agent prompts -> MLflow Prompt Registry
 uv run python scripts/run_backend.py           # MCP x3, A2A agents x4, API :8010 (one command)
 cd ../FE && npm install && npm run dev         # UI at http://localhost:5173
 ```
@@ -166,8 +171,10 @@ The chat model works like Claude and ChatGPT:
   user message or regenerating a reply creates a *sibling*. `conversations.current_leaf_message_id`
   marks the branch on screen, and `app.get_thread(conversation_id)` returns that branch root-first,
   with `sibling_index/sibling_count` for the `< 2/3 >` arrows.
-- **The root is the system message.** It is the persona's prompt rendered for this user and
-  snapshotted at the start of the conversation, so later prompt edits never rewrite history.
+- **The root is the system message.** It anchors the tree and records the persona and data scope. The
+  system prompt itself is rendered on every turn from the prompt registry (see
+  [Prompts and use-case context](#prompts-and-use-case-context)), and each assistant message records the
+  prompt versions that produced it (`metadata.prompts`).
 - **Turn-taking is enforced:** user → assistant → user. A conversation can't run under a persona
   the user doesn't hold. A parent message must belong to the same conversation.
 - **Content is a JSONB array of typed blocks:** `text`, `tool_use`, `tool_result`, `citation`. Text
@@ -291,6 +298,73 @@ uv run python scripts/chat_cli.py --conversation <id> "Why, and what does the SO
 
 **Model.** `LLM_MODEL_ID` in `.env` (default `openai/gpt-4.1-mini`, via llmgateway.io).
 `openai/gpt-4.1` gave noticeably better root-cause analysis in testing, at higher cost.
+
+## Prompts and use-case context
+
+The agent prompts are **generic**. Nothing about a client, an industry or a persona is written into them.
+They live in the **MLflow Prompt Registry** as versioned templates with `{{variables}}`. Everything specific
+to the use case and the user arrives as variable values. To point the copilot at a new use case, write a new
+profile and personas. The prompts stay as they are.
+
+```
+ MLflow Prompt Registry                 Use-case profile               Postgres app.*
+ copilot.orchestrator@production        data/usecase.yaml              personas: name, description,
+ copilot.data_analyst@production        org, calendar, data topics,      guidance, knowledge sources
+ copilot.sop_advisor ...                sanity ranges, root-cause      user: name, data scope, KPIs
+   (edit + version in the MLflow UI)    method, chart conventions,     KPI catalog
+        │                               agent cards                          │
+        │                                      └──────────┬─────────────────┘
+        │                         sign-in: POST /api/session builds the session context
+        │                                                 ▼
+        │                         Redis  session:{user}:{persona}:context  (JSON, 8h TTL)
+        │                                                 │ read on every turn (rebuilt if expired)
+        ▼                                                 ▼
+   template  ──────────────── render ◄─────── prompt variables ──► sent to each A2A agent as `prompt_vars`
+```
+
+| Prompt (`copilot.` …) | Used by | Use-case / persona variables it reads |
+|---|---|---|
+| `orchestrator` | Copilot (every turn) | `assistant_name`, `organization_*`, `persona_*`, `data_scope`, `kpi_list`, `knowledge_*`, `calendar_notes`, `data_topics`, `routing_guidance`, `answer_guidance` |
+| `orchestrator_files` / `orchestrator_wrap_up` | Copilot (files attached / step limit) | `file_list` / `findings` |
+| `data_analyst` | Data Analyst | `kpi_catalog`, `domain_notes`, `sanity_checks`, `root_cause_method`, `readability_rules`, `calendar_notes`, `preloaded_context` (schema) |
+| `sop_advisor` | SOP Advisor | `knowledge_name`, `knowledge_reference_example`, `domain_notes` |
+| `document_analyst` | Document Analyst | `domain_notes`, `preloaded_context` (the chat's files) |
+| `viz_designer` | Visualization Designer | `chart_guidance`, `sources` |
+| `follow_ups` / `chat_title` | Ask-next suggestions / chat titles | `persona_name`, `scope_level`, `data_topics`, `out_of_scope_topics`, `files_note` |
+
+Where each variable comes from:
+- **Use-case profile** ([data/usecase.yaml](data/usecase.yaml), or `USECASE_FILE`). `context` values go to
+  every prompt and `agents.<key>` values go to one agent. `agents.<key>.card` is that agent's A2A card,
+  which the orchestrator also reads as the tool description. The file also holds the composer vocabulary.
+- **Persona** (`app.personas`, seeded from `personas.yaml`): `persona_name`, `persona_description`,
+  `persona_guidance`, `scope_level`, `review_cadence`, `knowledge_list`, plus starter questions.
+- **User**: `user_display_name`, `data_scope` (formatted by `scope_labels` in the profile), `kpi_list`.
+  The tenant supplies `organization_name` and the KPI catalog supplies `kpi_catalog`.
+- **Per call**: `today`, `agent_name`, `preloaded_context`, `sources`, `file_list`, `files_note`.
+
+**Editing a prompt (business users).** Open the MLflow UI → *Prompts* (`make mlflow`, then Prompts).
+Change the template, save it as a new version, then move the `production` alias to that version. Every
+service picks it up within `PROMPT_CACHE_SECONDS` (default 60s), with no deploy or restart. To roll back,
+move the alias back. With `PROMPT_ALIAS=latest` every saved version is served straight away (useful in
+development). `GET /api/admin/prompts` lists the version each prompt is served at.
+
+**Governance.** Each turn's MLflow trace is linked to the exact prompt versions every agent used
+(`mlflow.linkedPrompts`), and so is the assistant message (`metadata.prompts`). You can filter feedback and
+evaluations by prompt version.
+
+**Resilience.** The repo ships the same generic templates
+([prompts/templates/](BE/src/retail_insights_copilot/prompts/templates)). They are served if MLflow is
+unreachable or a prompt has not been registered yet, so chat keeps working. The span shows `source: bundled`
+when this happens. A placeholder with no value renders as empty text and is logged once.
+
+**Registering.** `make prompts` registers any prompt that is missing and sets `@production`. It never
+overwrites a version edited in the UI. `make prompts-update` adds the repo's text as a new version wherever it
+differs, without moving the alias.
+
+**Session context.** The frontend calls `POST /api/session` at sign-in and `DELETE /api/session` at
+sign-out. `GET /api/session/context` shows the variables the next turn will use. After editing personas or
+the profile, `POST /api/admin/session-contexts/flush` (admin) makes every user's context rebuild on their
+next turn. Profile edits also need a service restart.
 
 ## Ad-hoc analysis over your files
 

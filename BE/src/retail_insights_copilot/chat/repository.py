@@ -7,29 +7,18 @@ import json
 from datetime import date, datetime
 from typing import Any
 
-import yaml
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from retail_insights_copilot.config import BE_ROOT
+from retail_insights_copilot.config import settings
 
-PERSONA_SEED = BE_ROOT / "db" / "app" / "seed" / "personas.yaml"
-DATA_PERIOD = "FY2026 Q3, fiscal weeks 27-39 (2026-08-02 to 2026-10-31)"
 
-SUGGESTIONS = {
-    "store_manager": [
-        "How did my store do against plan last quarter?",
-        "Why did conversion dip in late August, and what does the SOP say I should do?",
-        "What's my out-of-stock rate by category, and when do I have to escalate?",
-        "What are the rules for service-recovery discounts?",
-    ],
-    "district_manager": [
-        "Which stores need my attention coming out of Q3?",
-        "Why is S104's shrink so high, and what does policy require me to do?",
-        "Compare labor cost % by store against the standard.",
-        "Which stores fall into Tier 3 under the WBR SOP?",
-    ],
-}
+def conversation_root_text(persona_code: str) -> str:
+    """Content of a conversation's root system message. The message anchors the message tree; the system
+    prompt itself is rendered on every turn from the prompt registry and the user's session context, and the
+    versions used are recorded on each assistant message (metadata.prompts) and its trace."""
+    return (f"Conversation as {persona_code}. System prompt: {settings().prompt_namespace}.orchestrator "
+            f"(prompt registry, rendered per turn with the user's session context).")
 
 
 def _iso(v: Any) -> Any:
@@ -58,7 +47,6 @@ MESSAGE_COLS = """m.message_id, m.parent_message_id, m.role, m.content, m.status
 class ChatRepository:
     def __init__(self, pool: AsyncConnectionPool):
         self.pool = pool
-        self._persona_seed = yaml.safe_load(PERSONA_SEED.read_text())
 
     # -- users -----------------------------------------------------------------------------
     async def list_users(self) -> list[dict]:
@@ -108,7 +96,7 @@ class ChatRepository:
             schema = (await (await conn.execute(
                 "SELECT data_schema FROM app.tenants WHERE tenant_id = %s", (u["tenant_id"],))).fetchone())["data_schema"]
             stores = await (await conn.execute(
-                f"SELECT store_id, store_name, store_format, city FROM {schema}.dim_store "
+                f"SELECT store_id, store_name, store_format, city, district_id, district_name FROM {schema}.dim_store "
                 "WHERE store_id = ANY(%s) ORDER BY store_id", ([a["store_id"] for a in access],))).fetchall()
         out = _row(dict(u))
         out["personas"] = [_row(dict(p)) for p in personas]
@@ -183,7 +171,6 @@ class ChatRepository:
         persona = next((p for p in user["personas"] if p["persona_code"] == persona_code), None)
         if not persona:
             raise PermissionError(f"user does not hold persona {persona_code}")
-        prompt, version = await self._render_system_prompt(user, persona_code)
         async with self.pool.connection() as conn, conn.transaction():
             c = await (await conn.execute("""
                 INSERT INTO app.conversations (tenant_id, user_id, persona_id, metadata)
@@ -193,31 +180,10 @@ class ChatRepository:
             await conn.execute("""
                 INSERT INTO app.messages (conversation_id, parent_message_id, role, content, metadata)
                 VALUES (%s, NULL, 'system', %s, %s)""",
-                (c["conversation_id"], Jsonb([{"type": "text", "text": prompt}]),
-                 Jsonb({"persona_code": persona_code, "system_prompt_version": version,
+                (c["conversation_id"], Jsonb([{"type": "text", "text": conversation_root_text(persona_code)}]),
+                 Jsonb({"persona_code": persona_code, "prompt": f"{settings().prompt_namespace}.orchestrator",
                         "data_scope": [s["store_id"] for s in user["stores"]]})))
         return {**_row(dict(c)), "persona_code": persona_code, "file_count": 0}
-
-    async def _render_system_prompt(self, user: dict, persona_code: str) -> tuple[str, int]:
-        async with self.pool.connection() as conn:
-            p = await (await conn.execute("""
-                SELECT display_name, system_prompt, system_prompt_version FROM app.personas
-                WHERE persona_code = %s AND tenant_id = %s""", (persona_code, user["tenant_id"]))).fetchone()
-            kpis = await (await conn.execute("""
-                SELECT string_agg(d.kpi_code || ' ' || d.kpi_name, '; ' ORDER BY uk.display_order) AS k
-                FROM app.user_kpis uk JOIN app.kpi_definitions d USING (kpi_id)
-                JOIN app.personas pp ON pp.persona_id = uk.persona_id
-                WHERE uk.user_id = %s AND pp.persona_code = %s AND uk.kpi_role = 'primary'""",
-                (user["user_id"], persona_code))).fetchone()
-        stores = user["stores"]
-        scope = (f"{stores[0]['store_id']} {stores[0]['store_name']}" if len(stores) == 1 else
-                 f"the Puget Sound district ({user.get('district_id') or 'D10'}: "
-                 f"{', '.join(s['store_id'] for s in stores)})")
-        prompt = p["system_prompt"].format(
-            user_display_name=user["display_name"], persona_name=p["display_name"], store_scope=scope,
-            kpi_list=kpis["k"] or "-", data_period=DATA_PERIOD, today=date.today().isoformat(),
-            sop_list=", ".join(self._persona_seed.get("sops", {}).get(persona_code, [])))
-        return prompt, p["system_prompt_version"]
 
     async def get_conversation(self, conversation_id: str, user_id: str) -> dict | None:
         async with self.pool.connection() as conn:
@@ -312,9 +278,6 @@ class ChatRepository:
                   Jsonb(c.get("input", {})), Jsonb(c.get("output")) if c.get("output") is not None else None,
                   c.get("status", "success"), c.get("sql_text"), c.get("row_count"), c.get("data_scope", []),
                   c.get("duration_ms"), c.get("error_message")) for c in calls])
-
-    def persona_sops(self, persona_code: str) -> list[str]:
-        return self._persona_seed.get("sops", {}).get(persona_code, [])
 
     async def merge_metadata(self, message_id: str, patch: dict) -> None:
         async with self.pool.connection() as conn:

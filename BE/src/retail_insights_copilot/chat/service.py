@@ -1,6 +1,7 @@
 """One chat turn, end to end.
 
     POST /messages ─► lock conversation ─► load context (Redis, or rehydrate from Postgres)
+                  ─► session context: the user's prompt variables (Redis; rebuilt if expired)
                   ─► persist user message ─► placeholder assistant message (status=streaming)
                   ─► Copilot orchestrator (LangGraph -> A2A agents -> MCP tools)   ── SSE events ─►
                   ─► persist final message + citations + tool-call audit ─► update Redis window
@@ -8,6 +9,7 @@
 
 Each turn is one MLflow trace (root span `chat_turn`; see observability.py). Its id is saved on the
 assistant message as metadata.trace_id, which links the admin screen and feedback to the trace.
+The registry prompt versions every agent used are saved as metadata.prompts and linked to the trace.
 
 The turn runs as a background task feeding a queue; the SSE response only *observes* it. If the
 browser disconnects mid-answer the turn still completes and is saved (as ChatGPT and Claude do).
@@ -29,6 +31,8 @@ from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.orchestrator import Copilot
 from retail_insights_copilot.llm import async_openai_client
+from retail_insights_copilot.prompts.registry import registry
+from retail_insights_copilot.prompts.session import SessionContextStore, prompt_vars
 from retail_insights_copilot.uploads.repository import UploadRepository
 
 log = logging.getLogger("chat")
@@ -55,8 +59,9 @@ def sse(event: str, data: dict) -> str:
 
 class ChatService:
     def __init__(self, repo: ChatRepository, context: ConversationContext, copilot: Copilot,
-                 uploads: UploadRepository):
+                 uploads: UploadRepository, sessions: SessionContextStore):
         self.repo, self.context, self.copilot, self.uploads = repo, context, copilot, uploads
+        self.sessions = sessions
         self._tasks: set[asyncio.Task] = set()
 
     async def _check_attachments(self, user: dict, conversation_id: str, ids: list[str]) -> list[dict]:
@@ -171,12 +176,14 @@ class ChatService:
                                                     "window": settings().chat_context_messages}})
 
             await self._wait_ready(attachments, emit)
+            session, session_source = await self.sessions.get(user, persona)
+            root.set_attributes({"session_context": session_source})
             documents = [d for d in await self.uploads.for_conversation(cid, user["user_id"])
                          if d["status"] in ("ready", "processing")]
             if documents:
                 root.set_attributes({"documents": ",".join(d["filename"] for d in documents)})
             result = await self.copilot.run(
-                system_prompt=window.system_prompt, history=window.messages, question=text,
+                session=session, history=window.messages, question=text,
                 user={"user_id": user["user_id"], "persona": persona, "display_name": user["display_name"],
                       "stores": [s["store_id"] for s in user["stores"]]},
                 conversation_id=cid, message_id=assistant["message_id"], emit=emit, documents=documents)
@@ -188,8 +195,10 @@ class ChatService:
                 assistant["message_id"], content, status="complete", model=result.model,
                 stop_reason=result.stop_reason, usage=result.usage, latency_ms=int((time.perf_counter() - t0) * 1000),
                 metadata={"agents": agents, "llm_calls": result.usage.get("llm_calls", 0),
-                          "citations": len(result.citations), "charts": len(result.charts)})
+                          "citations": len(result.citations), "charts": len(result.charts),
+                          "prompts": {p["name"]: p["version"] for p in result.prompts}})
             await self.repo.insert_tool_calls(assistant["message_id"], result.tool_calls)
+            root.set_attributes({"prompts": [f"{p['name']}@{p['version']}" for p in result.prompts]})
             root.set_outputs({"answer": result.answer, "stop_reason": result.stop_reason, "agents": agents,
                               "sources": [c["id"] for c in result.citations],
                               "cited": [c["id"] for c in result.citations if c.get("cited")],
@@ -202,16 +211,15 @@ class ChatService:
             await self.context.release(cid, lock)
 
             async def title() -> None:
-                t = await self._title(text, result.answer)
+                t = await self._title(text, result.answer, session)
                 await self.repo.set_title(cid, t)
                 await emit("conversation.title", {"conversation_id": cid, "title": t})
 
             async def suggest() -> None:
-                qs = await follow_ups(persona=persona, stores=[s["store_id"] for s in user["stores"]], question=text,
-                                      answer=result.answer, documents=documents,
-                                      sops=self.repo.persona_sops(persona))
+                qs, ref = await follow_ups(session=session, question=text, answer=result.answer, documents=documents)
                 if qs:
-                    await self.repo.merge_metadata(final["message_id"], {"suggestions": qs})
+                    await self.repo.merge_metadata(final["message_id"], {
+                        "suggestions": qs, **({"suggestions_prompt": f"{ref['name']}@{ref['version']}"} if ref else {})})
                     root.set_attributes({"suggestions": " | ".join(qs)})
                 await emit("suggestions", {"message_id": final["message_id"], "questions": qs})
 
@@ -232,12 +240,12 @@ class ChatService:
             await self.context.release(cid, lock)
             await emit("done", {"conversation_id": cid})
 
-    async def _title(self, question: str, answer: str) -> str:
+    async def _title(self, question: str, answer: str, session: dict) -> str:
         try:
+            prompt = await registry().aget("chat_title")
             r = await async_openai_client().chat.completions.create(
                 model=settings().llm_model, max_tokens=20, temperature=0,
-                messages=[{"role": "system", "content": "Write a 3-6 word title for this chat. No quotes, no "
-                                                        "trailing punctuation. Title case."},
+                messages=[{"role": "system", "content": prompt.render(prompt_vars(session, "chat_title"))},
                           {"role": "user", "content": f"Question: {question}\nAnswer: {answer[:600]}"}])
             return clean_title(r.choices[0].message.content or "") or question[:60]
         except Exception:  # noqa: BLE001

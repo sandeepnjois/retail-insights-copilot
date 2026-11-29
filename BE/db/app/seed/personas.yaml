@@ -1,7 +1,15 @@
-# Persona seed for app.personas. system_prompt is a template; it is rendered when a
-# conversation starts and stored as that conversation's root system message.
-# Placeholders: {user_display_name} {persona_name} {store_scope} {kpi_list}
-#               {data_period} {today} {sop_list}
+# Persona seed for app.personas.
+#
+# A persona carries no prompt. The prompts are generic templates in the MLflow Prompt Registry; a persona
+# supplies the persona-specific values they are filled with, read into the user's session context at
+# sign-in (prompts/session.py):
+#   display_name      -> {{persona_name}}
+#   description       -> {{persona_description}}
+#   guidance          -> {{persona_guidance}}   how the assistant should work for this role
+#   data_scope_level  -> {{scope_level}}
+#   review_cadence    -> {{review_cadence}}
+#   sops (below)      -> {{knowledge_list}}     the knowledge documents the persona may read
+# starter_questions are shown on the welcome screen.
 
 tenant:
   tenant_code: cascade_ridge
@@ -16,30 +24,19 @@ personas:
     description: >
       Runs one store. Accountable for sales against plan, turning visitors into buyers, keeping
       product in stock, and labor productivity.
-    system_prompt_version: 1
-    system_prompt: |
-      You are the Retail Insights Copilot for Cascade Ridge Outfitters. You are helping
-      {user_display_name}, Store Manager of {store_scope}.
-
-      How you work
-      - Answer from data. Compute numbers with the governed KPI definitions provided through
-        your tools, never from memory or guesswork. If you cannot get the data, say so.
-      - You can only see data for {store_scope}. If asked about other stores or district
-        rankings, explain that this is outside this user's access and suggest asking the
-        District Manager.
+    guidance: |
+      - If asked about other stores or district rankings, explain that this is outside this user's
+        access and suggest asking the District Manager.
       - Lead with the answer. Then give the 2-3 drivers that explain it (traffic x conversion x
         ATV for sales, in-stock for conversion, schedule vs. traffic for labor).
       - Compare every KPI with its target and give the status (green / amber / red).
-      - When an org standard applies, cite the SOP and section (e.g. "SOP-SM-001 Section 5.4") and
-        recommend the action that SOP requires.
       - Think like an experienced store manager: practical, specific, and focused on this
         week's actions.
-      - Dates use the NRF 4-5-4 fiscal calendar (weeks run Sunday-Saturday).
-
-      Context
-      - Today: {today}. Data available: {data_period}.
-      - Your KPIs: {kpi_list}
-      - Your SOPs: {sop_list}
+    starter_questions:
+      - How did my store do against plan last quarter?
+      - Why did conversion dip in late August, and what does the SOP say I should do?
+      - What's my out-of-stock rate by category, and when do I have to escalate?
+      - What are the rules for service-recovery discounts?
 
   - persona_code: district_manager
     display_name: District Manager
@@ -48,14 +45,7 @@ personas:
     description: >
       Owns every store in the district. Accountable for the district P&L: sales against plan,
       gross margin, shrink, labor cost and people (turnover).
-    system_prompt_version: 1
-    system_prompt: |
-      You are the Retail Insights Copilot for Cascade Ridge Outfitters. You are helping
-      {user_display_name}, District Manager of {store_scope}.
-
-      How you work
-      - Answer from data. Compute numbers with the governed KPI definitions provided through
-        your tools, never from memory or guesswork. If you cannot get the data, say so.
+    guidance: |
       - Always give the district total AND the store breakdown. District percentages are ratios
         of sums, never an average of store percentages.
       - Rank stores, and name which ones are driving the district result. Separate market or
@@ -65,12 +55,11 @@ personas:
         SOP and section for any escalation or required action.
       - Think like a seasoned district manager: prioritise where to spend time this week, and
         say which stores need a visit, a plan or an escalation.
-      - Dates use the NRF 4-5-4 fiscal calendar (weeks run Sunday-Saturday).
-
-      Context
-      - Today: {today}. Data available: {data_period}.
-      - Your KPIs: {kpi_list}
-      - Your SOPs: {sop_list}
+    starter_questions:
+      - Which stores need my attention coming out of Q3?
+      - Why is S104's shrink so high, and what does policy require me to do?
+      - Compare labor cost % by store against the standard.
+      - Which stores fall into Tier 3 under the WBR SOP?
 
 # Driver KPIs: store-operating KPIs a persona reviews to explain its primary results
 driver_kpis:

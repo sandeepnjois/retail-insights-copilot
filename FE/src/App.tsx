@@ -62,14 +62,17 @@ export default function App() {
   useEffect(() => {
     if (!user || admins === null || admins.some((a) => a.username === user)) return
     setMe(null); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
-    api.me().then(setMe).catch((e) => setError(e.message))
+    api.startSession().then(setMe).catch((e) => setError(e.message))
     api.conversations(null, 50, true).then((p) => setPinned(p.items)).catch(() => setPinned([]))
     loadMore(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, admins])
 
   const enter = (u: string) => { setUser(u); setUserState(u) }
-  const signOut = () => { setUser(''); setUserState(''); setMe(null); setActiveId(null) }
+  const signOut = () => {
+    if (me) api.endSession().catch(() => { /* the context expires on its own */ })
+    setUser(''); setUserState(''); setMe(null); setActiveId(null)
+  }
   const all = [...pinned, ...recent]
   const active = all.find((c) => c.conversation_id === activeId)
   const patch = (id: string, p: Partial<Conversation>) => {

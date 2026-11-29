@@ -39,6 +39,9 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   users: () => req<DevUser[]>('/users'),
   me: () => req<Me>('/me'),
+  /** Sign-in: the API builds this user's session context (prompt variables) in Redis and returns /me. */
+  startSession: () => req<Me>('/session', { method: 'POST', body: '{}' }),
+  endSession: () => req<void>('/session', { method: 'DELETE' }),
   kpis: () => req<KpiCard[]>('/me/kpis'),
   kpiDefinitions: () => req<KpiDef[]>('/me/kpi-definitions'),
   autocomplete: () => req<Vocabulary>('/me/autocomplete'),

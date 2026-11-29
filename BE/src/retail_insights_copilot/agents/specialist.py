@@ -1,7 +1,8 @@
 """A2A specialist agent = Agent Card + an LLM-driven LangGraph loop over MCP tools.
 
     orchestrator ──A2A SendMessage (stream)──► SpecialistExecutor
-                                                   │ 1. read user context from message metadata
+                                                   │ 1. read user context + prompt variables from metadata
+                                                   │    and render the agent's prompt from the registry
                                                    │ 2. open an MCP session (user identity in headers)
                                                    │ 3. LangGraph: agent ⇄ tools, the LLM decides
                                                    │    every tool call -> A2A status update (SSE)
@@ -10,6 +11,12 @@
 Tracing: the run is one `<Agent name>` span that continues the orchestrator's trace (W3C
 `traceparent` from the message metadata); LangGraph autolog adds the LLM and tool spans, and each
 MCP call forwards the trace context in its `_meta` so the MCP server's span joins the same trace.
+
+Prompts: each agent's system prompt is a generic template in the MLflow Prompt Registry
+(`<namespace>.<prompt_name>`, see prompts/registry.py). The orchestrator sends the user's session
+context as `prompt_vars` in the message metadata; the agent adds its own per-call values (its name,
+today, the preloaded catalog) and renders. The agent card (name, description, skills) comes from the
+use-case profile, so nothing about the use case is written in agent code.
 
 There is no fixed workflow: the graph is just "think -> maybe call tools -> think", and the
 model chooses which MCP tools to call, in what order, and when it has enough to answer.
@@ -24,7 +31,6 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
 
 import uvicorn
 from a2a.helpers import new_data_part, new_task_from_user_message, new_text_part
@@ -47,6 +53,9 @@ from retail_insights_copilot import observability as obs
 from retail_insights_copilot.agents.citations import CitationCollector
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.llm import chat_model
+from retail_insights_copilot.prompts.registry import registry
+from retail_insights_copilot.prompts.session import fallback_vars
+from retail_insights_copilot.prompts.usecase import usecase
 from retail_insights_copilot.security.scope import InternalAuthMiddleware, internal_headers
 
 log = logging.getLogger("a2a")
@@ -73,13 +82,33 @@ class Specialist:
     description: str
     port: int
     mcp_url: str
-    system_prompt: str           # format fields: display_name, persona, stores, today
+    prompt_name: str             # registry prompt, e.g. data_analyst -> copilot.data_analyst
     citation_prefix: str         # D / S
     skills: list[AgentSkill] = field(default_factory=list)
     labels: dict = field(default_factory=dict)  # tool name -> callable(args) -> progress label
     # Context loaded through an MCP tool before the LLM starts (e.g. the data catalog), appended to the prompt
     preload_tool: str | None = None
     preload_format: Callable[[dict], str] | None = None
+
+    def __post_init__(self) -> None:
+        """The use-case profile's `agents.<key>.card` overrides the generic defaults given in code."""
+        card = usecase().card(self.key)
+        self.name = card.get("name") or self.name
+        self.description = " ".join(str(card.get("description") or self.description).split())
+        if card.get("skills"):
+            self.skills = [AgentSkill(id=sk["id"], name=sk["name"], description=" ".join(str(sk["description"]).split()),
+                                      tags=list(sk.get("tags") or []), examples=list(sk.get("examples") or []))
+                           for sk in card["skills"]]
+
+    async def system_prompt(self, meta: dict, **extra) -> tuple[str, dict]:
+        """Render this agent's registry prompt with the caller's prompt variables. Returns (text, prompt ref)."""
+        prompt = await registry().aget(self.prompt_name)
+        variables = {**(meta.get("prompt_vars") or fallback_vars(meta.get("user") or {})), "agent_name": self.name,
+                     **{k: v for k, v in extra.items() if v is not None}}
+        if meta.get("today"):
+            variables["today"] = meta["today"]
+        obs.link_prompts([prompt.ref])
+        return prompt.render(variables), prompt.ref
 
     def card(self) -> AgentCard:
         return AgentCard(
@@ -153,16 +182,15 @@ class SpecialistExecutor(AgentExecutor):
                                    meta.get("message_id", ""))
         client = MultiServerMCPClient({self.spec.key: {"transport": "streamable_http", "url": self.spec.mcp_url,
                                                        "headers": headers}})
-        system = self.spec.system_prompt.format(
-            display_name=user.get("display_name", "the user"), persona=user["persona"].replace("_", " "),
-            stores=", ".join(user.get("stores", [])) or "none", today=meta.get("today", date.today().isoformat()))
 
         async with client.session(self.spec.key) as session:
+            preloaded = ""
             if self.spec.preload_tool and self.spec.preload_format:
                 pre = await session.call_tool(self.spec.preload_tool, {}, meta=obs.propagation_headers() or None)
                 if not pre.isError:
                     data = pre.structuredContent or json.loads(pre.content[0].text)
-                    system += "\n\n" + self.spec.preload_format(data)
+                    preloaded = self.spec.preload_format(data)
+            system, prompt_ref = await self.spec.system_prompt(meta, preloaded_context=preloaded)
             tools = [self._wrap(t, session, collector, trace, updater, task_id) for t in await load_mcp_tools(session)]
             model = chat_model().bind_tools(tools)
 
@@ -187,7 +215,7 @@ class SpecialistExecutor(AgentExecutor):
                 usage["output_tokens"] += m.usage_metadata.get("output_tokens", 0)
                 usage["llm_calls"] += 1
         return answer, {"agent": self.spec.key, "citations": collector.items, "tool_trace": trace,
-                        "usage": usage, "model": settings().llm_model}
+                        "usage": usage, "model": settings().llm_model, "prompts": [prompt_ref]}
 
     def _wrap(self, tool, session, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str):
         """Wrap an MCP tool: stream progress over A2A, register citations, record an audit trace.

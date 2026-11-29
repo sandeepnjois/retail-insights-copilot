@@ -200,6 +200,37 @@ def tag_trace(*, tags: dict | None = None, session_id: str | None = None, user: 
         log.debug("update_current_trace failed: %s", e)
 
 
+def link_prompts(refs: list[dict], *, trace: bool = False) -> None:
+    """Record which registry prompt versions shaped this span (and, with trace=True, the whole trace).
+
+    `refs` are Prompt.ref dicts ({name, version, source}). Only registry versions are linked; bundled
+    fallbacks are visible in the span attribute `prompts`. trace=True only in the process that owns the root
+    span (the API): it puts the prompts on the trace, so the MLflow prompt page lists the traces that used
+    each version and a trace shows its prompts."""
+    if not _enabled or not refs:
+        return
+    import mlflow
+
+    try:
+        from mlflow.entities.model_registry import PromptVersion
+        from mlflow.tracing.constant import SpanAttributeKey
+        from mlflow.tracing.trace_manager import InMemoryTraceManager
+        from mlflow.tracing.utils.prompt import update_linked_prompts_tag
+
+        versions = [PromptVersion(name=r["name"], version=int(r["version"]), template="")
+                    for r in refs if r.get("source") == "mlflow" and str(r.get("version", "")).isdigit()]
+        if (sp := mlflow.get_current_active_span()) is not None:
+            sp.set_attribute("prompts", [f"{r['name']}@{r['version']}" for r in refs])
+            if versions:
+                sp.set_attribute(SpanAttributeKey.LINKED_PROMPTS, update_linked_prompts_tag(
+                    sp.attributes.get(SpanAttributeKey.LINKED_PROMPTS), versions))
+        if trace and versions and (trace_id := mlflow.get_active_trace_id()):
+            for v in versions:
+                InMemoryTraceManager.get_instance().register_prompt(trace_id, v)
+    except Exception as e:  # noqa: BLE001 - never fail a turn over trace metadata
+        log.debug("link_prompts failed: %s", e)
+
+
 # -- propagation across services -----------------------------------------------------------------
 def propagation_headers() -> dict[str, str]:
     """W3C trace context of the active span, to send to another service ({} when not tracing)."""
@@ -370,6 +401,15 @@ def trace_url(trace_id: str) -> str | None:
 def session_url(conversation_id: str) -> str | None:
     """A whole conversation in the MLflow UI (MLflow chat sessions = our conversations)."""
     return _ui(f"chat-sessions/{conversation_id}")
+
+
+def prompt_url(name: str | None = None) -> str | None:
+    """The prompt registry (or one prompt) in the MLflow UI, where prompts are edited and versioned."""
+    s = settings()
+    base = (s.mlflow_ui_url or s.mlflow_tracking_uri).rstrip("/")
+    if not base:
+        return None
+    return f"{base}/#/prompts/{name}" if name else f"{base}/#/prompts"
 
 
 def log_user_feedback(trace_id: str, rating: int, username: str, reasons: list[str] | None = None,

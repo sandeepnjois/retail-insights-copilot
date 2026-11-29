@@ -30,6 +30,7 @@ import yaml
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from retail_insights_copilot.chat.repository import conversation_root_text
 from retail_insights_copilot.db import BE_ROOT, REPO_ROOT, connect
 from retail_insights_copilot.kpis import run_kpi_sql, to_psycopg
 
@@ -40,7 +41,6 @@ ROLES_CSV = REPO_ROOT / "data" / "security" / "app_roles.csv"
 KPI_CATALOG = REPO_ROOT / "data" / "kpis" / "kpi_catalog.yaml"
 
 Q3_START, Q3_END = date(2026, 8, 2), date(2026, 10, 31)
-DATA_PERIOD = "FY2026 Q3, fiscal weeks 27-39 (2026-08-02 to 2026-10-31)"
 DEMO_MODEL = "claude-sonnet-5-5"
 
 
@@ -106,15 +106,17 @@ def seed(conn: psycopg.Connection) -> dict:
     for p in ps["personas"]:
         cur.execute("""
             INSERT INTO app.personas (tenant_id, persona_code, display_name, description, data_scope_level,
-                                      review_cadence, system_prompt, system_prompt_version)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                      review_cadence, guidance, starter_questions, knowledge_refs)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (tenant_id, persona_code) DO UPDATE SET
               display_name = EXCLUDED.display_name, description = EXCLUDED.description,
               data_scope_level = EXCLUDED.data_scope_level, review_cadence = EXCLUDED.review_cadence,
-              system_prompt = EXCLUDED.system_prompt, system_prompt_version = EXCLUDED.system_prompt_version
+              guidance = EXCLUDED.guidance, starter_questions = EXCLUDED.starter_questions,
+              knowledge_refs = EXCLUDED.knowledge_refs
             RETURNING persona_id""",
             (tenant_id, p["persona_code"], p["display_name"], p["description"].strip(),
-             p["data_scope_level"], p["review_cadence"], p["system_prompt"], p["system_prompt_version"]))
+             p["data_scope_level"], p["review_cadence"], (p.get("guidance") or "").strip(),
+             Jsonb(p.get("starter_questions", [])), ps.get("sops", {}).get(p["persona_code"], [])))
         persona_ids[p["persona_code"]] = cur.fetchone()["persona_id"]
 
     # KPI definitions + thresholds
@@ -213,32 +215,16 @@ def seed(conn: psycopg.Connection) -> dict:
 # ------------------------------------------------------------------------------------
 # Demo conversations (numbers computed live from tenant data)
 # ------------------------------------------------------------------------------------
-def render_system_prompt(conn, ctx: dict, username: str) -> tuple[str, str, list[str]]:
+def demo_user(conn, username: str) -> tuple[dict, list[str]]:
     cur = conn.cursor(row_factory=dict_row)
     cur.execute("""
-        SELECT u.display_name, p.persona_code, p.display_name AS persona_name, p.system_prompt,
-               p.system_prompt_version, p.persona_id,
-               array_agg(DISTINCT a.store_id ORDER BY a.store_id) AS stores
+        SELECT p.persona_code, p.persona_id, array_agg(DISTINCT a.store_id ORDER BY a.store_id) AS stores
         FROM app.users u JOIN app.user_personas up ON up.user_id = u.user_id AND up.is_default
         JOIN app.personas p ON p.persona_id = up.persona_id
         JOIN app.user_data_access a ON a.user_id = u.user_id
-        WHERE u.username = %s GROUP BY 1, 2, 3, 4, 5, 6""", (username,))
+        WHERE u.username = %s GROUP BY 1, 2""", (username,))
     u = cur.fetchone()
-    cur.execute(f"SELECT store_id, store_name FROM {ctx['data_schema']}.dim_store WHERE store_id = ANY(%s) "
-                "ORDER BY store_id", (u["stores"],))
-    stores = cur.fetchall()
-    scope = (f"{stores[0]['store_id']} {stores[0]['store_name']}" if len(stores) == 1
-             else f"the Puget Sound district (D10: {', '.join(s['store_id'] for s in stores)})")
-    cur.execute("""SELECT string_agg(d.kpi_code || ' ' || d.kpi_name, '; ' ORDER BY uk.display_order)
-                   FROM app.user_kpis uk JOIN app.kpi_definitions d USING (kpi_id)
-                   JOIN app.users u USING (user_id) WHERE u.username = %s AND uk.kpi_role = 'primary'""",
-                (username,))
-    kpi_list = cur.fetchone()["string_agg"]
-    prompt = u["system_prompt"].format(
-        user_display_name=u["display_name"], persona_name=u["persona_name"], store_scope=scope,
-        kpi_list=kpi_list, data_period=DATA_PERIOD, today=date.today().isoformat(),
-        sop_list=", ".join(ctx["personas_yaml"]["sops"][u["persona_code"]]))
-    return prompt, u, u["stores"]
+    return u, u["stores"]
 
 
 def text(t: str) -> dict:
@@ -251,7 +237,7 @@ class Thread:
     def __init__(self, conn, ctx, username: str, title: str, started: datetime):
         self.conn, self.ctx, self.t = conn, ctx, started
         self.cur = conn.cursor(row_factory=dict_row)
-        prompt, self.u, self.stores = render_system_prompt(conn, ctx, username)
+        self.u, self.stores = demo_user(conn, username)
         self.user_id = ctx["user_ids"][username]
         self.cur.execute("""
             INSERT INTO app.conversations (tenant_id, user_id, persona_id, title, title_source, model, metadata, created_at)
@@ -259,10 +245,8 @@ class Thread:
             (ctx["tenant_id"], self.user_id, self.u["persona_id"], title, DEMO_MODEL,
              Jsonb({"seed": "demo", "client": "web"}), started))
         self.id = self.cur.fetchone()["conversation_id"]
-        self.root = self.add(None, "system", [text(prompt)],
-                             metadata={"persona_code": self.u["persona_code"],
-                                       "system_prompt_version": self.u["system_prompt_version"],
-                                       "data_scope": self.stores})
+        self.root = self.add(None, "system", [text(conversation_root_text(self.u["persona_code"]))],
+                             metadata={"persona_code": self.u["persona_code"], "data_scope": self.stores})
 
     def add(self, parent, role, content, seconds=0, tool_calls=(), metadata=None, **gen):
         self.t += timedelta(seconds=seconds)

@@ -1,6 +1,6 @@
 """The Copilot orchestrator: a LangGraph agent whose tools are A2A specialist agents.
 
-    system prompt (persona, snapshotted per conversation) + last N messages + new question
+    system prompt (registry template `<ns>.orchestrator` + session context from Redis) + last N messages + question
         │
         ▼
     START ─► copilot LLM ──tool calls?── yes ─► ask_data_analyst / ask_sop_advisor / ask_document_analyst
@@ -12,6 +12,11 @@
 No fixed workflow: the model decides whether to call one agent, both, or none, and may go back
 for more. Citations are collected from what the agents actually returned (not from the model's
 memory) and attached to the answer.
+
+Prompts: every prompt here (the orchestrator, the attached-files section, the wrap-up) is a generic
+template in the MLflow Prompt Registry. The use-case and persona specifics come from the user's session
+context (prompts/session.py), which is also what each agent receives as `prompt_vars`. The versions used
+(this process's and the agents') are returned with the turn and linked to its trace.
 """
 
 from __future__ import annotations
@@ -37,68 +42,14 @@ from retail_insights_copilot.agents.citations import describe
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
 from retail_insights_copilot.llm import chat_model
+from retail_insights_copilot.prompts.registry import registry
+from retail_insights_copilot.prompts.session import prompt_vars
 
 log = logging.getLogger("copilot")
 
-ORCHESTRATION = """
-
-## How you work in this chat
-You coordinate specialist agents and write the final answer. Your tools:
-- ask_data_analyst: numbers from the tenant database (sales vs plan, traffic, conversion, ATV, inventory and
-  out-of-stocks, labor, margin, shrink, employees, any KPI), restricted to this user's stores.
-- ask_sop_advisor: what the organisation's SOPs require (standards, thresholds, actions, escalations, authority).
-
-Rules
-1. Questions about performance or numbers -> ask_data_analyst. Questions about standards, policy or "what should
-   I do" -> ask_sop_advisor. Independent data + policy questions -> call both in parallel. When the right SOP
-   depends on the cause ("why did X happen and what should I do"), ask the Data Analyst for the root cause FIRST,
-   then ask the SOP Advisor what the SOPs require for that specific cause.
-   For "why" questions, ask the Data Analyst for a driver breakdown versus the rest of the quarter: traffic,
-   conversion, ATV, out-of-stock rate by category, and sales by category.
-2. The agents do NOT see this chat. Give each one a complete, self-contained request: who/which store, which
-   period, which metric, and what you need back. Resolve "it", "that week" etc. from the conversation first.
-   Periods: pass them in the user's words ("September", "last quarter", "week 31"); do NOT convert months into
-   week numbers or dates yourself, the Data Analyst maps them. For reference, the fiscal calendar (NRF 4-5-4) is
-   August = fiscal weeks 27-30, September = weeks 31-35 (5 weeks, 2026-08-30 to 2026-10-03), October = 36-39.
-3. Greetings, thanks, or questions about your own previous answer need no agents.
-4. Never state a number or a policy that an agent did not return, in this turn or earlier in this conversation.
-5. CITATIONS ARE MANDATORY. Put the source id the agent returned in square brackets right after each number
-   or SOP requirement, e.g. "S101 reached 95.4% of plan [D1]" and "escalate to the DM within 48 hours [S3]".
-   Use only ids listed under "Sources you may cite". An answer containing numbers without [D#]/[S#]/[U#] is wrong.
-   Don't append a separate "Sources:" list; the app shows the sources under your answer.
-6. If an agent fails or lacks data, still give the best answer you can from what you have, and say what's missing.
-7. Format: open with the answer in 1-2 plain sentences (no heading). Then group the detail under short markdown
-   section headings such as "### Key drivers", "### What the SOP requires", "### Recommended actions", each with
-   tight bullets or a compact table. Use only the sections that add value. Be concise and specific; don't
-   repeat agent findings word for word.
-   Make the answer easy to spot: bold (**...**) exactly what the user asked for, i.e. the specific number(s) and
-   the specific phrase/verdict that answers the question (e.g. "S101 reached **95.4% of plan**, **below target**").
-   Be selective: typically 1-4 bolds in the whole answer, mostly in the opening 2-3 sentences; at most one per
-   bullet, and only where it helps scanning. Don't bold every number, labels, or whole sentences.
-   Reference SOPs as "SOP-SM-001 Section 5.4" (or "Sections 4.2 and 4.3"); never use the § sign.
-   DATA CARDS: every result the Data Analyst returns (sources listed with "chartable columns") is shown to the user
-   automatically as an interactive data card (table and chart) right under your text. So do NOT write markdown
-   tables of those results and do NOT list their rows in prose. Your text is the narrative: the direct answer in
-   one sentence with the headline figure, then (only if useful) the insight, drivers, SOP requirements, actions.
-     BAD:  "The top three were Sock (2,017 units), Bottle (1,176 units) and Headlamp (574 units)..." or a table of them
-     GOOD: "Here are the top and bottom 3 SKUs at S101 for September: **hiking socks** led with **2,017 units**,
-            about 2x the next SKU, while the slowest movers were big-ticket items under 40 units."
-   A markdown table is fine only when it combines information no single result holds (e.g. store values next to
-   SOP thresholds and the required action).
-9. FINAL CHECK before you answer: if your text lists the items of a result (names with their values, one after
-   another, in a sentence, bullets or a table), delete that list and keep only the headline figure and insight.
-   Name things the way people know them: product name first, SKU in a table column or in parentheses.
-   Format numbers for reading: thousands separators (2,017), currency with $ ($39,331), percentages with %.
-8. VISUALS are automatic: whenever the Data Analyst returns tabular data, a Visualization Designer agent designs
-   the chart and the app shows it with your answer. This also applies when the user asks for a chart or graph:
-   just answer with the data. Do not mention charts or visuals in your text at all ("the chart below shows..."),
-   and NEVER write chart configs, JSON, code, Vega/Chart.js specs or chart ids like [C1].
-"""
-
-
-def documents_section(documents: list[dict]) -> str:
-    """What the orchestrator knows about the files attached to this chat (the agent reads them)."""
-    lines = ["", "", "## Files the user attached to this chat"]
+def file_list(documents: list[dict]) -> str:
+    """{{file_list}}: what the orchestrator knows about the files attached to this chat (the agent reads them)."""
+    lines = []
     for d in documents:
         unit = "sheets" if d["doc_kind"] == "spreadsheet" else "slides" if d["doc_kind"] == "slides" else "pages"
         size = f"{d['page_count']} {unit}" if d.get("page_count") else d["doc_kind"]
@@ -107,15 +58,6 @@ def documents_section(documents: list[dict]) -> str:
         lines.append(f"- {d['filename']} ({d['doc_kind']}, {size}{'; tables: ' + tables if tables else ''}){state}")
         if d.get("summary"):
             lines.append(f"    {d['summary']}")
-    lines += [
-        "Use ask_document_analyst for anything about these files: what they say, summaries, comparisons, and",
-        "analysis of their spreadsheet data (it runs SQL over the sheets). When the user says \"this file\", \"the",
-        "deck\", \"my spreadsheet\", \"the attachment\" they mean these files. The Document Analyst sees only these",
-        "files; the Data Analyst sees only the tenant database. To compare a file with store data, ask both (in",
-        "parallel) and combine. Cite file findings with the [U#] ids it returns, exactly like [D#] and [S#].",
-        "Query results the Document Analyst returns (sources with \"chartable columns\") are shown as data cards",
-        "too: the same DATA CARDS rule applies.",
-    ]
     return "\n".join(lines)
 
 
@@ -140,6 +82,7 @@ class TurnResult:
     charts: list[dict] = field(default_factory=list)
     stop_reason: str = "end_turn"
     model: str = ""
+    prompts: list[dict] = field(default_factory=list)   # registry prompt versions used, by every agent
 
 
 _CHART_KEYS = re.compile(r'"(chart_type|datasets|encoding|mark|\$schema|labels|backgroundColor|scales|layer)"')
@@ -215,9 +158,10 @@ class Copilot:
     def __init__(self, directory: AgentDirectory):
         self.directory = directory
 
-    async def run(self, *, system_prompt: str, history: list[dict], question: str, user: dict,
+    async def run(self, *, session: dict, history: list[dict], question: str, user: dict,
                   conversation_id: str, message_id: str, emit: Emit,
                   documents: list[dict] | None = None) -> TurnResult:
+        """`session` is the user's session context (prompts/session.py): the prompt variables for every agent."""
         s = settings()
         documents = documents or []
         citations: list[dict] = []
@@ -225,7 +169,9 @@ class Copilot:
         tool_calls: list[dict] = []
         blocks: list[dict] = []
         usage = {"input_tokens": 0, "output_tokens": 0, "llm_calls": 0}
+        prompts: list[dict] = []
         lock = asyncio.Lock()
+        today = date.today().isoformat()
 
         agents = await self.directory.all()
         prefix = {"data_analyst": "D", "sop_advisor": "S", "document_analyst": "U"}
@@ -246,7 +192,8 @@ class Copilot:
                                   attributes={"a2a.agent": agent.card.name, "a2a.citation_start": start}) as sp:
                         reply = await asyncio.wait_for(agent.ask(request, {
                             "user": user, "conversation_id": conversation_id, "message_id": message_id,
-                            "citation_start": start, "today": date.today().isoformat(),
+                            "citation_start": start, "today": today,
+                            "prompt_vars": prompt_vars(session, agent.key, today=today),
                             "trace_context": obs.propagation_headers()}, emit, step), timeout=240)
                         sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
                         sp.set_outputs({"state": reply.state, "findings": reply.text,
@@ -271,6 +218,7 @@ class Copilot:
                         counters[p] = max(int(i[1:]) for i in ids) + 1
                 for k in ("input_tokens", "output_tokens", "llm_calls"):
                     usage[k] += int(reply.data.get("usage", {}).get(k, 0))
+                prompts.extend(reply.data.get("prompts") or [])
                 for t in reply.data.get("tool_trace", []):
                     tool_calls.append({**t, "data_scope": user.get("stores", [])})
                 tool_calls.append({"tool_use_id": step, "tool_name": agent.tool_name, "agent_name": "copilot",
@@ -322,8 +270,9 @@ class Copilot:
                                                                    "source_ids": [c["id"] for c in srcs]},
                               attributes={"a2a.agent": agent.card.name}) as sp:
                     reply = await asyncio.wait_for(agent.ask(request, {
-                        "user": user, "sources": payload, "trace_context": obs.propagation_headers()}, emit, step),
-                        timeout=120)
+                        "user": user, "sources": payload, "today": today,
+                        "prompt_vars": prompt_vars(session, agent.key, today=today),
+                        "trace_context": obs.propagation_headers()}, emit, step), timeout=120)
                     sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
                     sp.set_outputs({"state": reply.state, "result": reply.text,
                                     "charts": [c.get("title") for c in reply.data.get("charts", [])]})
@@ -349,6 +298,7 @@ class Copilot:
                 await emit("chart", {"chart": blk})
             for k in ("input_tokens", "output_tokens", "llm_calls"):
                 usage[k] += int(reply.data.get("usage", {}).get(k, 0))
+            prompts.extend(reply.data.get("prompts") or [])
             tool_calls.extend(reply.data.get("tool_trace", []))
             ms = int((time.perf_counter() - t0) * 1000)
             tool_calls.append({"tool_use_id": step, "tool_name": agent.tool_name, "agent_name": "copilot",
@@ -364,10 +314,19 @@ class Copilot:
                  if a.key != "viz_designer" and (a.key != "document_analyst" or documents)]
         model = chat_model(streaming=True)
         bound = model.bind_tools(tools) if tools else model
-        system = system_prompt + ORCHESTRATION + (documents_section(documents) if documents else "") + (
-            "" if tools else "\nNOTE: no specialist agents are reachable right now; say you can't access data.")
+        variables = prompt_vars(session, "orchestrator", today=today)
+        main = await registry().aget("orchestrator")
+        system, own_prompts = main.render(variables), [main.ref]
+        if documents:
+            files = await registry().aget("orchestrator_files")
+            system += "\n\n" + files.render({**variables, "file_list": file_list(documents)})
+            own_prompts.append(files.ref)
+        if not tools:
+            system += "\nNOTE: no specialist agents are reachable right now; say you can't access data."
         if documents and not any(a.key == "document_analyst" for a in agents):
             system += "\nNOTE: the Document Analyst is unreachable right now; say you can't read the files this turn."
+        obs.link_prompts(own_prompts, trace=True)
+        prompts.extend(own_prompts)
 
         async def copilot(state: MessagesState):
             return {"messages": [await obs.ainvoke_llm(bound, state["messages"], "Copilot", tools)]}
@@ -419,7 +378,7 @@ class Copilot:
                             streamed = False
         except GraphRecursionError:
             stop_reason = "max_steps"
-            final = await self._wrap_up(model, msgs, blocks, emit)
+            final = await self._wrap_up(model, msgs, blocks, emit, variables, prompts)
 
         if viz_jobs:   # charts are designed in parallel with the answer; collect them before closing the turn
             await asyncio.wait(viz_jobs, timeout=120)
@@ -435,7 +394,7 @@ class Copilot:
         answer = _text(final.content).strip() if final else ""
         if not answer:
             stop_reason = "fallback"
-            final = await self._wrap_up(model, msgs, blocks, emit)
+            final = await self._wrap_up(model, msgs, blocks, emit, variables, prompts)
             answer = _text(final.content).strip() or "I couldn't produce an answer this time. Please try again."
 
         answer = strip_chart_config(answer)
@@ -443,15 +402,18 @@ class Copilot:
         used = set(re.findall(r"\[([DSU]\d+)\]", answer))
         for c in citations:
             c["cited"] = c["id"] in used
+        prompts = list({(p["name"], p["version"]): p for p in prompts}.values())
+        obs.link_prompts([p for p in prompts if p not in own_prompts], trace=True)   # the agents' prompts
         return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
-                          usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model)
+                          usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model, prompts=prompts)
 
-    async def _wrap_up(self, model, msgs, blocks, emit) -> AIMessage:
+    async def _wrap_up(self, model, msgs, blocks, emit, variables: dict, prompts: list[dict]) -> AIMessage:
         """Guarantee an answer: summarise whatever the agents returned, without further tool use."""
         gathered = "\n\n".join(c["text"] for b in blocks if b["type"] == "tool_result" for c in b["content"])
-        prompt = msgs + [HumanMessage(
-            "Write the best final answer now from the findings below, citing source ids exactly as given. "
-            "Say clearly if something could not be determined.\n\n" + (gathered or "(no findings were returned)"))]
+        wrap = await registry().aget("orchestrator_wrap_up")
+        prompts.append(wrap.ref)
+        obs.link_prompts([wrap.ref], trace=True)
+        prompt = msgs + [HumanMessage(wrap.render({**variables, "findings": gathered or "(no findings were returned)"}))]
         await emit("answer.reset", {})
         out = None
         with obs.llm_span("Copilot (wrap-up)", prompt) as h:

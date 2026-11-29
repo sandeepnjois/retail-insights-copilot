@@ -6,6 +6,9 @@ it (schema, grounding, fields, one y-axis). Errors go back to the model, which f
 resubmits. The browser renders accepted specs with vega-embed and attaches the real rows, so a chart
 can never show numbers the data doesn't contain.
 
+Prompt: `<namespace>.viz_designer` in the MLflow Prompt Registry; the data sources are passed in as
+{{sources}} and the organisation's charting conventions as {{chart_guidance}} (use-case profile).
+
 Run:  uv run python -m retail_insights_copilot.agents.viz_designer      (http://127.0.0.1:9103)
 """
 
@@ -21,7 +24,7 @@ from a2a.helpers import new_data_part, new_task_from_user_message, new_text_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.tasks import TaskUpdater
-from a2a.types import AgentSkill, TaskState
+from a2a.types import TaskState
 from google.protobuf.json_format import MessageToDict
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
@@ -40,35 +43,6 @@ from retail_insights_copilot.llm import chat_model
 log = logging.getLogger("a2a")
 MAX_CHARTS = 1              # one card per result: a second chart would repeat the same table
 SAMPLE_ROWS = 40
-
-PROMPT = """You are the Visualization Designer of the Retail Insights Copilot. You turn data into the
-clearest possible chart by writing Vega-Lite v6 specs, then calling submit_chart.
-
-Data you can use (reference ONLY by name; the app attaches the real rows):
-{sources}
-
-How to design
-1. Pick the form from the data's job: trend over weeks -> line (x = fiscal_week as ordinal); compare a
-   measure across stores/categories -> bar; ranking with long names -> horizontal bar sorted by value;
-   share of a whole -> stacked bar (not pie); two measures of different scale -> two charts, never two y-axes.
-2. Plot the measure the question is about (for KPI sources that is usually `value`, e.g. % of plan),
-   not its raw components. Max 6 series; filter with a transform if there are more.
-3. Targets/plan/thresholds: layer a `rule` mark at a constant ("y": {{"datum": 100}}) with a text label. Use
-   the standard named in the question/findings (e.g. 100% of plan; shrink green <= 1.5, red > 2.0). Never plot
-   a raw amount (e.g. plan $) on the same axis as a percentage. Status columns go in the tooltip, not color.
-4. Always: a clear "title" (what + where + when), axis titles with units, number formats
-   (e.g. ".1f" for %, "$,.0f" for money), and a tooltip encoding listing the key fields.
-5. Use "data": {{"name": "<source id>"}} (or per layer). Never inline values, never urls.
-6. Do NOT set colors, fonts, sizes or config; the app's design system themes the chart.
-   Color only encodes series identity when there are several series (e.g. one line per store). Don't color
-   by the same field that is already on the x/y axis (one bar per store needs no color legend).
-7. Set default_view: "table" when the exact items/values are the answer (top/bottom-N lists, lookups, a few rows),
-   "chart" when the shape matters (trends, against-target comparisons, distributions). The user can switch tabs.
-   Make exactly 1 chart: the single best view of the data. If submit_chart returns errors,
-   fix exactly those and resubmit. When accepted, reply with one sentence describing the chart.
-8. You are only called when there is enough data to plot, so always submit a chart. A table in the analyst's
-   findings is not a reason to skip: the chart is the visual companion to it."""
-
 
 class SubmitChart(BaseModel):
     spec: Any = Field(description="A complete Vega-Lite v6 spec as a JSON object. Data by name only, e.g. {'name': 'D1'}.")
@@ -100,12 +74,14 @@ class VizExecutor(AgentExecutor):
                                                      "rows": len(s.get("rows", []))} for s in sources]},
                                 attributes={"agent": self.spec.key, "a2a.task_id": task.id}) as sp:
             try:
-                charts, trace, usage = await self._run(context.get_user_input(), sources, updater, task.id)
+                charts, trace, usage, prompt_ref = await self._run(context.get_user_input(), sources, meta,
+                                                                   updater, task.id)
                 text = f"{len(charts)} chart(s) designed." if charts else "No valid chart could be produced."
                 sp.set_outputs({"result": text, "charts": [{"title": c["title"], "spec": c["spec"]} for c in charts],
                                 "rejected_specs": sum(1 for x in trace if x["status"] == "error"), "usage": usage})
                 await updater.add_artifact([new_text_part(text), new_data_part(
-                    {"agent": self.spec.key, "charts": charts, "tool_trace": trace, "usage": usage})], name="charts")
+                    {"agent": self.spec.key, "charts": charts, "tool_trace": trace, "usage": usage,
+                     "prompts": [prompt_ref]})], name="charts")
                 await updater.complete()
             except Exception as e:  # noqa: BLE001
                 log.exception("viz designer failed")
@@ -116,7 +92,7 @@ class VizExecutor(AgentExecutor):
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         raise NotImplementedError
 
-    async def _run(self, request: str, sources: list[dict], updater: TaskUpdater, task_id: str):
+    async def _run(self, request: str, sources: list[dict], meta: dict, updater: TaskUpdater, task_id: str):
         if not sources:
             raise ValueError("no data sources were provided")
         columns = {s["id"]: list(s.get("columns", [])) for s in sources}
@@ -210,9 +186,10 @@ class VizExecutor(AgentExecutor):
         g.add_edge("tools", "agent")
         graph = g.compile()
         out = {"messages": []}
+        system, prompt_ref = await self.spec.system_prompt(meta, sources=described)
         try:
             out = await graph.ainvoke(
-                {"messages": [SystemMessage(PROMPT.format(sources=described)), HumanMessage(request)]},
+                {"messages": [SystemMessage(system), HumanMessage(request)]},
                 {"recursion_limit": 20})
             if not charts and not trace:      # replied without ever submitting: one explicit nudge
                 out = await graph.ainvoke(
@@ -227,7 +204,7 @@ class VizExecutor(AgentExecutor):
                 usage["input_tokens"] += m.usage_metadata.get("input_tokens", 0)
                 usage["output_tokens"] += m.usage_metadata.get("output_tokens", 0)
                 usage["llm_calls"] += 1
-        return charts, trace, usage
+        return charts, trace, usage, prompt_ref
 
 
 def _named(spec: dict):
@@ -249,18 +226,13 @@ def _marks(spec: Any) -> list[str]:
 
 SPEC = Specialist(
     key="viz_designer",
-    name="Visualization Designer",
+    name="Visualization Designer",   # card name, description and skills: use-case profile (agents.viz_designer.card)
     description="Designs charts for analytical answers: writes validated Vega-Lite specs over the turn's data "
-                "sources (trends, comparisons, rankings, targets), grounded by referencing data by name.",
+                "sources, grounded by referencing data by name.",
     port=settings().a2a_viz_port,
     mcp_url="",
-    system_prompt=PROMPT,
+    prompt_name="viz_designer",
     citation_prefix="C",
-    skills=[AgentSkill(id="chart_design", name="Chart design",
-                       description="Turn tabular results into the most suitable chart (Vega-Lite spec), with targets, "
-                                   "tooltips and clear titles.",
-                       tags=["chart", "visualization", "vega-lite"],
-                       examples=["Show net sales vs plan by week for each store with the plan line"])],
 )
 
 

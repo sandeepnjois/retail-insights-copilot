@@ -28,12 +28,13 @@ from retail_insights_copilot.admin.router import router as admin_router
 from retail_insights_copilot.api.voice import router as voice_router
 from retail_insights_copilot.chat.assist import vocabulary
 from retail_insights_copilot.chat.context_cache import ConversationContext
-from retail_insights_copilot.chat.repository import SUGGESTIONS, ChatRepository
+from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.chat.service import ChatService, TurnRejected
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory
 from retail_insights_copilot.copilot.orchestrator import Copilot
 from retail_insights_copilot.db import open_pool
+from retail_insights_copilot.prompts.session import SessionContextStore
 from retail_insights_copilot.security.scope import internal_headers
 from retail_insights_copilot.uploads import storage
 from retail_insights_copilot.uploads.ingest import Ingestor
@@ -54,10 +55,12 @@ async def lifespan(app: FastAPI):
     repo = ChatRepository(pool)
     context = ConversationContext(redis, pool)
     uploads = UploadRepository(pool)
+    sessions = SessionContextStore(redis, pool)
+    app.state.sessions = sessions
     app.state.repo, app.state.context, app.state.directory, app.state.redis, app.state.pool = (
         repo, context, directory, redis, pool)
     app.state.uploads, app.state.ingestor = uploads, Ingestor(uploads)
-    app.state.chat = ChatService(repo, context, Copilot(directory), uploads)
+    app.state.chat = ChatService(repo, context, Copilot(directory), uploads, sessions)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
         await app.state.ingestor.resume_pending()
@@ -125,12 +128,40 @@ async def users(request: Request) -> list[dict]:
     return await repo(request).list_users()
 
 
-@app.get("/api/me")
-async def me(request: Request, user: User) -> dict:
+async def _me(request: Request, user: dict, ctx: dict) -> dict:
     persona = user["default_persona"]
     return {**{k: v for k, v in user.items() if k != "tenant_id"},
             "pinned_kpis": await repo(request).pinned_kpis(user["user_id"], persona),
-            "suggestions": SUGGESTIONS.get(persona, [])}
+            "suggestions": ctx.get("starter_questions", [])}
+
+
+@app.post("/api/session")
+async def start_session(request: Request, user: User) -> dict:
+    """Sign-in: build the user's session context (the prompt variables every agent is filled with: use-case
+    profile + persona + data scope + KPIs + knowledge sources) and keep it in Redis with a TTL. Chat turns read
+    it from there; an expired key is rebuilt on the next turn. Returns the same body as GET /api/me."""
+    ctx = await request.app.state.sessions.warm(user, user["default_persona"])
+    return await _me(request, user, ctx)
+
+
+@app.delete("/api/session", status_code=204)
+async def end_session(request: Request, user: User) -> None:
+    """Sign-out: drop the user's session context from Redis."""
+    await request.app.state.sessions.clear(user["user_id"])
+
+
+@app.get("/api/session/context")
+async def session_context(request: Request, user: User) -> dict:
+    """Debug view of the session context: the prompt variables the next turn will use."""
+    ctx, source = await request.app.state.sessions.get(user, user["default_persona"])
+    ttl = await request.app.state.redis.ttl(SessionContextStore.key(user["user_id"], user["default_persona"]))
+    return {"source": source, "ttl_seconds": ttl, **ctx}
+
+
+@app.get("/api/me")
+async def me(request: Request, user: User) -> dict:
+    ctx, _ = await request.app.state.sessions.get(user, user["default_persona"])
+    return await _me(request, user, ctx)
 
 
 @app.get("/api/me/kpi-definitions")
@@ -144,7 +175,9 @@ async def my_autocomplete(request: Request, user: User) -> dict:
     """Vocabulary for inline completion in the composer: domain terms (KPIs, stores, products, SOPs, the user's
     files) and whole questions (persona starters, past suggestions, the user's own past questions)."""
     files = await request.app.state.uploads.library(user["user_id"], limit=100)
-    return await vocabulary(request.app.state.pool, user, user["default_persona"], files)
+    ctx, _ = await request.app.state.sessions.get(user, user["default_persona"])
+    return await vocabulary(request.app.state.pool, user, user["default_persona"], files,
+                            ctx.get("starter_questions", []))
 
 
 @app.get("/api/me/kpis")

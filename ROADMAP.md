@@ -38,6 +38,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Answers | Inline citations (`[D#]` data, `[S#]` SOP, `[U#]` uploads), LLM-designed Vega-Lite charts, data cards, CSV export |
 | Assistance | "Ask next" follow-up questions; inline completion of domain terms and past questions; voice in (STT) and out (TTS) |
 | Governance | Admin screen: usage dashboard, an MLflow trace of every turn across all services, a tool-call audit with the exact SQL and store scope, 👍/👎 linked to traces |
+| Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
 
 See the [README](README.md) for how each piece works.
 

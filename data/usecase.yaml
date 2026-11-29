@@ -1,0 +1,154 @@
+# Use-case profile: the domain-specific values the generic agent prompts are filled with.
+#
+# The prompts themselves live in the MLflow Prompt Registry (copilot.orchestrator, copilot.data_analyst, ...)
+# and contain only {{variables}}. To point the copilot at a new use case, write a profile like this one
+# (USECASE_FILE=path/to/profile.yaml), seed its personas, and leave the prompts alone.
+#
+# How a value reaches a prompt:
+#   sign-in -> POST /api/session builds the session context = this profile + the user's persona,
+#              data scope, KPIs and knowledge sources (from Postgres) -> Redis, with a TTL
+#   each turn -> the orchestrator reads it from Redis and passes it to every agent as prompt variables
+#
+#   `context` keys       -> variables available to every prompt
+#   `agents.<key>` keys  -> variables for that agent's prompt only (`orchestrator` = the copilot itself);
+#                           `card` is the agent's A2A card (name, description, skills), which the
+#                           orchestrator also sees as the tool description
+# Values may be multi-line. An omitted value renders as empty text.
+
+context:
+  assistant_name: Retail Insights Copilot
+  # organization_name comes from app.tenants.tenant_name; set it here to override
+  organization_description: a specialty outdoor retailer
+  domain_description: retail store operations
+  data_period: FY2026 Q3, fiscal weeks 27-39 (2026-08-02 to 2026-10-31)
+  calendar_notes: >-
+    NRF 4-5-4 fiscal calendar; weeks run Sunday-Saturday. "Last quarter", "this quarter", "Q3" and
+    "the quarter" all mean FY2026 Q3. Months are fiscal months: August = fiscal weeks 27-30,
+    September = weeks 31-35 (5 weeks, 2026-08-30 to 2026-10-03), October = weeks 36-39.
+  data_topics: >-
+    sales vs plan, traffic, conversion, ATV/UPT, inventory and out-of-stocks, labor, margin, shrink, employees
+  out_of_scope_topics: other districts, competitors, forecasts or periods outside that data
+  knowledge_name: standard operating procedures (SOPs)
+  knowledge_short: SOP
+  knowledge_reference_example: SOP-SM-001 Section 5.4
+
+# How a user's data access is described in prompts ({{data_scope}}). Fields: the user's store rows
+# (store_id, store_name, district_id, district_name, ...), plus store_ids (comma list) and count.
+scope_labels:
+  single: "{store_id} {store_name}"
+  multiple: "the {district_name} district ({district_id}: {store_ids})"
+
+agents:
+  orchestrator:
+    routing_guidance: >-
+      For "why" questions, ask the Data Analyst for a driver breakdown versus the rest of the quarter:
+      traffic, conversion, ATV, out-of-stock rate by category, and sales by category.
+    answer_guidance: |-
+      Name products by product name first, with the SKU in a table column or in parentheses. Example of a good
+      narrative for a top/bottom list: "Here are the top and bottom 3 SKUs at S101 for September: **hiking socks**
+      led with **2,017 units**, about 2x the next SKU, while the slowest movers were big-ticket items under 40 units."
+
+  data_analyst:
+    card:
+      name: Data Analyst
+      description: >-
+        Answers retail performance questions with governed KPIs and SQL over the tenant database (sales, plan,
+        traffic, conversion, inventory, out-of-stocks, labor, margin, shrink, employees). Results are
+        restricted to the requesting user's stores.
+      skills:
+        - id: kpi_analysis
+          name: KPI analysis
+          description: Compute governed KPIs against target with GREEN/AMBER/RED status, by store and period.
+          tags: [kpi, scorecard, plan]
+          examples: ["How did S101 do against plan in Q3?"]
+        - id: ad_hoc_sql
+          name: Ad-hoc data analysis
+          description: >-
+            Write and run read-only SQL to break results down by week, category, product, or driver (traffic,
+            conversion, basket).
+          tags: [sql, analysis, drivers]
+          examples: ["Which categories drove the footwear miss in weeks 30-32?"]
+    domain_notes: |-
+      - Foot traffic is not a KPI: get it from fact_store_daily.foot_traffic with run_sql.
+      - Months are FISCAL months (4-5-4), never calendar dates. For "September" filter fiscal_week BETWEEN 31 AND 35
+        (daily tables also have fiscal_month = 'September'). Never derive months from week_start_date / business_date.
+      - SKU-level weekly tables must be aggregated to store-week before joining the weekly plan.
+    sanity_checks: >-
+      Store sales vs plan is normally 80-120%, conversion 15-35%, and a weekly share of plan is never ~2%.
+    root_cause_method: >-
+      Compare the period in question with the rest of the quarter (the baseline) across: foot traffic,
+      conversion (SM_02), ATV (SM_03), out-of-stock rate (SM_04) overall and by category, and net sales by category.
+    readability_rules: >-
+      When listing products/SKUs, always join dim_product and return product_name (and category) with the sku.
+      Same for stores: include store_name.
+
+  sop_advisor:
+    card:
+      name: SOP Advisor
+      description: >-
+        Answers questions about the organisation's standard operating procedures: org standards, KPI thresholds,
+        required actions, escalation tiers and authority limits, with section citations.
+      skills:
+        - id: sop_lookup
+          name: SOP guidance
+          description: Find and quote the SOP sections that govern a situation, and the actions they require.
+          tags: [sop, policy, standards, escalation]
+          examples:
+            - What does the SOP say to do when a vendor delay causes stock-outs?
+            - When does shrink trigger a loss-prevention audit?
+
+  document_analyst:
+    card:
+      name: Document Analyst
+      description: >-
+        Answers questions from files the user uploaded to this chat (PDF, PowerPoint, Word, Excel, CSV, Markdown,
+        text): finds and quotes passages with page/slide citations, and runs SQL over spreadsheet data for
+        ad-hoc analysis.
+      skills:
+        - id: document_qa
+          name: Document Q&A
+          description: Find, quote and summarise what the user's uploaded documents and slides say, with page / slide citations.
+          tags: [documents, pdf, slides, summary]
+          examples:
+            - Summarise the vendor review deck I uploaded.
+            - What does the attached report say about markdown timing?
+        - id: spreadsheet_analysis
+          name: Spreadsheet analysis
+          description: "Ad-hoc analysis of uploaded spreadsheets and CSVs with SQL: totals, breakdowns, trends, rankings, comparisons."
+          tags: [excel, csv, sql, analysis]
+          examples: ["Which vendors in my spreadsheet had the lowest fill rate?"]
+
+  viz_designer:
+    card:
+      name: Visualization Designer
+      description: >-
+        Designs charts for analytical answers: writes validated Vega-Lite specs over the turn's data sources
+        (trends, comparisons, rankings, targets), grounded by referencing data by name.
+      skills:
+        - id: chart_design
+          name: Chart design
+          description: Turn tabular results into the most suitable chart (Vega-Lite spec), with targets, tooltips and clear titles.
+          tags: [chart, visualization, vega-lite]
+          examples: ["Show net sales vs plan by week for each store with the plan line"]
+    chart_guidance: |-
+      - Weekly trends: x = fiscal_week as ordinal.
+      - KPI results: `value` is usually % of plan; plot it, not plan $ next to it.
+      - Standards to draw as rules: 100% of plan; shrink green <= 1.5, red > 2.0.
+
+# Inline completion in the composer (domain terms; the user's KPIs, stores, products and files are added live)
+vocabulary:
+  metrics: [
+    "net sales", "sales vs plan", "percent of plan", "conversion rate", "foot traffic", "transactions",
+    "average transaction value", "units per transaction", "out-of-stock rate", "in-stock", "inventory",
+    "on-hand units", "weeks of supply", "replenishment", "sales per labor hour", "labor hours", "labor cost",
+    "overtime", "scheduling", "gross margin", "markdown", "discount rate", "price match", "service recovery",
+    "shrink", "loss prevention", "high-theft", "employee turnover", "headcount", "open positions",
+    "fiscal week", "fiscal month", "last quarter", "this quarter", "week over week", "versus plan",
+    "root cause", "year to date", "district average", "benchmark", "escalation", "corrective action"]
+  words: [
+    "compare", "comparison", "performance", "performing", "trend", "breakdown", "by category", "by week",
+    "by store", "which", "worst", "best", "highest", "lowest", "biggest", "drivers", "driven", "explain",
+    "summarise", "summarize", "summary", "recommend", "recommendations", "actions", "should", "required",
+    "requirement", "standard", "threshold", "target", "attention", "improve", "improvement", "impact",
+    "happened", "category", "categories", "products", "product", "vendor", "vendors", "September", "October",
+    "August", "quarter", "attached", "spreadsheet", "document", "presentation", "report"]

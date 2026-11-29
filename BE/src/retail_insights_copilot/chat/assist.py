@@ -1,11 +1,13 @@
 """Typing assistance for the chat composer.
 
   follow_ups()   after each answer: 1-3 next questions the user is likely to ask, grounded in what this
-                 assistant can actually answer (the persona's data, SOPs, the chat's files). Saved on the
+                 assistant can actually answer (the persona's data, knowledge sources, the chat's files).
+                 Prompt: `<namespace>.follow_ups` (registry), filled from the session context. Saved on the
                  assistant message (metadata.suggestions) and streamed as a `suggestions` SSE event.
   vocabulary()   terms and past questions for inline completion while typing. The browser completes
                  locally (no LLM call per keystroke): words / multi-word terms from the user's domain
-                 (KPIs, stores, products, SOPs, their files) and whole questions from their history.
+                 (KPIs, stores, products, SOPs, their files, the use-case profile's vocabulary) and whole
+                 questions (the persona's starter questions and the user's history).
 """
 
 from __future__ import annotations
@@ -16,27 +18,14 @@ import re
 
 from psycopg_pool import AsyncConnectionPool
 
-from retail_insights_copilot.chat.repository import DATA_PERIOD, SUGGESTIONS
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.llm import async_openai_client
+from retail_insights_copilot.prompts.registry import registry
+from retail_insights_copilot.prompts.session import prompt_vars
+from retail_insights_copilot.prompts.usecase import usecase
 
 log = logging.getLogger("chat.assist")
 MAX_SUGGESTION_CHARS = 110
-
-FOLLOW_UP_PROMPT = """You suggest the next questions a {persona} is most likely to ask a retail analytics assistant,
-right after the answer below. Write 1 to 3 questions in the user's own voice (first person, e.g. "my store"),
-each under 90 characters, specific to what was just discussed (name the store, KPI, category, week or file).
-
-The assistant can answer only from: {scope} data for {period} (sales vs plan, traffic, conversion, ATV/UPT,
-inventory and out-of-stocks, labor, margin, shrink, employees), the organisation's SOPs ({sops}){files}.
-Do NOT suggest questions about other districts, competitors, forecasts or periods outside that data.
-Only name an SOP id if that exact id appears in the answer; otherwise say "the SOP" (ids are easy to mix up).
-Good follow-ups dig into a driver, compare with a benchmark or week, ask what the SOP requires next, or
-turn the finding into an action. Don't repeat the question that was just asked. Fewer, better questions are
-fine; if nothing useful follows (e.g. a greeting), return an empty list.
-
-Return JSON only: {{"questions": ["...", "..."]}}"""
-
 
 def _clean(q: str) -> str:
     q = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", str(q)).strip().strip('"').strip()
@@ -65,14 +54,14 @@ def parse_questions(raw: str) -> list[str]:
     return out[:3]
 
 
-async def follow_ups(*, persona: str, stores: list[str], question: str, answer: str, documents: list[dict],
-                     sops: list[str]) -> list[str]:
-    scope = f"store {stores[0]}" if len(stores) == 1 else f"stores {', '.join(stores)}"
+async def follow_ups(*, session: dict, question: str, answer: str,
+                     documents: list[dict]) -> tuple[list[str], dict | None]:
+    """(questions, prompt ref). `session` is the user's session context."""
     files = (f", and the files the user attached to this chat: {', '.join(d['filename'] for d in documents)}"
              if documents else "")
-    system = FOLLOW_UP_PROMPT.format(persona=persona.replace("_", " "), scope=scope, period=DATA_PERIOD,
-                                     sops=", ".join(sops) or "none", files=files)
     try:
+        prompt = await registry().aget("follow_ups")
+        system = prompt.render(prompt_vars(session, "follow_ups", files_note=files))
         r = await async_openai_client().chat.completions.create(
             model=settings().suggest_model, max_tokens=220, temperature=0.3,
             response_format={"type": "json_object"},
@@ -81,32 +70,14 @@ async def follow_ups(*, persona: str, stores: list[str], question: str, answer: 
         qs = parse_questions(r.choices[0].message.content or "")
     except Exception as e:  # noqa: BLE001 - suggestions are optional
         log.warning("follow-up suggestions failed: %s", e)
-        return []
+        return [], None
     asked = question.strip().lower().rstrip("?")
-    return [q for q in qs if q.lower().rstrip("?") != asked]
+    return [q for q in qs if q.lower().rstrip("?") != asked], prompt.ref
 
 
 # -- vocabulary for inline completion --------------------------------------------------------------------
-METRICS = [
-    "net sales", "sales vs plan", "percent of plan", "conversion rate", "foot traffic", "transactions",
-    "average transaction value", "units per transaction", "out-of-stock rate", "in-stock", "inventory",
-    "on-hand units", "weeks of supply", "replenishment", "sales per labor hour", "labor hours", "labor cost",
-    "overtime", "scheduling", "gross margin", "markdown", "discount rate", "price match", "service recovery",
-    "shrink", "loss prevention", "high-theft", "employee turnover", "headcount", "open positions",
-    "fiscal week", "fiscal month", "last quarter", "this quarter", "week over week", "versus plan",
-    "root cause", "year to date", "district average", "benchmark", "escalation", "corrective action",
-]
-GENERIC = [
-    "compare", "comparison", "performance", "performing", "trend", "breakdown", "by category", "by week",
-    "by store", "which", "worst", "best", "highest", "lowest", "biggest", "drivers", "driven", "explain",
-    "summarise", "summarize", "summary", "recommend", "recommendations", "actions", "should", "required",
-    "requirement", "standard", "threshold", "target", "attention", "improve", "improvement", "impact",
-    "happened", "category", "categories", "products", "product", "vendor", "vendors", "September", "October",
-    "August", "quarter", "attached", "spreadsheet", "document", "presentation", "report",
-]
-
-
-async def vocabulary(pool: AsyncConnectionPool, user: dict, persona: str, uploads: list[dict]) -> dict:
+async def vocabulary(pool: AsyncConnectionPool, user: dict, persona: str, uploads: list[dict],
+                     starter_questions: list[str]) -> dict:
     terms: dict[str, tuple[str, int, str]] = {}           # lower -> (text, weight, kind)
 
     def add(text: str | None, weight: int, kind: str) -> None:
@@ -160,11 +131,12 @@ async def vocabulary(pool: AsyncConnectionPool, user: dict, persona: str, upload
             add(t, 3, "sop")
     for u in uploads:
         add(u["filename"], 6, "file")
-    for m in METRICS:
+    vocab = usecase().vocabulary
+    for m in vocab["metrics"]:
         add(m, 6, "metric")
-    for g in GENERIC:
+    for g in vocab["words"]:
         add(g, 2, "word")
-    questions = list(dict.fromkeys([*SUGGESTIONS.get(persona, []), *(r["q"] for r in offered),
+    questions = list(dict.fromkeys([*starter_questions, *(r["q"] for r in offered),
                                     *(" ".join(r["q"].split()) for r in history)]))
     ranked = sorted(terms.values(), key=lambda t: (-t[1], len(t[0])))
     return {"terms": [{"text": t, "weight": w, "kind": k} for t, w, k in ranked], "questions": questions[:300]}

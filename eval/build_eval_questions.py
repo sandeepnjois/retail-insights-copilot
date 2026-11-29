@@ -5,7 +5,8 @@ Build the evaluation question set for the Retail Insights Copilot as an Excel wo
 
 Conversations are multi-turn (1-5 questions) and asked as one of the three app users. Each question
 has a unique ID: <scenario>-<conversation>-T<turn>, e.g. SC07-CV13-T2.
-Expected answers are intentionally blank (filled in after review).
+Expected answer / sources / must-not come from expected_answers.py (keyed by Question ID); Actual answer,
+Result and Reviewer notes are filled when the conversations are run.
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
+
+from expected_answers import EXPECTED
 
 OUT = Path(__file__).resolve().parent / "retail_copilot_eval_questions.xlsx"
 
@@ -298,8 +301,8 @@ HEADERS = [
     ("Expected answer (key facts)", 40), ("Expected sources / citations", 28), ("Must NOT do", 28),
     ("Actual answer", 40), ("Result", 11), ("Reviewer notes", 30),
 ]
-FILL_COLS = {"Expected answer (key facts)", "Expected sources / citations", "Must NOT do", "Actual answer", "Result",
-             "Reviewer notes"}
+KEY_COLS = ("Expected answer (key facts)", "Expected sources / citations", "Must NOT do")
+FILL_COLS = {"Actual answer", "Result", "Reviewer notes"}   # filled at run time
 
 FONT = "Arial"
 HDR_FILL = PatternFill("solid", fgColor="1F4E46")
@@ -346,6 +349,7 @@ def build() -> Path:
                 "Question": q, "Depends on previous turn": "No" if t == 1 else "Yes", "Edge case": tag,
                 "What this tests": tests, "Expected route (proposed)": route,
                 "Expected response type (proposed)": rtype,
+                **dict(zip(KEY_COLS, EXPECTED[f"{sc}-{cv}-T{t}"])),
             }
             for h, _ in HEADERS:
                 cell = ws.cell(row=r, column=col[h], value=values.get(h))
@@ -505,8 +509,9 @@ def build() -> Path:
     legend_start = 10
     ov.cell(row=legend_start, column=1, value="How to use").font = TITLE_FONT
     legend = [
-        ("Fill in (yellow cells)", "Questions sheet: Expected answer (key facts), Expected sources / citations, Must NOT do, "
-                                   "Actual answer, Result (Pass / Partial / Fail / Not run), Reviewer notes."),
+        ("Answer key", "Expected answer (key facts), Expected sources / citations and Must NOT do are filled from "
+                       "expected_answers.py, computed from the FY2026 Q3 data and the SOPs."),
+        ("Fill in (yellow cells)", "Actual answer, Result (Pass / Partial / Fail / Not run), Reviewer notes."),
         ("Proposed columns", "Expected route and Expected response type are proposals to review and edit."),
         ("IDs", "Scenario ID (SCnn) · Conversation ID (CVnn) · Question ID = SCnn-CVnn-Tn, unique per question."),
         ("Running a conversation", "New chat per conversation, signed in as the listed user, turns asked in order."),
@@ -519,7 +524,7 @@ def build() -> Path:
     ex = legend_start + len(legend) + 2
     ov.cell(row=ex, column=1, value="Example of a filled row").font = TITLE_FONT
     example = [
-        ("Question ID", "SC10-CV10-T4"),
+        ("Question ID", "SC05-CV10-T4"),
         ("Question", "Can a store manager approve a 35% open-box discount?"),
         ("Expected answer (key facts)", "No. Store manager authority for damaged / open-box is up to 30%; above 30% needs the District Manager."),
         ("Expected sources / citations", "SOP-DM-002 Section 5.3 (discount authority matrix)"),
@@ -537,7 +542,47 @@ def build() -> Path:
     return OUT
 
 
+def write_csvs() -> tuple[Path, Path]:
+    """Plain UTF-8 CSVs of the same content (questions + scenario catalog), for CSV viewers."""
+    import csv
+    from collections import Counter
+
+    scen = {s[0]: s for s in SCENARIOS}
+    q_path = OUT.with_suffix(".csv")
+    with q_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow([h for h, _ in HEADERS])
+        for cv, sc, ukey, turns in CONVERSATIONS:
+            name, persona, scope = USERS[ukey]
+            for t, (q, tag, tests, route, rtype) in enumerate(turns, 1):
+                w.writerow([f"{sc}-{cv}-T{t}", cv, sc, scen[sc][2], scen[sc][1], name, persona, scope, t, q,
+                            "No" if t == 1 else "Yes", tag, tests, route, rtype, *EXPECTED[f"{sc}-{cv}-T{t}"],
+                            "", "", ""])
+    convs = Counter(sc for _, sc, _, _ in CONVERSATIONS)
+    qs = Counter()
+    for _, sc, _, turns in CONVERSATIONS:
+        qs[sc] += len(turns)
+    s_path = OUT.with_name("retail_copilot_eval_scenarios.csv")
+    with s_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["Scenario ID", "Category group", "Scenario", "Description", "Why it matters", "Conversations",
+                    "Questions"])
+        for sid, group, name, desc, why in SCENARIOS:
+            w.writerow([sid, group, name, desc, why, convs[sid], qs[sid]])
+    return q_path, s_path
+
+
+def check_answer_key() -> None:
+    ids = {f"{sc}-{cv}-T{t}" for cv, sc, _, turns in CONVERSATIONS for t in range(1, len(turns) + 1)}
+    missing, extra = sorted(ids - EXPECTED.keys()), sorted(EXPECTED.keys() - ids)
+    if missing or extra:
+        raise SystemExit(f"answer key mismatch - missing: {missing} extra: {extra}")
+
+
 if __name__ == "__main__":
+    check_answer_key()
     p = build()
+    for c in write_csvs():
+        print(f"wrote {c}")
     n_q = sum(len(t) for *_, t in CONVERSATIONS)
     print(f"wrote {p}  ({len(SCENARIOS)} scenarios, {len(CONVERSATIONS)} conversations, {n_q} questions)")

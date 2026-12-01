@@ -27,7 +27,11 @@ context:
     September = weeks 31-35 (5 weeks, 2026-08-30 to 2026-10-03), October = weeks 36-39.
   data_topics: >-
     sales vs plan, traffic, conversion, ATV/UPT, inventory and out-of-stocks, labor, margin, shrink, employees
-  out_of_scope_topics: other districts, competitors, forecasts or periods outside that data
+  out_of_scope_topics: >-
+    other districts, competitors, periods outside that data (forecasts and what-if scenarios only through the
+    approved predictive models)
+  # What a user's data access is made of, in prompts ("run only for those stores")
+  scope_unit: stores
   knowledge_name: standard operating procedures (SOPs)
   knowledge_short: SOP
   knowledge_reference_example: SOP-SM-001 Section 5.4
@@ -134,6 +138,77 @@ agents:
       - Weekly trends: x = fiscal_week as ordinal.
       - KPI results: `value` is usually % of plan; plot it, not plan $ next to it.
       - Standards to draw as rules: 100% of plan; shrink green <= 1.5, red > 2.0.
+      - Forecasts (columns type actual/forecast, lower, upper): one line per series over fiscal_week, actuals solid and
+        forecast dashed (strokeDash by type), the lower-upper range as a light area band behind the forecast.
+      - What-if scenarios (columns metric, baseline, scenario, change_pct): metrics have different units, so never put
+        baseline and scenario values of different metrics on one axis; chart change_pct by metric as bars (with
+        a zero rule), or baseline vs scenario for one metric only.
+
+  scenario_analyst:
+    card:
+      name: Scenario Analyst
+      description: >-
+        Answers forecast and what-if questions (future sales, changes to labor hours, in-stock targets) by running
+        the organisation's approved predictive models for the user's stores, and reports the estimate with its
+        range, the baseline it is compared with, and the model's assumptions.
+      skills:
+        - id: forecast
+          name: Forecasts
+          description: Forecast a measure for the coming weeks with prediction intervals, from an approved model.
+          tags: [forecast, predictive]
+          examples: ["What will sales look like over the next 4 weeks?"]
+        - id: what_if
+          name: What-if scenarios
+          description: >-
+            Simulate a change to an operating lever (labor hours, out-of-stock rate, ...) and estimate its effect
+            on cost, conversion and sales compared with a baseline of actual weeks.
+          tags: [what-if, scenario, simulation]
+          examples: ["What if we cut weekday labor hours by 10%?", "If out-of-stocks drop to 3%, what does conversion do?"]
+    scenario_guidance: >-
+      "Next month" is the next fiscal month after the data (4 or 5 weeks); "next quarter" is 13 weeks. "Last month"
+      or "recent weeks" as a baseline means the latest fiscal weeks of data.
+
+  report_builder:
+    card:
+      name: Report Builder
+      description: >-
+        Turns the conversation into files: documents (DOCX, PDF, Markdown), slide decks (PPTX), spreadsheets
+        (XLSX, CSV), infographics and generated images, built from the answers and data the user has seen.
+      skills:
+        - id: documents
+          name: Reports and summaries
+          description: Write the conversation up as a report, brief or summary in DOCX, PDF or Markdown.
+          tags: [report, summary, pdf, word]
+          examples: ["Summarise this chat as a PDF for my district manager"]
+        - id: decks
+          name: Slide decks
+          description: Build a branded PowerPoint deck with native charts and speaker notes.
+          tags: [deck, slides, powerpoint]
+          examples: ["Make a 5-slide deck of this for the weekly business review"]
+        - id: data_exports
+          name: Data exports
+          description: Export results as a formatted Excel workbook or CSV files.
+          tags: [excel, csv, export]
+          examples: ["Export that table to Excel"]
+        - id: visuals
+          name: Infographics and images
+          description: Create a one-page infographic from the data, or an AI illustration for a document or deck.
+          tags: [infographic, image]
+          examples: ["Make an infographic of Q3 for the break room"]
+    output_guidance: |-
+      - Weekly business review decks: result vs plan first, then drivers, then actions. Use fiscal weeks and months
+        as the conversation states them.
+      - Name stores by name with the store id in parentheses on first mention.
+
+# How generated files look (outputs/brand.py). Colours are hex; logo / templates are optional paths in the repo.
+outputs:
+  brand:
+    name: Cascade Ridge Outfitters
+    primary: "#1f3a5f"
+    accent: "#257de0"
+    # logo: data/brand/logo.png
+    # pptx_template: data/brand/template.pptx     # slide size and masters from the client's template
+    # docx_template: data/brand/template.docx
 
 # Inline completion in the composer (domain terms; the user's KPIs, stores, products and files are added live)
 vocabulary:
@@ -144,7 +219,8 @@ vocabulary:
     "overtime", "scheduling", "gross margin", "markdown", "discount rate", "price match", "service recovery",
     "shrink", "loss prevention", "high-theft", "employee turnover", "headcount", "open positions",
     "fiscal week", "fiscal month", "last quarter", "this quarter", "week over week", "versus plan",
-    "root cause", "year to date", "district average", "benchmark", "escalation", "corrective action"]
+    "root cause", "year to date", "district average", "benchmark", "escalation", "corrective action",
+    "forecast", "what if", "scenario", "next week", "next month", "next quarter", "labor hours"]
   words: [
     "compare", "comparison", "performance", "performing", "trend", "breakdown", "by category", "by week",
     "by store", "which", "worst", "best", "highest", "lowest", "biggest", "drivers", "driven", "explain",

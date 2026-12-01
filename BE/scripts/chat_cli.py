@@ -69,6 +69,10 @@ def main() -> int:
                 elif ev == "chart":
                     ch = d["chart"]
                     print(f"  \033[35m▤ chart {ch['id']} (Vega-Lite) from {ch.get('source_ids')}: {ch['title']}\033[0m")
+                elif ev == "file":
+                    f = d["file"]
+                    print(f"  \033[36m⬇ file {f['filename']} ({f['format'].upper()}, {f['size_bytes']:,} bytes)"
+                          f" {f.get('meta') or ''}\033[0m")
                 elif ev == "answer.delta":
                     if not answer:
                         print(f"\n{BOLD}Copilot:{RST} ", end="")

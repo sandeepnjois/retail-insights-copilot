@@ -1,5 +1,5 @@
 // Shared helpers for user uploads (composer chips, chat files, library).
-import type { DocKind } from './types'
+import type { DocKind, GeneratedFile, OutputFormat } from './types'
 
 /** File types the server can read (keep in sync with BE uploads/extract.py). */
 export const ACCEPT = '.pdf,.pptx,.docx,.xlsx,.xlsm,.xls,.csv,.tsv,.md,.markdown,.txt'
@@ -73,3 +73,23 @@ export interface PendingFile {
 }
 export const pendingState = (p: PendingFile): 'uploading' | 'processing' | 'ready' | 'failed' =>
   p.error || p.upload?.status === 'failed' ? 'failed' : !p.upload ? 'uploading' : p.upload.status === 'ready' ? 'ready' : 'processing'
+
+// ---- files the copilot created (Report Builder) ----------------------------------------------------
+/** Badge per format (colours shared with uploaded files). */
+export const FORMAT_BADGE: Record<OutputFormat, { label: string; cls: string }> = {
+  pptx: { label: 'PPT', cls: 'k-slides' }, docx: { label: 'DOC', cls: 'k-doc' }, pdf: { label: 'PDF', cls: 'k-pdf' },
+  xlsx: { label: 'XLS', cls: 'k-sheet' }, csv: { label: 'CSV', cls: 'k-sheet' }, md: { label: 'MD', cls: 'k-text' },
+  png: { label: 'PNG', cls: 'k-image' },
+}
+
+/** "5 slides", "2 pages", "1 sheet · 13 rows", "1080 × 2098 px" */
+export function describeOutput(f: Pick<GeneratedFile, 'meta' | 'kind'>): string {
+  const m = f.meta ?? {}
+  const n = (v: number, one: string) => `${v.toLocaleString()} ${one}${v === 1 ? '' : 's'}`
+  if (m.slides) return n(m.slides, 'slide')
+  if (m.pages) return n(m.pages, 'page')
+  if (m.sheets) return `${n(m.sheets, 'sheet')} · ${n(m.rows ?? 0, 'row')}`
+  if (m.rows != null) return n(m.rows, 'row')
+  if (m.width && m.height) return `${m.width} × ${m.height} px`
+  return ''
+}

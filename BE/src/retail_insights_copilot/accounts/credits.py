@@ -93,6 +93,16 @@ class CreditService:
                        limit_usd=round(limit * s.usd_per_credit, 4), usd_per_credit=s.usd_per_credit,
                        resets_at=r["resets_at"].isoformat(), unlimited=bool(r["unlimited"]))
 
+    async def charge_usd(self, user_id: str, kind: str, model: str, usd: float, message_id: str | None = None) -> float:
+        """Record a call priced per unit rather than per token (a generated image). Returns the cost in USD."""
+        async with self.pool.connection() as conn:
+            await conn.execute("""
+                INSERT INTO app.usage_ledger (user_id, message_id, kind, model, input_tokens, output_tokens,
+                                              cost_usd, usage_date)
+                SELECT u.user_id, %s, %s, %s, 0, 0, %s, (now() AT TIME ZONE u.timezone)::date
+                FROM app.users u WHERE u.user_id = %s""", (message_id, kind, model, float(usd), user_id))
+        return float(usd)
+
     async def charge(self, user_id: str, kind: str, model: str, input_tokens: int, output_tokens: int,
                      message_id: str | None = None) -> float:
         """Record one LLM call's cost on the user's local day. Returns the cost in USD."""

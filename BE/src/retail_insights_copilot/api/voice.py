@@ -45,7 +45,7 @@ def speakable(markdown: str) -> str:
         in_table = False
         lines.append(line)
     t = "\n".join(lines)
-    t = re.sub(r"\[(?:[DSU]\d+)\]", "", t)                                 # [D1] [S2] [U1] citation chips
+    t = re.sub(r"\[(?:[DSUM]\d+)\]", "", t)                                # [D1] [S2] [U1] [M1] citation chips
     t = re.sub(r"\[([^\]]*SOP-[A-Z]{2}-\d{3}[^\]]*)\]", "", t)             # [SOP-SM-001 Section 5.4]
     t = re.sub(r"^\s{0,3}#{1,6}\s*(.+)$", r"\1.", t, flags=re.M)          # headings -> spoken titles
     t = re.sub(r"^\s*[-*•]\s+", "", t, flags=re.M)                         # bullets

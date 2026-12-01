@@ -212,6 +212,7 @@ class ChatService:
                 conversation_id=cid, message_id=assistant["message_id"], emit=emit, documents=documents)
 
             content = [*result.blocks, {"type": "text", "text": result.answer}, *result.charts,
+                       *({"type": "file", **f} for f in result.files),
                        *({"type": "citation", **c} for c in result.citations)]
             agents = sorted({t["agent_name"] for t in result.tool_calls if t.get("agent_name") != "copilot"})
             final = await self.repo.complete_message(
@@ -219,12 +220,16 @@ class ChatService:
                 stop_reason=result.stop_reason, usage=result.usage, latency_ms=int((time.perf_counter() - t0) * 1000),
                 metadata={"agents": agents, "llm_calls": result.usage.get("llm_calls", 0),
                           "citations": len(result.citations), "charts": len(result.charts),
+                          **({"files": len(result.files)} if result.files else {}),
                           "prompts": {p["name"]: p["version"] for p in result.prompts}})
             await self.repo.insert_tool_calls(assistant["message_id"], result.tool_calls)
             if self._metered(user):
                 cost = await self.credits.charge(user["user_id"], "chat_turn", result.model,
                                                  result.usage.get("input_tokens", 0), result.usage.get("output_tokens", 0),
                                                  assistant["message_id"])
+                if result.extra_cost_usd:      # generated images: priced per image by the gateway
+                    cost += await self.credits.charge_usd(user["user_id"], "image", settings().image_model,
+                                                          result.extra_cost_usd, assistant["message_id"])
                 root.set_attributes({"cost_usd": round(cost, 6)})
 
             async def charge(kind: str):
@@ -270,7 +275,10 @@ class ChatService:
                 # a substantive, complete first answer becomes reusable (a refresh replaces the entry it refreshed).
                 # Not when an agent failed to answer; tool errors inside an agent (a SQL retry, a chart spec fixed
                 # after validation) are normal self-correction.
-                if not probe or not result.citations or result.stop_reason != "end_turn" or any(
+                # Turns that created files aren't reused either: the files belong to this user and this chat.
+                # Nor are model estimates: an admin may disable or revoke the model, and a replay would bypass that.
+                if not probe or not result.citations or result.files or result.stop_reason != "end_turn" or any(
+                        c.get("kind") == "model" for c in result.citations) or any(
                         t.get("status") == "error" and t.get("agent_name") == "copilot" for t in result.tool_calls):
                     return
                 try:

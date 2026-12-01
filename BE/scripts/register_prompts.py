@@ -34,6 +34,8 @@ PURPOSE = {
     "viz_designer": "Visualization Designer agent: writes validated Vega-Lite chart specs",
     "follow_ups": "Ask-next suggestions after each answer (JSON output)",
     "chat_title": "Short title for a new chat",
+    "scenario_analyst": "Scenario Analyst agent: forecasts and what-if scenarios with the registered predictive models",
+    "orchestrator_models": "Orchestrator: section added when the user's persona has predictive models (forecasts, what-ifs)",
     "verified_query_draft": "Admin review: draft a verified query (name, questions, parameterised SQL) from agent SQL (JSON output)",
 }
 

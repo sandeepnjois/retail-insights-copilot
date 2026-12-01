@@ -40,6 +40,10 @@ from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory
 from retail_insights_copilot.copilot.orchestrator import Copilot
 from retail_insights_copilot.db import open_pool
+from retail_insights_copilot.outputs.repository import OutputRepository
+from retail_insights_copilot.outputs.router import router as outputs_router
+from retail_insights_copilot.predictive.repository import ModelRegistry
+from retail_insights_copilot.predictive.router import router as models_router
 from retail_insights_copilot.prompts.session import SessionContextStore
 from retail_insights_copilot.security.scope import internal_headers
 from retail_insights_copilot.uploads import storage
@@ -70,8 +74,10 @@ async def lifespan(app: FastAPI):
     app.state.uploads, app.state.ingestor = uploads, Ingestor(uploads)
     app.state.accounts, app.state.credits = AccountRepository(pool), CreditService(pool)
     app.state.answer_cache = AnswerCache(pool)
-    app.state.chat = ChatService(repo, context, Copilot(directory), uploads, sessions, app.state.credits,
-                                 app.state.answer_cache)
+    app.state.outputs = OutputRepository(pool)
+    app.state.models = ModelRegistry(pool)          # predictive models registered by admins (forecasts, what-ifs)
+    copilot = Copilot(directory, redis=redis, models=app.state.models.available_for_user)
+    app.state.chat = ChatService(repo, context, copilot, uploads, sessions, app.state.credits, app.state.answer_cache)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
         await app.state.ingestor.resume_pending()
@@ -98,7 +104,9 @@ app.include_router(auth_router)
 app.include_router(voice_router)
 app.include_router(admin_router)
 app.include_router(verified_router)
+app.include_router(models_router)
 app.include_router(uploads_router)
+app.include_router(outputs_router)
 
 
 def repo(request: Request) -> ChatRepository:

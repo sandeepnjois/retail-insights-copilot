@@ -15,8 +15,12 @@ conversation history.
 > parameterised queries are reused by the Data Analyst instead of writing new SQL. See [Verified queries](#verified-queries-known-good-sql).
 > **Answer cache:** a chat's first question, asked again in the same data scope, is answered in under a second from an
 > earlier answer while data, prompts and model are unchanged. See [Answer cache](#answer-cache).
+> **What-if and forecasts:** "what will sales look like next month?", "what if we cut weekday labor hours by 10%?",
+> "if out-of-stocks drop to 3%, what does conversion do?" are answered by predictive models hosted outside the copilot,
+> registered by admins (endpoint, personas, on/off) and run by a Scenario Analyst agent. See
+> [What-if simulation & forecasting](#what-if-simulation--forecasting).
 >
-> **What's next:** forecasting and what-if simulation, KPI driver-tree diagnostics, automated insights,
+> **What's next:** driver-based simulation and saved scenarios, KPI driver-tree diagnostics, automated insights,
 > alerts, dashboards, generated reports/decks, memory, a semantic layer, connectors and a cloud-agnostic
 > (ports & adapters) architecture. Further out: fitting any client ecosystem (medallion lakehouses, KPI
 > extraction from Power BI / Tableau, embedded BI) and an enterprise context engine for decision
@@ -62,25 +66,35 @@ retail-insights-copilot/
 │       └── district_manager/       # SOP-DM-001 WBR & Performance · SOP-DM-002 Shrink & Margin
 ├── BE/                             # backend (uv project, Python 3.12)
 │   ├── db/tenant/                  # 001 schema · 002 SOP knowledge base (pgvector) · 003 RLS + agent role
-│   ├── db/app/                     # 001-007 migrations + seed/personas.yaml (persona guidance, pinned KPIs)
+│   ├── db/app/                     # 001-013 migrations + seed/personas.yaml (persona guidance, pinned KPIs),
+│   │                               #   seed/models.yaml (predictive models registered on first load)
+│   ├── model_host/                 # reference model host (ric-model/v1): 3 models, fitted at start; stands in
+│   │                               #   for models hosted elsewhere and never imports the app
 │   ├── scripts/                    # generate/validate data, loaders, run_backend.py, chat_cli.py
 │   └── src/retail_insights_copilot/
 │       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit
 │       ├── chat/                   # service (one turn), repository (Postgres), context_cache (Redis),
 │       │                           #   answer_cache (reuse a first answer for the same question and scope)
 │       ├── copilot/                # orchestrator (LangGraph) + A2A client
-│       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst (LangGraph + MCP)
+│       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst, viz_designer,
+│       │                           #   report_builder, scenario_analyst (LangGraph + MCP)
 │       ├── prompts/                # MLflow prompt registry client, generic templates, use-case profile,
 │       │                           #   session context (Redis)
 │       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search),
-│       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets)
+│       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets),
+│       │                           #      outputs (documents, decks, spreadsheets, infographics, images),
+│       │                           #      models (registered predictive models: forecasts, what-ifs)
+│       ├── predictive/             # model registry: protocol adapters (ric-model/v1, MLflow), contract checks,
+│       │                           #   repository, admin API
 │       ├── security/               # service auth + user scope, SQL guard
 │       ├── admin/                  # governance API: usage dashboard, chat turns, turn + trace detail
 │       ├── verified/               # verified queries: templates + parameters, candidates, review API, LLM draft
 │       ├── uploads/                # user files: S3 storage, extraction, ingestion, DuckDB tables, REST API
+│       ├── outputs/                # generated files: document model, checks, DOCX/PDF/PPTX/XLSX/CSV/PNG renderers, API
 │       ├── observability.py        # MLflow tracing across API, A2A agents and MCP servers
 │       └── rag/sops.py             # SOP chunking + embedding
 ├── FE/                             # React 19 + Vite + TypeScript chat UI
+├── docs/model-contract.md          # how to serve a model the copilot can call (ric-model/v1)
 ├── eval/                           # question set + answer key, regression runner (make eval), LLM judge
 ├── infra/mlflow/                   # MLflow tracking server image (adds the Postgres driver)
 ├── scripts/                        # repo tooling: gen_db_docs.sh, erd/
@@ -178,6 +192,8 @@ tenants ─< personas ─< persona_kpis >─ kpi_definitions ─< kpi_thresholds
 tenants ─< verified_queries ─< verified_query_sources >─ messages   (👍 / admin flag: why it's a candidate)
                   └────────< verified_query_examples                 (example questions, embedded)
 tenants ─< answer_cache >─ messages                                  (first questions + the answer to reuse)
+tenants ─< models ─< model_personas >─ personas                      (predictive models hosted elsewhere: endpoint,
+              └───< model_events                                       contract, who may use them, on/off, change log)
 ```
 The chat model works like Claude and ChatGPT:
 - **Messages form a tree.** `parent_message_id` links each message to the one before it. Editing a
@@ -208,7 +224,12 @@ The chat model works like Claude and ChatGPT:
                         ├──A2A (SSE)──► SOP Advisor  :9102 ──MCP──► sop-knowledge :8102 ─► tenant.sop_chunks
                         ├──A2A (SSE)──► Document Analyst :9104 ─MCP─► user-docs :8103 ─► app.upload_chunks
                         │                 (only when the chat has files)            + DuckDB over Parquet (S3)
-                        └──A2A (SSE)──► Visualization Designer :9103 (writes + validates Vega-Lite specs)
+                        ├──A2A (SSE)──► Visualization Designer :9103 (writes + validates Vega-Lite specs)
+                        ├──A2A (SSE)──► Report Builder :9105 ──MCP──► outputs :8104 ─► object store + app.generated_files
+                        │                 (documents, decks, spreadsheets, infographics, images)
+                        └──A2A (SSE)──► Scenario Analyst :9106 ──MCP──► models :8105 ──HTTP──► model endpoints
+                                          (only when the persona has an enabled model)  (hosted elsewhere; local
+                                                                                         reference host :8201)
 ```
 
 **No fixed workflow.** Every agent is the same small LangGraph loop (`agent ⇄ tools`). The LLM picks
@@ -220,6 +241,7 @@ their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are M
 | `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_week` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
 | `sop-knowledge` | `list_sops`, `search_sops` (pgvector cosine + full-text, RRF fused), `get_sop_section` |
 | `user-docs` | `list_documents`, `search_documents` (hybrid, like SOPs), `read_document` (page / slide range), `query_tables` (DuckDB SQL over spreadsheet sheets) |
+| `models` | `list_models` (the persona's enabled models and their inputs), `describe_model` (model card), `run_model` (inputs checked against the model's schema and the user's stores, then the endpoint is called) |
 
 **Visuals (LLM-designed).** Every Data Analyst reply that returns 3 or more rows goes to the
 Visualization Designer agent, which runs in parallel while the answer streams. Its LLM writes a full
@@ -305,7 +327,7 @@ four checks:
 
 **SSE events** (`POST /api/conversations/{id}/messages`): `turn.started` (includes the context
 source), `agent.step` (delegations and nested MCP tool calls), `answer.delta`, `answer.reset`,
-`answer.completed`, `conversation.title`, `error`, `done`. The turn runs as a background task, so a
+`file` (a file the Report Builder created), `answer.completed`, `conversation.title`, `error`, `done`. The turn runs as a background task, so a
 disconnected browser doesn't lose the answer.
 
 **Try it without the UI:**
@@ -344,7 +366,8 @@ the server stores its SHA-256 (`app.auth_sessions`, 7-day sliding expiry). Passw
   so they never use or hit anyone's credits. This only works where the app's database is reachable.
 
 **Daily credits.** Every LLM call made for a user is priced and charged to `app.usage_ledger`: the chat turn
-(the orchestrator and all agents), the follow-up suggestions and the chat title.
+(the orchestrator and all agents), the follow-up suggestions and the chat title. Generated images are charged at the
+cost the gateway reports for each image (`IMAGE_PRICE_USD` when it reports none).
 - Price = tokens × `LLM_PRICING` (USD per 1M input/output tokens, per model). Credits = cost /
   `USD_PER_CREDIT`.
 - The default is `CREDITS_PER_DAY=5` at $0.05 each, so **$0.25 a day**. On `gpt-4.1-mini` a typical question
@@ -470,10 +493,110 @@ Users attach their own files to a chat and ask about them alongside the governed
   resumes ingestion that was interrupted by a restart.
 - **Not supported (yet):** scanned PDFs (no OCR), legacy `.ppt` / `.doc` (save as `.pptx` / `.docx`), images.
 
+## Generated outputs: documents, decks, spreadsheets, images
+
+Users turn a conversation into something they can send or present: "make a 5-slide deck of this for my weekly
+review", "export that table to Excel", "write this chat up as a PDF for my manager", "an infographic of Q3 for the
+team board". Files appear under the answer as download cards (images and infographics preview inline) and in the
+file library's **Created** tab.
+
+```
+ orchestrator ──create_output (one call per file, in parallel)──► Report Builder :9105 (A2A)
+   │  stages this turn's sources + charts in Redis                   │ get_material  (preloaded)
+   │                                                                 │ read_skill    (deck | document | spreadsheet |
+   │                                                                 │                infographic | image, on demand)
+   │                                                                 │ create_document / create_deck / export_data /
+   │                                                                 │ create_infographic / generate_image
+   │                                                                 ▼
+   │                                           outputs MCP server :8104
+   │                                             material = this user's conversation (app.messages) + staged turn
+   │                                             check the document model ─► render ─► object store + app.generated_files
+   ◄── `file` SSE events + `file` content blocks ────────────────────┘
+```
+
+- **A document model, not file bytes.** The Report Builder's LLM writes one format-neutral model
+  ([outputs/model.py](BE/src/retail_insights_copilot/outputs/model.py)): sections or slides of blocks (heading,
+  paragraph, bullets, KPI tiles, table, chart, image, callout). Renderers turn it into files deterministically:
+  **DOCX** (python-docx), **PDF** (reportlab), **Markdown**, **PPTX** (python-pptx), **XLSX** (xlsxwriter) and **CSV**,
+  and **PNG** infographics (SVG rasterised by vl-convert). The same model can become a DOCX and a PDF.
+- **Grounded like an answer.** Tables and charts reference a source by id and the renderer attaches the real rows.
+  A chart reuses the conversation's Vega-Lite spec (`chart_id`), or is a simple new chart over a source, which
+  becomes a **native, editable chart** in PowerPoint and Excel. Numbers written in prose, KPI tiles and takeaways
+  must be numbers the user has already seen (data cells or numbers in the answers; rounding and % forms are
+  accepted). Anything else is sent back to the model to fix. After two attempts the file is made and the unmatched
+  figures are flagged on its card. Documents end with a Sources list; every slide names its sources in the footer.
+- **Scoped to the user.** The outputs server reads the material itself, from the trusted user and conversation
+  headers: that user's saved messages plus this turn's sources (staged in Redis by the orchestrator because they
+  aren't saved yet). A file can only contain data the user was shown under their own access. Downloads are
+  owner-only (`GET /api/outputs/{id}/content`).
+- **Skills.** Format know-how (deck storyline, document structure, exports, infographics, image prompts) lives in
+  five generic registry prompts (`skill_deck`, `skill_document`, ...). The agent sees a one-line index and reads a
+  skill only when it makes that format, so its prompt stays small and each skill can be tuned in MLflow.
+- **Images.** `generate_image` uses the gateway's OpenAI-compatible `/images/generations` (`IMAGE_MODEL_ID`, default
+  `z-image-turbo`; empty turns images off), at most `IMAGES_PER_TURN` per request. Generated images illustrate; they
+  never carry data (charts, numbers and infographics are drawn from the data). They are labelled AI-generated.
+- **Brand.** Colours, font, logo and optional PowerPoint / Word templates come from `outputs.brand` in
+  [data/usecase.yaml](data/usecase.yaml), so a client's look applies without code changes.
+- **Recorded.** `app.generated_files` keeps each file's owner, chat, message, format, sources, and the document
+  model it was rendered from. The tool calls are in the turn's audit and MLflow trace.
+
+## What-if simulation & forecasting
+
+"What will my sales look like over the next 4 weeks?", "What if we cut weekday labor hours by 10%?", "If out-of-stocks
+drop to 3%, what does conversion do, and which store gains most?" are answered by **predictive models that are hosted
+outside the copilot** and registered by admins. The copilot never loads model files: a model is an HTTP endpoint that
+speaks a registered API contract.
+
+```
+ admin (Models tab) ──► app.models registry: endpoint, contract (input JSON Schema), personas, enabled, health
+                                │ read on every call: changes apply to the next question
+ orchestrator ──ask_scenario_analyst (offered only if the persona has an enabled model)──► Scenario Analyst :9106
+                                                         │ list_models (preloaded: this persona's models + inputs)
+                                                         │ run_model(model_key, inputs, purpose)   one run per scenario
+                                                         ▼
+                                       models MCP server :8105
+                                         registry check ─► inputs vs schema ─► data scope (user's stores only)
+                                         ─► protocol adapter ──HTTP──► model endpoint (ric-model/v1 | MLflow serving)
+   ◄── estimate table + summary + assumptions + warnings, cited as [M1] ──┘
+```
+
+- **Models are endpoints, not files.** An admin registers a URL. A `ric-model/v1` endpoint describes itself (name,
+  kind, version, input JSON Schema, model card with training data, fit metrics and limitations), answers `/health` and
+  runs `/predict`. MLflow / Databricks serving endpoints (`/invocations`) work too, with the inputs entered by hand.
+  The contract is in [docs/model-contract.md](docs/model-contract.md); other platforms are one adapter in
+  [predictive/clients.py](BE/src/retail_insights_copilot/predictive/clients.py).
+- **Admins decide who gets what.** The **Models** tab lists every model with its endpoint, personas, health, runs and
+  👍/👎. Admins register a model (paste a model's URL or a host's `/models` catalog, pick, grant personas), edit its
+  description and examples (the agent reads them to choose a model), grant or revoke personas (none = nobody), switch
+  it on or off (on needs a passing health check), re-read its contract, and test-run it under any stores. Every change
+  is in the model's change log, and a version change reported by the endpoint is logged too.
+- **Safe by construction.** The models MCP server re-reads the registry on every call, so a disabled or revoked model
+  is unavailable on the next question. Inputs are validated against the registered schema before anything is sent.
+  The model's data-scope input (`store_ids`) is filled with the user's stores, and stores outside their access are
+  refused. Only the inputs leave the copilot, never the user's identity or conversation. Tokens come from `MODEL_*`
+  environment variables named in the registry; the token itself is never stored.
+- **Estimates look like estimates.** Results are `[M#]` sources (teal), separate from data `[D#]`. Data cards carry an
+  **Estimate** badge. The Sources panel shows the model and version, the inputs it ran with, its warnings (always
+  shown) and assumptions. The table goes into charts, decks and spreadsheets like any data. Forecasts chart as actuals
+  plus a dashed forecast with its interval band. The orchestrator says "the model estimates", gives the range, and
+  says so when no approved model covers a question instead of projecting numbers itself.
+- **Audited.** Each run is a `run_model` row in `app.tool_calls` (inputs, duration, errors) and an `mcp.run_model`
+  span in the turn's MLflow trace (endpoint, version, request id); `app.v_model_usage` rolls them up per model.
+
+**The three models today** (served by the reference host [BE/model_host](BE/model_host), fitted from the data when
+it starts; `make up` starts it on :8201, and `db/app/seed/models.yaml` registers them for both personas):
+
+| Model | Kind | Method | Answers |
+|---|---|---|---|
+| Weekly sales forecast | forecast | Damped-trend exponential smoothing per store, 80% prediction intervals; backtest error reported next to a naive recent-average forecast | "What will sales be over the next 4 weeks?" (1-13 weeks ahead, by store or combined) |
+| Labor hours what-if | simulation | Labor cost and productivity from the change in hours; conversion through a staffing-coverage elasticity fitted on daily data (store + weekday effects). In this data the elasticity is not significant and the model says so; it warns when a scenario leaves the observed staffing range | "What if we cut weekday labor hours by 10%?" |
+| In-stock what-if | simulation | Conversion vs out-of-stock rate, within-store regression on weekly data (about −0.2 conversion points per point of out-of-stock rate); a category's change moves the overall rate by its share of SKU-weeks | "If out-of-stocks drop to 3%, what does conversion do?", "What is fixing footwear stock-outs worth?" |
+
 ## Governance & agent observability
 
 Signing in as an admin (`make set-password U=platform.admin` first) opens the governance screen. Its tabs:
-Usage, Agent traces, Verified queries (see [below](#verified-queries-known-good-sql)) and Users (accounts, today's credits, add
+Usage, Agent traces, Verified queries (see [below](#verified-queries-known-good-sql)), Models (the predictive model
+registry, see [What-if simulation & forecasting](#what-if-simulation--forecasting)) and Users (accounts, today's credits, add
 user, reset password, per-user allowance). Admin access is an
 application *role* (`app.user_roles`, seeded from `data/security/app_roles.csv`), not a persona: an admin
 has no data scope and no chats. Every `/api/admin/*` route checks the `platform_admin` role.
@@ -585,8 +708,8 @@ one are faster, cheaper and consistent, and say so with a **✓ verified** badge
 
 Store and district managers ask the same few questions every week, and the data doesn't change in between. The first
 question of a chat is looked up in `app.answer_cache` before any agent runs. A hit copies the earlier answer (text,
-charts, sources) in about a second, with no LLM calls and no credits. The answer shows **⚡ Answered earlier today ·
-reused instantly** with a **Refresh** link that answers the question anew and replaces the cached answer.
+charts, sources) in about a second, with no LLM calls and no credits. The answer shows **⚡ Answered earlier today at
+3:42 PM** with a **Refresh** link that answers the question anew and replaces the cached answer.
 
 ```
  first question of a chat, no files ─► embed + distinguishing terms ─► lookup ── hit ─► copy the answer (audited)
@@ -608,7 +731,8 @@ reused instantly** with a **Refresh** link that answers the question anew and re
 - **Fresh:** younger than `ANSWER_CACHE_TTL_HOURS` (24) and not invalidated.
 
 **Never cached:** follow-up questions (their meaning depends on the conversation), chats with files, answers with no
-sources (greetings, clarifications), answers where an agent failed, and eval runs (`make eval` never reads or writes
+sources (greetings, clarifications), answers where an agent failed, turns that created files, answers with model
+estimates (an admin may disable or revoke the model), and eval runs (`make eval` never reads or writes
 the cache, so it measures the system).
 
 **Invalidation:** a 👎 on the answer or on a cached copy of it; **Refresh**; a data, prompt, model or profile change;

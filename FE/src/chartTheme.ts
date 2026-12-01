@@ -8,9 +8,13 @@ const PALETTE = {
           surface: '#1e1f1c', ink: '#ecebe6', ink2: '#c3c1b9', muted: '#8d8b84', grid: '#2b2c28', axis: '#9a978f' },
 }
 
+export const CHART_FONT = 'Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif'
+/** Axis label size; chartLayout measures labels at this size. */
+export const axisLabelSize = (large = false) => 11.5 * (large ? 1.15 : 1)
+
 export function theme(dark: boolean, large = false) {
   const c = dark ? PALETTE.dark : PALETTE.light
-  const font = 'Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif'
+  const font = CHART_FONT
   const fs = large ? 1.15 : 1
   return {
     background: 'transparent',
@@ -19,9 +23,10 @@ export function theme(dark: boolean, large = false) {
     view: { stroke: null },
     range: { category: c.series },
     mark: { tooltip: true, color: c.series[0] },     // hover layer by default; single series = slot 1
-    axis: { labelColor: c.axis, titleColor: c.ink2, labelFontSize: 11.5 * fs, titleFontSize: 12 * fs, titleFontWeight: 500,
+    axis: { labelColor: c.axis, titleColor: c.ink2, labelFontSize: axisLabelSize(large), titleFontSize: 12 * fs, titleFontWeight: 500,
             gridColor: c.grid, gridWidth: 1, domainColor: c.grid, tickColor: c.grid,
             labelPadding: 8, titlePadding: 14 },          // breathing room between ticks, labels and titles
+    // Continuous x axes thin overlapping ticks; category axes are laid out per chart by chartLayout.ts.
     axisX: { grid: false, labelAngle: 0, labelOverlap: 'greedy', labelLimit: 140, labelSeparation: 10 },
     axisY: { domain: false, ticks: false, labelLimit: 200 },
     legend: { labelColor: c.ink2, titleColor: c.ink2, labelFontSize: 12 * fs, titleFontSize: 12 * fs, orient: 'top',

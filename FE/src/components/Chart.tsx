@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { theme, useDarkMode } from '../chartTheme'
+import { layoutSpec, textMeasure } from '../chartLayout'
+import { axisLabelSize, CHART_FONT, theme, useDarkMode } from '../chartTheme'
 import { downloadCsv, slug } from '../csv'
 import type { ChartBlock, CitationBlock } from '../types'
 import { DataTable } from './DataTable'
@@ -9,33 +10,52 @@ import { ChartIcon, CloseIcon, DownloadIcon, ExpandIcon, InfoIcon, TableIcon } f
  * Renders an LLM-authored Vega-Lite spec (from the Visualization Designer agent) with vega-embed.
  *   - The spec references data BY NAME (e.g. "D1"); the real rows of those sources are attached here,
  *     so the picture is always the data the answer cites.
- *   - Presentation comes from our theme (validated dataviz palette, light + dark), not from the model.
+ *   - Presentation comes from our theme (validated dataviz palette, light + dark), not from the model, and
+ *     sizing / axis labels from chartLayout.ts (fills the container, never drops a category label).
  *   - External data loading is disabled; vega + vega-lite are lazy-loaded on first chart.
  *   - Full-screen view adds zoom (buttons / wheel / keys) and drag-to-pan.
  */
 
 type VegaView = { toImageURL: (type: string, scale?: number) => Promise<string> }
 
-/** Embed the chart into `host`; re-fit whenever the container's width changes. */
+/** Embed the chart into `host`, laid out for its width (chartLayout); re-laid out when the width changes. */
 function useVega(host: RefObject<HTMLDivElement | null>, chart: ChartBlock, sources: CitationBlock[],
                  opts: { active: boolean; height?: number; large?: boolean }) {
   const [error, setError] = useState<string | null>(null)
+  const [width, setWidth] = useState(0)
   const viewRef = useRef<VegaView | null>(null)
   const dark = useDarkMode()
   const data = sources.filter((s) => s.id && s.result)
 
+  // Follow the container's own width (not just the window): the sidebar, a scrollbar appearing or full screen
+  // all change it, and label layout depends on it.
   useEffect(() => {
     const el = host.current
-    if (!opts.active || !el || !chart.spec) return
+    if (!opts.active || !el) return
+    let timer: number | undefined
+    let first = true                   // the observer reports once on start: lay out at once, debounce the rest
+    const update = () => setWidth((w) => (Math.abs(el.clientWidth - w) < 2 ? w : el.clientWidth))
+    const ro = new ResizeObserver(() => {
+      clearTimeout(timer)
+      if (first) { first = false; update() } else timer = window.setTimeout(update, 120)
+    })
+    ro.observe(el)
+    return () => { ro.disconnect(); clearTimeout(timer) }
+  }, [host, opts.active])
+
+  useEffect(() => {
+    const el = host.current
+    if (!opts.active || !el || !chart.spec || !width) return
     let cancelled = false
     let result: { finalize: () => void } | null = null
-    let ro: ResizeObserver | null = null
     ;(async () => {
       const [{ default: embed }, vega] = await Promise.all([import('vega-embed'), import('vega')])
       const datasets = Object.fromEntries(data.map((s) => [s.id!, s.result!.rows]))
-      const spec = { ...chart.spec, datasets, title: undefined,
-                     ...(opts.height ? { height: opts.height } : {}),
-                     autosize: { type: 'fit', contains: 'padding', resize: true } }
+      const laid = layoutSpec(chart.spec as Record<string, unknown>, datasets, {
+        width, height: opts.height, fontSize: axisLabelSize(opts.large),
+        measure: textMeasure(CHART_FONT, axisLabelSize(opts.large)),
+      })
+      const spec = { ...laid, datasets, title: undefined }
       const loader = vega.loader()
       loader.load = () => Promise.reject(new Error('External data loading is disabled'))
       try {
@@ -47,22 +67,13 @@ function useVega(host: RefObject<HTMLDivElement | null>, chart: ChartBlock, sour
         result = r
         viewRef.current = r.view as unknown as VegaView
         setError(null)
-        // width "container" only reacts to window resizes; follow the container itself so the chart never
-        // overflows its column (e.g. when a vertical scrollbar appears after an answer renders).
-        let last = el.clientWidth
-        ro = new ResizeObserver(() => {
-          if (Math.abs(el.clientWidth - last) < 2) return
-          last = el.clientWidth
-          window.dispatchEvent(new Event('resize'))
-        })
-        ro.observe(el)
       } catch (e) {
         if (!cancelled) setError((e as Error).message)
       }
     })()
-    return () => { cancelled = true; ro?.disconnect(); viewRef.current = null; result?.finalize() }
+    return () => { cancelled = true; viewRef.current = null; result?.finalize() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chart, opts.active, opts.height, dark, data.length])
+  }, [chart, opts.active, opts.height, opts.large, dark, data.length, width])
 
   return { viewRef, error }
 }
@@ -199,12 +210,16 @@ export function Chart({ chart, sources }: { chart: ChartBlock; sources: Citation
   const exportCsv = () => {
     for (const s of data) downloadCsv(`${s.id}-${slug(s.title ?? chart.title)}.csv`, s.result!.columns, s.result!.rows)
   }
-  const about = [chart.description, `Data: ${chart.source_ids?.join(', ')}`].filter(Boolean).join(' · ')
+  const models = sources.filter((s) => s.kind === 'model' && s.id && chart.source_ids?.includes(s.id))
+  const estimate = models.length > 0 && `Model estimate: ${[...new Set(models.map((m) =>
+    `${m.model_name ?? m.model_key}${m.model_version ? ` v${m.model_version}` : ''}`))].join(', ')}, not actuals`
+  const about = [chart.description, `Data: ${chart.source_ids?.join(', ')}`, estimate].filter(Boolean).join(' · ')
 
   return (
     <figure className="chart-card">
       <div className="chart-top">
         <figcaption className="chart-title">{chart.title}</figcaption>
+        {estimate && <span className="estimate-badge" title={estimate}>Estimate</span>}
         <div className="chart-tools">
           <button type="button" className={`icon-btn ${view === 'table' ? 'on' : ''}`} onClick={() => setView('table')}
                   title="Table" aria-label="Table view" disabled={!data.length}><TableIcon /></button>

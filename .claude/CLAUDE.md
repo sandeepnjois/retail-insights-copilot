@@ -1,0 +1,9 @@
+@PROJECT.md
+
+# Working in this repo
+- The user runs the app themselves (`make up`). Don't start, stop or restart the app's services; use a
+  separate test API on port 8019 for checks and stop it afterwards.
+- Commit or push only when asked. Never print or commit secrets.
+- Don't touch other projects or their containers on this machine.
+- Before finishing FE work, run `npm run build` and `npm run lint` in `FE/`.
+- When you change a prompt template, say whether it still needs registering/promoting in MLflow.

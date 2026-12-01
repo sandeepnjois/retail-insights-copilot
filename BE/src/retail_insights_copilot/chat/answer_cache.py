@@ -55,6 +55,8 @@ above below over under more less fewer than
 vs versus compare compared comparison plan target budget forecast ly
 not no without excluding except exclude only
 by per each total average overall breakdown trend share
+deck slide slides presentation powerpoint pptx pdf docx word document report excel xlsx csv spreadsheet export
+download infographic image picture illustration summary summarize summarise
 """.split())
 # Single words of domain terms count too ("conversion" from "Conversion Rate"), except words that only restate
 # the user's own scope or are too generic to tell questions apart

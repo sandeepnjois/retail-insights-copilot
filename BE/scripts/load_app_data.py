@@ -13,6 +13,7 @@ Seed sources (single source of truth, nothing hard-coded here):
   data/security/user_access.csv    users, persona assignment, store entitlements
   data/security/app_roles.csv      application roles (e.g. platform_admin), incl. admin-only users
   data/kpis/kpi_catalog.yaml       KPI definitions, SQL templates, thresholds
+  db/app/seed/models.yaml          predictive models to register on first load (endpoints + personas)
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from retail_insights_copilot.chat.repository import conversation_root_text
+from retail_insights_copilot.config import settings
 from retail_insights_copilot.db import BE_ROOT, REPO_ROOT, connect
 from retail_insights_copilot.kpis import run_kpi_sql, to_psycopg
 
@@ -39,6 +41,7 @@ PERSONA_SEED = BE_ROOT / "db" / "app" / "seed" / "personas.yaml"
 USERS_CSV = REPO_ROOT / "data" / "security" / "user_access.csv"
 ROLES_CSV = REPO_ROOT / "data" / "security" / "app_roles.csv"
 KPI_CATALOG = REPO_ROOT / "data" / "kpis" / "kpi_catalog.yaml"
+MODEL_SEED = BE_ROOT / "db" / "app" / "seed" / "models.yaml"
 
 Q3_START, Q3_END = date(2026, 8, 2), date(2026, 10, 31)
 DEMO_MODEL = "claude-sonnet-5-5"
@@ -212,6 +215,70 @@ def seed(conn: psycopg.Connection) -> dict:
     conn.commit()
     return {"tenant_id": tenant_id, "persona_ids": persona_ids, "user_ids": user_ids,
             "kpi_ids": kpi_ids, "personas_yaml": ps, "catalog": catalog, "data_schema": t["data_schema"]}
+
+
+# ------------------------------------------------------------------------------------
+# Predictive models (registry seed: only models not registered yet; the admin screen owns them after that)
+# ------------------------------------------------------------------------------------
+def _descriptor(url: str, headers: dict) -> dict:
+    """The endpoint's ric-model/v1 descriptor. The local reference host may not be running yet (`make db` comes
+    before `make up`), so for it the descriptor is read in-process instead."""
+    import httpx
+
+    try:
+        r = httpx.get(url, headers=headers, timeout=10)
+        r.raise_for_status()
+        return r.json()
+    except httpx.TransportError:
+        host = f"http://127.0.0.1:{settings().model_host_port}"
+        if not url.startswith(host + "/"):
+            raise
+        from fastapi.testclient import TestClient
+
+        sys.path.insert(0, str(BE_ROOT))        # model_host is a sibling package of the app, not part of it
+        from model_host.server import app as reference_host
+        r = TestClient(reference_host).get(url.removeprefix(host), headers=headers)
+        r.raise_for_status()
+        return r.json()
+
+
+def seed_models(conn: psycopg.Connection, tenant_id, persona_ids: dict) -> list[str]:
+    from retail_insights_copilot.predictive.clients import auth_headers
+    from retail_insights_copilot.predictive.contract import from_descriptor
+
+    entries = (yaml.safe_load(MODEL_SEED.read_text()) or {}).get("models") or []
+    host = f"http://127.0.0.1:{settings().model_host_port}"
+    cur = conn.cursor(row_factory=dict_row)
+    cur.execute("SELECT model_key FROM app.models WHERE tenant_id = %s", (tenant_id,))
+    have = {r["model_key"] for r in cur.fetchall()}
+    added = []
+    for e in entries:
+        url = e["endpoint_url"].replace("{model_host}", host).rstrip("/")
+        try:
+            f = from_descriptor(_descriptor(url, auth_headers(e.get("auth_secret_ref"))))
+        except Exception as ex:  # noqa: BLE001 - a model that can't be read is skipped, not fatal
+            print(f"  ! model at {url} skipped ({type(ex).__name__}: {ex}); register it from the admin screen")
+            continue
+        if f["model_key"] in have:
+            continue
+        cur.execute("""
+            INSERT INTO app.models (tenant_id, model_key, name, description, kind, protocol, endpoint_url,
+                                    auth_secret_ref, input_schema, scope_input, examples, descriptor, model_version,
+                                    enabled)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING model_id""",
+            (tenant_id, f["model_key"], f["name"], f["description"], f["kind"], e.get("protocol", "ric-model/v1"),
+             url, e.get("auth_secret_ref"), Jsonb(f["input_schema"]), f["scope_input"], f["examples"],
+             Jsonb(f["descriptor"]), f["model_version"], bool(e.get("enabled"))))
+        mid = cur.fetchone()["model_id"]
+        for code in e.get("personas") or []:
+            cur.execute("INSERT INTO app.model_personas (model_id, persona_id) VALUES (%s, %s)",
+                        (mid, persona_ids[code]))
+        cur.execute("INSERT INTO app.model_events (model_id, action, detail) VALUES (%s, 'registered', %s)",
+                    (mid, Jsonb({"source": "seed", "endpoint_url": url, "personas": e.get("personas") or [],
+                                 "enabled": bool(e.get("enabled")), "version": f["model_version"]})))
+        added.append(f["model_key"])
+    conn.commit()
+    return added
 
 
 # ------------------------------------------------------------------------------------
@@ -598,6 +665,8 @@ def main() -> int:
         migrate(conn, args.reset)
         ctx = seed(conn)
         print("Seeded tenant, personas, users, entitlements, KPI definitions and mappings")
+        if added := seed_models(conn, ctx["tenant_id"], ctx["persona_ids"]):
+            print(f"Registered predictive models: {', '.join(added)}")
         if args.demo:
             demo(conn, ctx)
             print("Created demo conversations")

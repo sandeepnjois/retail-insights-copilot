@@ -2,7 +2,7 @@
 
 Every MCP tool result carries a `citation` (what data / which SOP section / which uploaded file
 produced it). The collector gives each distinct source a short id ([D1] data, [S1] SOP, [U1] user
-upload) that the LLM cites inline;
+upload, [M1] model estimate) that the LLM cites inline;
 the ids are unique across one assistant turn, even when several agents contribute.
 """
 
@@ -16,6 +16,8 @@ def citation_key(c: dict) -> str:
         return f"sop:{c.get('sop_id')}:{c.get('section')}"
     if c.get("kind") == "doc":
         return f"doc:{c.get('upload_id')}:{c.get('location')}"
+    if c.get("kind") == "model":
+        return f"model:{c.get('model_key')}:{c.get('model_version')}:{json.dumps(c.get('inputs', {}), sort_keys=True)}"
     if c.get("kind") == "kpi":
         return f"kpi:{c.get('kpi_code')}:{json.dumps(c.get('params', {}), sort_keys=True)}"
     return f"sql:{' '.join(str(c.get('sql', '')).split())}"
@@ -50,6 +52,11 @@ def describe(c: dict) -> str:
         res = c.get("result") or {}
         cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""
         return f"[{c['id']}] {c.get('title')} - query over uploaded {', '.join(c.get('files', []))}{cols}"
+    if c.get("kind") == "model":
+        res = c.get("result") or {}
+        cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""
+        return (f"[{c['id']}] {c.get('title')} - MODEL ESTIMATE (not actuals) from {c.get('model_name')} "
+                f"v{c.get('model_version')}{cols}")
     tables = ", ".join(c.get("tables", []))
     res = c.get("result") or {}
     cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""

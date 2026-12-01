@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { api } from '../api'
-import type { AttachmentBlock, CacheMeta, ChartBlock, CitationBlock, Message, Step } from '../types'
+import type { AttachmentBlock, CacheMeta, ChartBlock, CitationBlock, FileBlock, Message, Step } from '../types'
 import { downloadUpload } from '../api'
 import { formatBytes } from '../files'
 import { FileChip } from './FileChip'
@@ -9,6 +9,7 @@ import { Chart } from './Chart'
 import { CheckIcon, CopyIcon, SpeakerIcon, StopIcon, ThumbDownIcon, ThumbUpIcon } from './Icons'
 import { recording, speaker } from '../voice'
 import { Markdown } from './Markdown'
+import { OutputCards } from './Outputs'
 import { Sources } from './Sources'
 
 const textOf = (m: Message) =>
@@ -58,7 +59,7 @@ function CachedNote({ cache, onRefresh }: { cache: CacheMeta; onRefresh?: () => 
   const when = at.toLocaleString('en-US', today ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
   return (
     <div className="cached-note" title={`Reused for the same question in the same data scope: “${cache.question}”. Data, prompts and model are unchanged since.`}>
-      <span aria-hidden>⚡</span> Answered {today ? 'earlier today' : 'earlier'} at {when} · reused instantly, no new queries
+      <span aria-hidden>⚡</span> Answered {today ? 'earlier today' : 'earlier'} at {when}
       {onRefresh && <button type="button" className="link-btn" onClick={onRefresh}>Refresh</button>}
     </div>
   )
@@ -66,7 +67,7 @@ function CachedNote({ cache, onRefresh }: { cache: CacheMeta; onRefresh?: () => 
 
 export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp, onRefresh }: {
   message: Message
-  live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[]; sources: CitationBlock[] }
+  live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[]; sources: CitationBlock[]; files: FileBlock[] }
   followUps?: string[]                     // "ask next": only on the latest answer
   suggesting?: boolean
   onFollowUp?: (question: string) => void
@@ -79,6 +80,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
   const textRef = useRef<HTMLDivElement>(null)
   const citations = live ? live.sources : (message.content.filter((b) => b.type === 'citation') as CitationBlock[])
   const charts = live ? live.charts : (message.content.filter((b) => b.type === 'chart') as ChartBlock[])
+  const files = live ? live.files : (message.content.filter((b) => b.type === 'file') as FileBlock[])
   const text = live ? live.draft : textOf(message)
 
   const cite = (id: string) => {
@@ -100,6 +102,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
         <div ref={textRef}>{text ? <Markdown text={text} onCite={cite} sources={citations} /> : null}</div>
         {live?.running && text && <span className="caret" />}
         {charts.map((c) => <Chart key={c.id} chart={c} sources={citations.filter((s) => c.source_ids?.includes(s.id ?? ''))} />)}
+        <OutputCards files={files} />
         {!live && (
           <>
             <Sources citations={citations} open={sourcesOpen} setOpen={setSourcesOpen} highlight={highlight} />

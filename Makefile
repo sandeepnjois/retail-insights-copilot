@@ -20,11 +20,11 @@ USER_  ?= daniel.okafor
 Q      ?= How did my store do against plan last quarter?
 
 # Process patterns for `make stop` (this repo's processes only)
-BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_copilot)
+BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_copilot|-m model_host)
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
-        up share share-url share-stop set-password backend frontend stop restart status health chat eval mlflow storage ui-build docs logs-db psql redis-cli clean
+        up share share-url share-stop set-password backend models frontend stop restart status health chat eval mlflow storage ui-build docs logs-db psql redis-cli clean
 
 help: ## Show this help
 	@printf "\nRetail Insights Copilot\n\n"
@@ -127,8 +127,11 @@ share-stop: ## Stop sharing: close the tunnel, the app and the tmux session
 	@$(MAKE) --no-print-directory stop
 	@: > $(SHARE_LOG)
 
-backend: ## Run only the backend (3 MCP servers, 4 A2A agents, API) in the foreground
+backend: ## Run only the backend (5 MCP servers, 6 A2A agents, reference model host, API) in the foreground
 	cd $(BE) && uv run python scripts/run_backend.py
+
+models: ## Run only the reference model host (forecast + what-if models, ric-model/v1) on :8201
+	cd $(BE) && uv run python -m model_host.server
 
 frontend: ## Run only the UI dev server (Vite) in the foreground
 	cd $(FE) && npm run dev
@@ -142,7 +145,7 @@ restart: stop ## Restart everything (same as `make up`)
 
 status: ## Show containers, service ports and API health
 	@cd $(ROOT) && docker compose ps --format '  {{.Name}}  {{.Status}}' 2>/dev/null || true
-	@for p in 5050:mlflow 9000:obj-store 8101:mcp-tenant 8102:mcp-sop 8103:mcp-docs 9101:a2a-data 9102:a2a-sop 9103:a2a-viz 9104:a2a-doc 8010:api 5173:ui; do \
+	@for p in 5050:mlflow 9000:obj-store 8101:mcp-tenant 8102:mcp-sop 8103:mcp-docs 8104:mcp-outputs 9101:a2a-data 9102:a2a-sop 9103:a2a-viz 9104:a2a-doc 9105:a2a-report 8010:api 5173:ui; do \
 	  port=$${p%%:*}; name=$${p##*:}; \
 	  if lsof -nP -iTCP:$$port -sTCP:LISTEN >/dev/null 2>&1; then s="\033[32mup\033[0m"; else s="\033[31mdown\033[0m"; fi; \
 	  printf "  %-11s :%-5s $$s\n" $$name $$port; done

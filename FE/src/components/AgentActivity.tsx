@@ -9,8 +9,10 @@ export const AGENT_NAMES: Record<string, string> = {
   sop_advisor: 'SOP Advisor',
   document_analyst: 'Document Analyst',
   viz_designer: 'Visualization Designer',
+  report_builder: 'Report Builder',
+  scenario_analyst: 'Scenario Analyst',
 }
-const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', sop_advisor: '❏', document_analyst: '⎘', viz_designer: '◔' }
+const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', sop_advisor: '❏', document_analyst: '⎘', viz_designer: '◔', scenario_analyst: '◇' }
 
 function StatusDot({ status }: { status: Step['status'] | string }) {
   return <span className={`dot dot-${status === 'success' ? 'done' : status}`} aria-label={status} />

@@ -1,5 +1,7 @@
 import type {
-  AccountRow, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, KpiCard, KpiDef, Me, Message, NewAccount,
+  AccountRow, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, DiscoveredModel, GeneratedFile,
+  KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
+  ModelTestResult, NewAccount,
   Profile, QueryFields, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
   VerifiedQueryRow, VerifiedStats, VerifiedStatus, Whoami,
 } from './types'
@@ -76,6 +78,9 @@ export const api = {
   upload: (id: string) => req<Upload>(`/uploads/${id}`),
   deleteUpload: (id: string) => req<void>(`/uploads/${id}`, { method: 'DELETE' }),
   conversationUploads: (cid: string) => req<Upload[]>(`/conversations/${cid}/uploads`),
+  // files the copilot created (Report Builder)
+  outputs: () => req<GeneratedFile[]>('/outputs'),
+  deleteOutput: (id: string) => req<void>(`/outputs/${id}`, { method: 'DELETE' }),
 }
 
 /** Upload one file (multipart) with progress. The server stores it and processes it in the background. */
@@ -105,6 +110,19 @@ export async function downloadUpload(u: Pick<Upload, 'upload_id' | 'filename'>):
   if (!res.ok) throw new ApiError(res.status, 'Download failed')
   const url = URL.createObjectURL(await res.blob())
   const a = Object.assign(document.createElement('a'), { href: url, download: u.filename })
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/** A generated file's URL: `inline` previews an image in the page instead of downloading it. */
+export const outputUrl = (fileId: string, inline = false) => `/api/outputs/${fileId}/content${inline ? '?inline=1' : ''}`
+
+/** Download a file the copilot created (keeps the file name). */
+export async function downloadOutput(f: Pick<GeneratedFile, 'file_id' | 'filename'>): Promise<void> {
+  const res = await fetch(outputUrl(f.file_id))
+  if (!res.ok) throw new ApiError(res.status, res.status === 404 ? 'This file was deleted.' : 'Download failed')
+  const url = URL.createObjectURL(await res.blob())
+  const a = Object.assign(document.createElement('a'), { href: url, download: f.filename })
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
@@ -148,6 +166,24 @@ export const adminApi = {
     req<{ version: number }>(`/admin/verified-queries/${id}/approve`, { method: 'POST', body: JSON.stringify({ ...f, note: note || null }) }),
   setQueryStatus: (id: string, status: 'rejected' | 'retired' | 'candidate', note = '') =>
     req<void>(`/admin/verified-queries/${id}/status`, { method: 'POST', body: JSON.stringify({ status, note: note || null }) }),
+  // predictive model registry: forecasts and what-if models hosted elsewhere, called over their API contract
+  models: () => req<ModelRegistryList>('/admin/models'),
+  model: (id: string) => req<ModelDetail>(`/admin/models/${id}`),
+  discoverModels: (ep: ModelEndpoint) =>
+    req<{ models: DiscoveredModel[]; errors?: string[]; note?: string; health?: ModelHealth }>('/admin/models/discover', { method: 'POST', body: JSON.stringify(ep) }),
+  registerModel: (body: ModelRegistration) =>
+    req<{ model_id: string; health: ModelHealth; enabled: boolean }>('/admin/models', { method: 'POST', body: JSON.stringify(body) }),
+  editModel: (id: string, patch: ModelPatch) => req<{ updated: string[] }>(`/admin/models/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  refreshModel: (id: string) =>
+    req<{ version: string | null; previous_version: string | null; schema_changed: boolean }>(`/admin/models/${id}/refresh`, { method: 'POST', body: '{}' }),
+  checkModel: (id: string) => req<ModelHealth>(`/admin/models/${id}/health`, { method: 'POST', body: '{}' }),
+  setModelEnabled: (id: string, enabled: boolean) =>
+    req<{ enabled: boolean }>(`/admin/models/${id}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) }),
+  setModelPersonas: (id: string, personas: string[]) =>
+    req<{ personas: string[] }>(`/admin/models/${id}/personas`, { method: 'PUT', body: JSON.stringify({ personas }) }),
+  testModel: (id: string, inputs: Record<string, unknown>, stores: string[]) =>
+    req<ModelTestResult>(`/admin/models/${id}/test`, { method: 'POST', body: JSON.stringify({ inputs, stores }) }),
+  deleteModel: (id: string) => req<void>(`/admin/models/${id}`, { method: 'DELETE' }),
 }
 
 /** Speech -> text: upload a recording, get the transcript. */
@@ -180,7 +216,7 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 }
 
 export type TurnEvent =
-  | 'turn.started' | 'agent.step' | 'chart' | 'answer.delta' | 'answer.reset' | 'answer.completed'
+  | 'turn.started' | 'agent.step' | 'chart' | 'file' | 'answer.delta' | 'answer.reset' | 'answer.completed'
   | 'suggestions' | 'conversation.title' | 'credits' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */

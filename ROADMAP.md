@@ -31,7 +31,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Area | Shipped |
 |---|---|
 | Chat | Persona-aware chat (store and district managers), streaming answers, history as a message tree (edit/regenerate), pinned and recent sessions, a Redis context window |
-| Agents | A LangGraph orchestrator delegates over **A2A** to specialist agents: Data Analyst, SOP Advisor, Document Analyst and Visualization Designer. Each uses **MCP** tools |
+| Agents | A LangGraph orchestrator delegates over **A2A** to specialist agents: Data Analyst, SOP Advisor, Document Analyst, Visualization Designer and Report Builder. Each uses **MCP** tools |
 | Data | Governed KPIs (`app.kpi_definitions`), guarded LLM-written SQL (sqlglot guard, read-only role, Postgres row-level security by store) |
 | Knowledge | SOP retrieval (pgvector + full-text, RRF) with section citations |
 | Your files | Uploads (PDF, PowerPoint, Word, Excel, CSV, text) stored in S3-compatible storage. Text is searchable; spreadsheets are queried with sandboxed DuckDB SQL. A per-user library |
@@ -40,6 +40,8 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Governance | Admin screen: usage dashboard, an MLflow trace of every turn across all services, a tool-call audit with the exact SQL and store scope, 👍/👎 linked to traces |
 | Answer cache | A chat's first question, asked again in the same data scope, is answered from an earlier answer in about a second with no LLM calls, while data, prompts and model are unchanged; similar wording alone isn't enough (distinguishing terms must match). Marked in the chat with a Refresh link (theme 26) |
 | Verified queries | Agent SQL behind 👍 answers or flagged by admins goes to a review queue. Admins name, parameterise (with an LLM draft), test-run and approve it; the Data Analyst reuses approved queries instead of writing SQL, shown with a "verified" badge, and the hit rate and 👍/👎 per query are tracked (theme 9) |
+| Generated outputs | "Make a deck of this", "export that to Excel", "write this up as a PDF": the Report Builder turns a conversation into DOCX, PDF, Markdown, PPTX (native charts, speaker notes), XLSX, CSV, infographics and AI images, checked against the data the user saw, branded from the profile, kept in the file library (theme 5) |
+| What-if & forecasts | "What if we cut weekday labor hours by 10%?", "what will sales be next month?": predictive models hosted outside the copilot are registered by admins (endpoint, personas, on/off, health, test runs) and run by a Scenario Analyst agent over a `models` MCP server; estimates are cited as `[M#]` with their range and caveats (theme 1) |
 | Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
 
 See the [README](README.md) for how each piece works.
@@ -69,23 +71,41 @@ See the [README](README.md) for how each piece works.
 
 Each theme lists what it is, why it matters, how it fits the current architecture, and open questions.
 
-### 1. What-if simulation & forecasting (predictive)
+### 1. What-if simulation & forecasting (predictive) ✅ first increment shipped
 - **What:** "What will sales look like next quarter?", "What if we cut weekday labor hours by 10%?",
   "If out-of-stocks drop to 3%, what does conversion do?"
-- **How:**
-  - Add a model registry: forecasting, elasticity and driver-based simulation models, versioned and
-    evaluated, e.g. in MLflow, which already runs here.
-  - Expose the models through a **`forecasting` MCP server**: `list_models`, `forecast`, `simulate`
-    (scenario inputs, then outputs with prediction intervals).
-  - Add a **Scenario Analyst** A2A agent that turns a question into scenario parameters, runs
-    baseline and scenario, and explains the difference.
-  - Charts show actuals, forecast and intervals. Scenarios can be saved and compared.
+- **Shipped:**
+  - A **model registry** on the admin screen (Models tab). Models are deployed and hosted outside the copilot; admins
+    register an endpoint URL, grant it to personas, switch it on or off, health-check it, test-run it and see its
+    runs and feedback. Every change is logged. Nothing is loaded from model files.
+  - An **API contract**, `ric-model/v1` ([docs/model-contract.md](docs/model-contract.md)): a self-describing
+    endpoint (input JSON Schema, version, model card), `/health` and `/predict`, returning a table with intervals,
+    a summary, assumptions and warnings. MLflow / Databricks serving endpoints are supported through a second
+    protocol adapter; other platforms are one adapter each.
+  - A **`models` MCP server** (`list_models`, `describe_model`, `run_model`) that offers only enabled models granted
+    to the user's persona, validates inputs against the model's schema and limits the data scope to the user's stores.
+  - A **Scenario Analyst** agent that turns a question into model inputs, runs each scenario and reports the estimate
+    with its range, baseline and caveats. The orchestrator offers it only when the persona has a model.
+  - Estimates are their own source type (`[M#]`), with an Estimate badge on data cards, the model's warnings in
+    Sources, and forecast charts that show actuals, forecast and the interval band.
+  - Three models on a reference host: a weekly sales forecast (statistical baseline with prediction intervals), a
+    labor-hours what-if and an in-stock what-if (effects learned from the data, with honest "no measurable effect"
+    and out-of-range warnings).
+- **Next:**
+  - Save and compare scenarios side by side ("10% vs 15% cut"), and pin a scenario to a report or deck (theme 5).
+  - Driver-based simulation over the driver tree (theme 2): change a driver, see every KPI above it move.
+  - ML forecasts with seasonality once more history is loaded, versioned and evaluated in MLflow (a backtest gate
+    before a new version is served), and model monitoring (forecast vs actuals as weeks arrive).
+  - Per-tenant model endpoints and quotas; persona-specific defaults for model inputs.
 - **Builds on:** the driver tree (theme 2) for driver-based simulation, and the semantic layer
   (theme 10) for consistent inputs.
 - **Open questions:**
-  - Which model families come first (statistical baseline vs. ML)?
-  - How do we show uncertainty to non-analysts?
-  - How do we let clients bring their own models?
+  - ~~Which model families come first?~~ A statistical baseline with stated uncertainty first; ML where the data
+    supports it.
+  - How do we show uncertainty to non-analysts? Today: a range next to every headline number and a band on forecast
+    charts. To test with users.
+  - ~~How do we let clients bring their own models?~~ Register an endpoint that speaks the contract (or MLflow
+    serving), grant it to personas.
 
 ### 2. Diagnostic analysis with a KPI driver tree
 - **What:** a governed hierarchy of how each primary KPI breaks down into secondary and tertiary
@@ -127,14 +147,23 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   - Each alert links to a diagnostic answer explaining *why* it fired.
   - Admin can see and manage everyone's alerts.
 
-### 5. Generated outputs: reports, decks, PDFs, images and infographics
+### 5. Generated outputs: reports, decks, PDFs, images and infographics ✅ first increment shipped
 - **What:** "Turn this into a 5-slide deck for my WBR", "Export this as a PDF report", "Make an
   infographic of Q3".
-- **How:**
-  - A **Report Builder** agent assembles answers, charts and data cards into a document model, then
-    renders it through output adapters: PPTX (python-pptx), PDF, DOCX, PNG/SVG infographic.
-  - Uses client brand templates.
-  - Files are stored in the object store and appear in the user's library next to their uploads.
+- **Shipped:**
+  - A **Report Builder** agent writes a format-neutral document model from the conversation; an `outputs` MCP
+    server checks it (sources by id, no invented numbers) and renders DOCX, PDF, Markdown, PPTX (native, editable
+    charts and speaker notes), XLSX, CSV and PNG infographics. AI images through the gateway's image models.
+  - Format know-how as on-demand **skills** (registry prompts), brand from the use-case profile (colours, font,
+    logo, optional Office templates).
+  - Files are stored in the object store, shown under the answer and kept in the library's **Created** tab.
+- **Next:**
+  - Edit and re-render: "make slide 3 a table", "same report as PDF" from the stored document model, without
+    rewriting it.
+  - Scheduled outputs: the weekly review deck rebuilt from fresh data (with theme 3 / 4's scheduler) and sent by
+    email or Teams.
+  - Share a file under the recipient's access (theme 28) and save files to the client's drive (theme 11).
+  - Number-grounding for computed figures (theme 21), so totals and differences can be stated, not only copied.
 
 ### 6. Dashboards
 - **What:** pin any answer, chart or KPI card to a personal dashboard that refreshes on open. A quick
@@ -531,6 +560,8 @@ current code.
 - **How:** an agent registry in the admin screen (URL, card, which personas may use it, a health check).
   The orchestrator's `AgentDirectory` already discovers agents from their cards. Calls are traced and
   audited like the built-in agents.
+  The model registry (theme 1) is the same pattern for predictive models: registered endpoint, persona grants,
+  health check, enable/disable.
 
 ---
 
@@ -543,7 +574,7 @@ The themes depend on each other, so foundations come first.
 | **A0. Quality gates** | Measurable, safe changes | 21 Number-grounding verifier · 32 Prompt release gate | Small, and they make every later change measurable and safe to ship |
 | **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries (✅ shipped) · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models · 25 Model routing · 26 Answer cache (✅ shipped) | Everything after builds on governed metrics, swappable infrastructure and real identity; routing and caching cut cost per question |
 | **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding |
-| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics · 1 Forecasting & simulation · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down | Turns the copilot from a reporter into an analyst; annotations and data health explain what the numbers alone can't |
+| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down | Turns the copilot from a reporter into an analyst; annotations and data health explain what the numbers alone can't |
 | **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
 | **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
 | **D. Personal** | Fits each user | 7 Settings · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |

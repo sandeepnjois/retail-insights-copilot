@@ -30,11 +30,22 @@ dependencies = [
     "python-pptx>=1.0.2",
     "pyyaml>=6.0.4",
     "redis>=5",
+    "reportlab>=4.2",
     "sqlglot>=30.35.0",
     "uvicorn[standard]>=0.54.0",
+    "vl-convert-python>=1.7",
     "xlrd>=2.0.2",
 ]
 
 [build-system]
 requires = ["uv_build>=0.12.3,<0.13.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]          # model_host: the reference model host, a sibling package of the app

@@ -1,0 +1,25 @@
+# Predictive models registered on first load (scripts/load_app_data.py). After that the admin screen owns them:
+# a reload only adds models that aren't registered yet and never changes an existing registration.
+#
+# Each entry is an endpoint speaking `protocol`. With ric-model/v1 (docs/model-contract.md) the name, kind, input
+# schema, version and model card are read from the endpoint's descriptor, so only where it lives and who may use
+# it are set here. `{model_host}` is the local reference host (BE/model_host, http://127.0.0.1:$MODEL_HOST_PORT),
+# which stands in for models deployed on a model-serving platform.
+#
+#   personas: persona codes allowed to use the model (none = nobody)
+#   enabled:  offered to agents straight away
+#   auth_secret_ref: optional name of an env var (MODEL_*) holding the endpoint's bearer token
+
+models:
+  - endpoint_url: "{model_host}/models/sales-forecast"
+    protocol: ric-model/v1
+    personas: [store_manager, district_manager]
+    enabled: true
+  - endpoint_url: "{model_host}/models/labor-scenario"
+    protocol: ric-model/v1
+    personas: [store_manager, district_manager]
+    enabled: true
+  - endpoint_url: "{model_host}/models/instock-scenario"
+    protocol: ric-model/v1
+    personas: [store_manager, district_manager]
+    enabled: true

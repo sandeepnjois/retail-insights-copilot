@@ -3,12 +3,12 @@ import { createPortal } from 'react-dom'
 import type { CitationBlock } from '../types'
 
 /*
- * A citation chip ([D1] / [S2] / [U1]) in an answer. Hover or keyboard focus shows what the source is
+ * A citation chip ([D1] / [S2] / [U1] / [M1]) in an answer. Hover or keyboard focus shows what the source is
  * (kind, title, tables / SOP section / file, a short excerpt); click opens it in the Sources panel.
  * The tooltip is portalled to <body> with fixed positioning, so the answer's scroll box never clips it.
  */
 
-const KIND: Record<string, string> = { D: 'Data', S: 'SOP section', U: 'Your file' }
+const KIND: Record<string, string> = { D: 'Data', S: 'SOP section', U: 'Your file', M: 'Model estimate' }
 const TIP_W = 320
 
 function describe(id: string, c?: CitationBlock): { kind: string; title: string; meta: string; excerpt: string } {
@@ -27,6 +27,12 @@ function describe(id: string, c?: CitationBlock): { kind: string; title: string;
   } else if (c.kind === 'doc_sql') {
     kind = 'Your file · query result'
     meta = [rows != null && `${rows} rows`, (c.files ?? []).join(', ')].filter(Boolean).join(' · ')
+  } else if (c.kind === 'model') {
+    kind = 'Model estimate · not actuals'
+    meta = [c.model_name && `${c.model_name}${c.model_version ? ` v${c.model_version}` : ''}`,
+            c.scope?.length ? `stores ${c.scope.join(', ')}` : ''].filter(Boolean).join(' · ')
+    const note = c.warnings?.[0] ?? ''
+    return { kind, title: c.title ?? '', meta, excerpt: note.length > 160 ? `${note.slice(0, 157)}…` : note }
   } else if (c.kind === 'doc') {
     meta = [c.filename, c.location].filter(Boolean).join(' · ')
   } else if (c.kind === 'sop' || c.sop_id || c.source) {

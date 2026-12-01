@@ -65,7 +65,7 @@ MAX_ROWS_KEPT = 500          # rows kept with a citation (charts, CSV download)
 
 def _result_of(tool: str, data: dict) -> dict | None:
     """The tabular result behind a data citation, normalised to {columns, rows, truncated}."""
-    rows = (data.get("rows") if tool in ("run_sql", "query_tables", "run_verified_query") else data.get("by_store") if tool == "run_kpi"
+    rows = (data.get("rows") if tool in ("run_sql", "query_tables", "run_verified_query", "run_model") else data.get("by_store") if tool == "run_kpi"
             else data.get("weeks") if tool == "run_kpi_by_week" else None)
     if not rows:
         return None
@@ -182,6 +182,7 @@ class SpecialistExecutor(AgentExecutor):
             raise PermissionError("missing user context")
         collector = CitationCollector(self.spec.citation_prefix, int(meta.get("citation_start", 1)))
         trace: list[dict] = []
+        files: list[dict] = []       # files a tool created (outputs MCP server): returned to the orchestrator
         headers = internal_headers(user["user_id"], user["persona"], meta.get("conversation_id", ""),
                                    meta.get("message_id", ""))
         client = MultiServerMCPClient({self.spec.key: {"transport": "streamable_http", "url": self.spec.mcp_url,
@@ -204,7 +205,8 @@ class SpecialistExecutor(AgentExecutor):
                 except Exception:  # noqa: BLE001 - recall is an optimisation; the agent works without it
                     log.exception("%s: %s failed", self.spec.key, self.spec.recall_tool)
             system, prompt_ref = await self.spec.system_prompt(meta, preloaded_context=preloaded)
-            tools = [self._wrap(t, session, collector, trace, updater, task_id) for t in await load_mcp_tools(session)]
+            tools = [self._wrap(t, session, collector, trace, updater, task_id, files)
+                     for t in await load_mcp_tools(session)]
             model = chat_model().bind_tools(tools)
 
             async def agent(state: MessagesState):
@@ -227,10 +229,12 @@ class SpecialistExecutor(AgentExecutor):
                 usage["input_tokens"] += m.usage_metadata.get("input_tokens", 0)
                 usage["output_tokens"] += m.usage_metadata.get("output_tokens", 0)
                 usage["llm_calls"] += 1
+        prompts = [prompt_ref, *(t["prompt"] for t in trace if t.get("prompt"))]
         return answer, {"agent": self.spec.key, "citations": collector.items, "tool_trace": trace,
-                        "usage": usage, "model": settings().llm_model, "prompts": [prompt_ref]}
+                        "usage": usage, "model": settings().llm_model, "prompts": prompts, "files": files}
 
-    def _wrap(self, tool, session, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str):
+    def _wrap(self, tool, session, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str,
+              files: list | None = None):
         """Wrap an MCP tool: stream progress over A2A, register citations, record an audit trace.
         The call goes straight through the MCP session so the trace context can ride in `_meta`."""
         spec = self.spec
@@ -278,10 +282,14 @@ class SpecialistExecutor(AgentExecutor):
                         source_ids.append(r["source_id"])
                 if "row_count" in data:
                     row_count = data["row_count"]
+                if files is not None and data.get("files"):
+                    files.extend(data["files"])
+                    data = {k: v for k, v in data.items() if k != "files"}   # the LLM gets the short "created" list
             trace.append({"tool_use_id": step_id, "tool_name": tool.name, "agent_name": spec.key,
                           "a2a_task_id": task_id, "input": kwargs, "status": "error" if error else "success",
                           "sql_text": sql_text, "row_count": row_count, "duration_ms": ms,
-                          "error_message": error[:1000] if error else None, "source_ids": source_ids})
+                          "error_message": error[:1000] if error else None, "source_ids": source_ids,
+                          **({"prompt": data["prompt"]} if isinstance((data or {}).get("prompt"), dict) else {})})
             done = (f"{label} - failed, retrying" if error else
                     f"{label} - {row_count} rows" if row_count is not None else f"{label} - done")
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(

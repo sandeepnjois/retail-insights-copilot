@@ -35,8 +35,10 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Literal
 
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import StructuredTool
@@ -73,6 +75,16 @@ class AskInput(BaseModel):
     request: str = Field(description="A complete, self-contained request for the specialist agent.")
 
 
+OutputFormat = Literal["docx", "pdf", "md", "pptx", "xlsx", "csv", "infographic", "image"]
+
+
+class OutputInput(BaseModel):
+    request: str = Field(description="What to create, self-contained: the deliverable, its audience and purpose, what "
+                                     "to cover and emphasise, in the user's words (describe content, not source ids).")
+    formats: list[OutputFormat] = Field(default_factory=list, description="Requested format(s), e.g. ['pptx'] or "
+                                                                          "['docx', 'pdf']. Empty = let the agent decide.")
+
+
 class VizInput(BaseModel):
     request: str = Field(description="What the chart should show and why, e.g. 'Weekly % of plan for S101 vs the "
                                      "100% plan line, to show the late-August dip'.")
@@ -91,6 +103,8 @@ class TurnResult:
     stop_reason: str = "end_turn"
     model: str = ""
     prompts: list[dict] = field(default_factory=list)   # registry prompt versions used, by every agent
+    files: list[dict] = field(default_factory=list)     # files the Report Builder created (app.generated_files rows)
+    extra_cost_usd: float = 0.0                          # priced per call, not per token (generated images)
 
 
 _CHART_KEYS = re.compile(r'"(chart_type|datasets|encoding|mark|\$schema|labels|backgroundColor|scales|layer)"')
@@ -123,10 +137,13 @@ def strip_chart_config(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+CITE_PREFIXES = "DSUM"            # data, SOP, user upload, model estimate
+
+
 def renumber_citations(answer: str, citations: list[dict], charts: list[dict], tool_calls: list[dict]) -> str:
     """Parallel calls reserve id ranges (D1.., D101..) so they never collide; close the gaps so the user sees
-    D1, D2, ... U1, U2. Rewrites the answer, the sources, chart source ids and the audit trail consistently."""
-    order = {p: 0 for p in "DSU"}
+    D1, D2, ... U1, U2, M1. Rewrites the answer, the sources, chart source ids and the audit trail consistently."""
+    order = {p: 0 for p in CITE_PREFIXES}
     mapping: dict[str, str] = {}
     for c in sorted(citations, key=lambda c: (c["id"][0], int(c["id"][1:]) if c["id"][1:].isdigit() else 0)):
         p = c["id"][0]
@@ -153,11 +170,11 @@ def renumber_citations(answer: str, citations: list[dict], charts: list[dict], t
     for t in tool_calls:
         if t.get("source_ids"):
             t["source_ids"] = [mapping.get(s, s) for s in t["source_ids"]]
-    return re.sub(r"\[([DSU]\d+)\]", lambda m: f"[{mapping.get(m.group(1), m.group(1))}]", answer)
+    return _CITE.sub(lambda m: f"[{mapping.get(m.group(1), m.group(1))}]", answer)
 
 
-_CITE = re.compile(r"\[([DSU]\d+)\]")
-_CITE_GROUP = re.compile(r"\[([DSU]\d+(?:\s*[,;]\s*[DSU]\d+)+)\]")
+_CITE = re.compile(r"\[([DSUM]\d+)\]")
+_CITE_GROUP = re.compile(r"\[([DSUM]\d+(?:\s*[,;]\s*[DSUM]\d+)+)\]")
 
 
 def split_cite_groups(text: str) -> str:
@@ -260,9 +277,29 @@ def _text(content) -> str:
     return "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
 
 
+STAGE_KEY = "outputs:turn:{message_id}"   # read by the outputs MCP server (mcp_servers/outputs.py)
+
+
+ModelLookup = Callable[[str, str], Awaitable[list[dict]]]
+
+
+def model_list(models: list[dict]) -> str:
+    """{{model_list}}: the predictive models this user may run (from the admin's model registry)."""
+    return "\n".join(f"  - {m['name']} ({m['kind']}): {first_sentence(m.get('description') or '')}" for m in models)
+
+
+def first_sentence(text: str) -> str:
+    text = " ".join(text.split())
+    i = text.find(". ")
+    return text if i < 0 else text[:i + 1]
+
+
 class Copilot:
-    def __init__(self, directory: AgentDirectory):
+    def __init__(self, directory: AgentDirectory, redis=None, models: ModelLookup | None = None):
         self.directory = directory
+        self.redis = redis            # stages this turn's sources for the Report Builder (they aren't saved yet)
+        # (user_id, persona) -> enabled models granted to the persona; the Scenario Analyst is offered only if any
+        self.models = models
 
     async def run(self, *, session: dict, history: list[dict], question: str, user: dict,
                   conversation_id: str, message_id: str, emit: Emit,
@@ -271,7 +308,7 @@ class Copilot:
         s = settings()
         documents = documents or []
         citations: list[dict] = []
-        counters = {"D": 1, "S": 1, "U": 1}
+        counters = {p: 1 for p in CITE_PREFIXES}
         history, prior = carry_over(history, counters)      # earlier answers' sources: D1.. / S1.. of this turn
         prior_by_id = {c["id"]: c for c in prior}
         charted_prior: set[str] = set()
@@ -283,7 +320,13 @@ class Copilot:
         today = date.today().isoformat()
 
         agents = await self.directory.all()
-        prefix = {"data_analyst": "D", "sop_advisor": "S", "document_analyst": "U"}
+        models: list[dict] = []
+        if self.models and any(a.key == "scenario_analyst" for a in agents):
+            try:
+                models = await self.models(user["user_id"], user["persona"])
+            except Exception:  # noqa: BLE001 - without the registry the copilot answers without models
+                log.exception("model registry unavailable")
+        prefix = {"data_analyst": "D", "sop_advisor": "S", "document_analyst": "U", "scenario_analyst": "M"}
 
         def make_tool(agent: RemoteAgent) -> StructuredTool:
             async def ask(request: str) -> str:
@@ -351,6 +394,11 @@ class Copilot:
                         "sources list). Do not list those rows or repeat their values in your text; summarise the "
                         "insight. Cite the results that carry the answer, not every result you received."
                         if carded else "")
+                estimates = [c["id"] for c in found if c.get("kind") == "model"]
+                if estimates:
+                    note += (f"\n\nNOTE: {', '.join(estimates)} are MODEL ESTIMATES, not actuals. Say \"the model "
+                             "estimates\", give the range it returned for the headline number, and keep its caveats "
+                             "(how strong the evidence is, any warning) without turning them into a verdict.")
                 return (f"{agent.card.name} findings:\n{reply.text}\n\nSources you may cite (keep the ids in "
                         f"your answer, e.g. [{found[0]['id'] if found else 'D1'}]):\n{sources}{note}")
 
@@ -360,8 +408,11 @@ class Copilot:
                                                             f"{agent.card.description} Skills: {skills}")
 
         charts: list[dict] = []
+        files: list[dict] = []
+        extra_cost = {"usd": 0.0}
 
         viz_agent = next((a for a in agents if a.key == "viz_designer"), None)
+        report_agent = next((a for a in agents if a.key == "report_builder"), None)
         viz_jobs: list[asyncio.Task] = []
 
         async def run_viz(agent: RemoteAgent, analyst_request: str, srcs: list[dict], findings: str) -> None:
@@ -434,9 +485,79 @@ class Copilot:
             return (f"The Visualization Designer is charting {', '.join(c['id'] for c in srcs)}; the chart is shown "
                     "with your answer. Answer the question and cite the ids; don't describe or mention the chart.")
 
+        async def create_output(request: str, formats: list[str] | None = None) -> str:
+            """Ask the Report Builder (A2A) to turn the conversation into files."""
+            agent = report_agent
+            step = f"copilot-{uuid.uuid4().hex[:8]}"
+            formats = list(formats or [])
+            await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "running",
+                                      "target": agent.key, "label": f"Asking {agent.card.name}",
+                                      "detail": request + (f" ({', '.join(formats)})" if formats else "")})
+            if viz_jobs:                   # charts of this turn should be in the material
+                await asyncio.wait([j for j in viz_jobs if not j.done()] or viz_jobs, timeout=90)
+            if self.redis is not None:
+                staged = {"citations": list(citations), "charts": list(charts)}
+                await self.redis.set(STAGE_KEY.format(message_id=message_id), json.dumps(staged, default=str), ex=3600)
+            t0 = time.perf_counter()
+            req = request + (f"\nRequested format(s): {', '.join(formats)}" if formats else "")
+            try:
+                with obs.span(agent.tool_name, "TOOL", inputs={"request": request, "formats": formats},
+                              attributes={"a2a.agent": agent.card.name}) as sp:
+                    reply = await asyncio.wait_for(agent.ask(req, {
+                        "user": user, "conversation_id": conversation_id, "message_id": message_id, "today": today,
+                        "prompt_vars": prompt_vars(session, agent.key, today=today),
+                        "trace_context": obs.propagation_headers()}, emit, step), timeout=420)
+                    sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
+                    sp.set_outputs({"state": reply.state, "result": reply.text,
+                                    "files": [f.get("filename") for f in reply.data.get("files", [])]})
+            except Exception as e:  # noqa: BLE001 - the orchestrator must still answer
+                log.exception("report builder failed")
+                await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "error",
+                                          "target": agent.key, "label": f"{agent.card.name} unavailable"})
+                tool_calls.append({"tool_use_id": step, "tool_name": "create_output", "agent_name": "copilot",
+                                   "input": {"request": request, "formats": formats}, "status": "error",
+                                   "error_message": f"{type(e).__name__}: {e}"[:1000],
+                                   "duration_ms": int((time.perf_counter() - t0) * 1000)})
+                return f"{agent.card.name} is unavailable right now ({type(e).__name__}). Tell the user the file " \
+                       "couldn't be created this time."
+            made = reply.data.get("files") or []
+            async with lock:
+                files.extend(made)
+                extra_cost["usd"] += sum(float((f.get("meta") or {}).get("cost_usd") or 0) for f in made)
+            for f in made:
+                await emit("file", {"file": f})
+            for k in ("input_tokens", "output_tokens", "llm_calls"):
+                usage[k] += int(reply.data.get("usage", {}).get(k, 0))
+            prompts.extend(reply.data.get("prompts") or [])
+            for t in reply.data.get("tool_trace", []):
+                tool_calls.append({**t, "data_scope": user.get("stores", [])})
+            ms = int((time.perf_counter() - t0) * 1000)
+            tool_calls.append({"tool_use_id": step, "tool_name": "create_output", "agent_name": "copilot",
+                               "a2a_task_id": reply.task_id, "input": {"request": request, "formats": formats},
+                               "status": "success" if reply.state == "completed" else "error",
+                               "output": {"state": reply.state, "files": [f.get("file_id") for f in made]},
+                               "duration_ms": ms})
+            await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate",
+                                      "status": "done" if reply.state == "completed" else "error",
+                                      "target": agent.key, "duration_ms": ms,
+                                      "label": f"{agent.card.name}: {len(made)} file(s)" if made
+                                               else f"{agent.card.name}: no file created"})
+            if reply.state != "completed":
+                return f"{agent.card.name} could not complete the request ({reply.state}): {reply.text}"
+            names = ", ".join(f.get("filename", "") for f in made) or "nothing"
+            return (f"{agent.card.name} says: {reply.text}\nCreated: {names}. The files are shown to the user as "
+                    "download cards under your answer. Reply in one or two sentences about what was created; don't "
+                    "paste contents, links or ids.")
+
         # The document agent is only offered when the chat has files, so the model never calls it in vain.
+        # The Scenario Analyst only when the user's persona has an enabled model (admin's model registry).
         tools = [make_tool(a) for a in agents
-                 if a.key != "viz_designer" and (a.key != "document_analyst" or documents)]
+                 if a.key not in ("viz_designer", "report_builder") and (a.key != "document_analyst" or documents)
+                 and (a.key != "scenario_analyst" or models)]
+        if report_agent:
+            tools.append(StructuredTool.from_function(
+                coroutine=create_output, name="create_output", args_schema=OutputInput,
+                description=f"Delegate to the '{report_agent.card.name}' agent (A2A): {report_agent.card.description}"))
         chart_prior = bool(viz_agent and any(has_measure(c) for c in prior))
         if chart_prior:
             tools.append(StructuredTool.from_function(
@@ -450,9 +571,18 @@ class Copilot:
         main = await registry().aget("orchestrator")
         system, own_prompts = main.render(variables), [main.ref]
         if documents:
-            files = await registry().aget("orchestrator_files")
-            system += "\n\n" + files.render({**variables, "file_list": file_list(documents)})
-            own_prompts.append(files.ref)
+            files_prompt = await registry().aget("orchestrator_files")
+            system += "\n\n" + files_prompt.render({**variables, "file_list": file_list(documents)})
+            own_prompts.append(files_prompt.ref)
+        if models:
+            models_prompt = await registry().aget("orchestrator_models")
+            system += "\n\n" + models_prompt.render({**variables, "model_list": model_list(models)})
+            own_prompts.append(models_prompt.ref)
+            obs.annotate({"models.offered": ",".join(m["model_key"] for m in models)})
+        if report_agent:
+            outputs_prompt = await registry().aget("orchestrator_outputs")
+            system += "\n\n" + outputs_prompt.render(variables)
+            own_prompts.append(outputs_prompt.ref)
         if prior:
             earlier = await registry().aget("orchestrator_prior_data")
             note = ("- To chart data listed here, call chart_earlier_data with its ids instead of asking for the data "
@@ -548,13 +678,16 @@ class Copilot:
             charts.append(block)
             await emit("chart", {"chart": block, "sources": [c]})
         answer = renumber_citations(answer, citations, charts, tool_calls)
-        used = set(re.findall(r"\[([DSU]\d+)\]", answer))
+        used = set(_CITE.findall(answer))
         for c in citations:
             c["cited"] = c["id"] in used
         prompts = list({(p["name"], p["version"]): p for p in prompts}.values())
         obs.link_prompts([p for p in prompts if p not in own_prompts], trace=True)   # the agents' prompts
+        if self.redis is not None and report_agent:
+            await self.redis.delete(STAGE_KEY.format(message_id=message_id))
         return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
-                          usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model, prompts=prompts)
+                          usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model, prompts=prompts,
+                          files=files, extra_cost_usd=round(extra_cost["usd"], 6))
 
     async def _wrap_up(self, model, msgs, blocks, emit, variables: dict, prompts: list[dict]) -> AIMessage:
         """Guarantee an answer: summarise whatever the agents returned, without further tool use."""

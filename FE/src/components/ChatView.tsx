@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, ApiError, streamTurn, uploadFile } from '../api'
 import { makeCompleter, type Vocabulary } from '../complete'
 import { MAX_FILES_PER_CHAT, MAX_UPLOAD_MB, kindOf, pendingState, type PendingFile } from '../files'
-import type { Block, ChartBlock, CitationBlock, Conversation, Credits, Me, Message, Step, Upload } from '../types'
+import type { Block, ChartBlock, CitationBlock, Conversation, Credits, FileBlock, Me, Message, Step, Upload } from '../types'
 import { ChatFiles } from './ChatFiles'
 import { Composer } from './Composer'
 import { refillTime } from './Credits'
@@ -16,6 +16,7 @@ interface LiveTurn {
   steps: Step[]
   charts: ChartBlock[]
   sources: CitationBlock[]                 // rows of the live charts (sent with each chart event)
+  files: FileBlock[]                       // files the Report Builder created this turn
   startedAt: number
   draft: string
   running: boolean
@@ -203,7 +204,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     if (opts.replaceFrom == null) setPending((l) => l.filter((p) => pendingState(p) === 'failed'))
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
       content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
-    setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], startedAt: Date.now(), draft: '',
+    setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], files: [], startedAt: Date.now(), draft: '',
               running: true, error: null, context: null })
 
     let cid = conversationId
@@ -236,6 +237,10 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             setLive((l) => l && { ...l, charts: [...l.charts, data.chart],
                                   sources: [...l.sources, ...((data.sources ?? []) as CitationBlock[])
                                     .filter((c) => !l.sources.some((x) => x.id === c.id))] })
+            break
+          case 'file':
+            setLive((l) => l && { ...l, files: [...l.files, { type: 'file', ...data.file } as FileBlock] })
+            onFilesChanged?.()
             break
           case 'answer.delta':
             setLive((l) => l && { ...l, draft: l.draft + data.text })
@@ -330,7 +335,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                     message={{ message_id: live.assistantId ?? 'pending', parent_message_id: null, role: 'assistant',
                                content: [], status: 'streaming', created_at: '' }}
                     live={{ steps: live.steps, running: live.running, draft: live.draft, charts: live.charts,
-                            sources: live.sources }} />}
+                            sources: live.sources, files: live.files }} />}
               {live.running && !live.error && (
                 <WorkingIndicator steps={live.steps} writing={!!live.draft} startedAt={live.startedAt} />
               )}

@@ -4,7 +4,7 @@ export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; is_err
 export type CitationBlock = {
   type: 'citation'
   id?: string
-  kind?: 'sql' | 'kpi' | 'sop' | 'doc' | 'doc_sql'
+  kind?: 'sql' | 'kpi' | 'sop' | 'doc' | 'doc_sql' | 'model'
   agent?: string
   title?: string
   cited?: boolean
@@ -27,6 +27,16 @@ export type CitationBlock = {
   // a verified query (known-good SQL approved by an admin) produced this result, with these parameter values
   verified?: { query_id: string; name: string; version: number }
   params?: Record<string, unknown>
+  // a predictive model's estimate (Scenario Analyst): the model, its version, the inputs it ran with, its caveats
+  model_key?: string
+  model_name?: string
+  model_kind?: string
+  model_version?: string
+  inputs?: Record<string, unknown>
+  summary?: Record<string, unknown>
+  assumptions?: string[]
+  warnings?: string[]
+  interval?: number | null
   // legacy demo-seed shape
   source?: string
   quote?: string
@@ -43,7 +53,28 @@ export type ChartBlock = {
   source_ids?: string[]               // data sources whose rows are attached at render time
 }
 export type AttachmentBlock = { type: 'attachment'; upload_id: string; filename: string; doc_kind: DocKind; size_bytes: number }
-export type Block = TextBlock | ToolUseBlock | ToolResultBlock | CitationBlock | ChartBlock | AttachmentBlock
+
+// ---- generated files (Report Builder) ----------------------------------------------------------------
+export type OutputKind = 'document' | 'deck' | 'spreadsheet' | 'data' | 'infographic' | 'image'
+export type OutputFormat = 'docx' | 'pdf' | 'md' | 'pptx' | 'xlsx' | 'csv' | 'png'
+export interface GeneratedFile {
+  file_id: string
+  conversation_id: string | null
+  message_id: string | null
+  kind: OutputKind
+  format: OutputFormat
+  title: string
+  filename: string
+  content_type: string
+  size_bytes: number
+  source_ids: string[]
+  meta: { pages?: number; slides?: number; sheets?: number; rows?: number; sections?: number; width?: number;
+          height?: number; ai_generated?: boolean; prompt?: string; unverified_numbers?: string[] }
+  created_at: string
+  conversation_title?: string | null
+}
+export type FileBlock = { type: 'file' } & GeneratedFile
+export type Block = TextBlock | ToolUseBlock | ToolResultBlock | CitationBlock | ChartBlock | AttachmentBlock | FileBlock
 
 // ---- user uploads ----------------------------------------------------------------------------------
 export type DocKind = 'pdf' | 'slides' | 'spreadsheet' | 'document' | 'text'
@@ -330,4 +361,76 @@ export interface CheckResult {
   truncated?: boolean
   duration_ms?: number
   scope?: { username: string; persona: string; stores: string[] }
+}
+
+// -- predictive model registry (admin: forecasts and what-if models hosted outside the copilot) ----------------
+export type ModelKind = 'forecast' | 'simulation' | 'other'
+export type ModelProtocol = 'ric-model/v1' | 'mlflow-invocations'
+export type SchemaProperty = {
+  type?: string | string[]; description?: string; enum?: unknown[]; minimum?: number; maximum?: number; default?: unknown
+}
+export type InputSchema = { type?: string; properties?: Record<string, SchemaProperty>; required?: string[] }
+export type ModelRow = {
+  model_id: string
+  model_key: string
+  name: string
+  description: string
+  kind: ModelKind
+  protocol: ModelProtocol
+  endpoint_url: string
+  auth_secret_ref: string | null
+  timeout_ms: number
+  input_schema: InputSchema
+  scope_input: string | null
+  examples: string[]
+  model_version: string | null
+  enabled: boolean
+  health_status: 'unknown' | 'ok' | 'error'
+  health_checked_at: string | null
+  health_latency_ms: number | null
+  health_error: string | null
+  created_at: string
+  updated_at: string
+  personas: string[]
+  runs?: number
+  answers?: number
+  errors?: number
+  avg_ms?: number | null
+  thumbs_up?: number
+  thumbs_down?: number
+  last_used_at?: string | null
+}
+export type ModelDescriptor = {
+  training?: { data?: string; period?: string; fitted_at?: string; metrics?: Record<string, unknown> }
+  limitations?: string[]
+  outputs?: { columns?: { name: string; type?: string; description?: string }[] }
+}
+export type ModelEvent = { action: string; detail: Record<string, unknown>; created_at: string; actor: string | null }
+export type ModelRun = {
+  message_id: string; input: { model_key?: string; inputs?: Record<string, unknown>; purpose?: string }
+  status: string; duration_ms: number | null; error_message: string | null; created_at: string
+  username: string | null; persona_code: string | null; question: string | null; feedback_rating: number | null
+}
+export type ModelDetail = ModelRow & { descriptor: ModelDescriptor | null; events: ModelEvent[]; recent_runs: ModelRun[] }
+export type ModelRegistryList = {
+  items: ModelRow[]; personas: { persona_code: string; display_name: string }[]
+  protocols: ModelProtocol[]; kinds: ModelKind[]; secret_refs: string[]
+}
+export type ModelEndpoint = { endpoint_url: string; protocol: ModelProtocol; auth_secret_ref?: string | null; timeout_ms?: number }
+export type DiscoveredModel = {
+  model_key: string; name: string; description: string; kind: ModelKind; input_schema: InputSchema
+  scope_input: string | null; examples: string[]; model_version: string | null; endpoint_url: string
+  training?: ModelDescriptor['training']; limitations: string[]; registered_id: string | null
+}
+export type ModelRegistration = ModelEndpoint & {
+  model_key?: string; name?: string; description?: string; kind?: ModelKind; examples?: string[]
+  input_schema?: InputSchema; scope_input?: string | null; personas: string[]; enabled: boolean
+}
+export type ModelPatch = Partial<Pick<ModelRow, 'name' | 'description' | 'kind' | 'examples' | 'endpoint_url' |
+  'auth_secret_ref' | 'timeout_ms' | 'input_schema' | 'scope_input'>>
+export type ModelHealth = { status: 'ok' | 'error'; latency_ms?: number; version?: string | null; error?: string | null }
+export type ModelTestResult = {
+  inputs: Record<string, unknown>; version: string; title: string; columns: string[]; rows: Record<string, unknown>[]
+  summary: Record<string, unknown>; assumptions: string[]; warnings: string[]; interval: number | null
+  truncated: boolean; duration_ms: number
 }

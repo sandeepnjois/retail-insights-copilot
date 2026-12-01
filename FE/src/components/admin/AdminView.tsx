@@ -2,21 +2,22 @@ import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'
 import type { AccountRow, AdminFilters, AdminUser } from '../../types'
 import { FilterBar } from './FilterBar'
+import { ModelsTab } from './ModelsTab'
 import { rangeFor } from './format'
 import { TracesTab } from './TracesTab'
 import { UsageTab } from './UsageTab'
 import { UsersTab } from './UsersTab'
 import { VerifiedTab } from './VerifiedTab'
 
-type Tab = 'usage' | 'traces' | 'verified' | 'users'
+type Tab = 'usage' | 'traces' | 'verified' | 'models' | 'users'
 
-// Deep links: #/admin/usage, #/admin/traces, #/admin/traces/<assistant message id>, #/admin/verified
+// Deep links: #/admin/usage, #/admin/traces, #/admin/traces/<assistant message id>, #/admin/verified, #/admin/models
 function fromHash(): { tab: Tab; turn: string | null } {
-  const m = location.hash.match(/^#\/admin\/(usage|traces|verified|users)(?:\/([\w-]+))?/)
+  const m = location.hash.match(/^#\/admin\/(usage|traces|verified|models|users)(?:\/([\w-]+))?/)
   return { tab: (m?.[1] as Tab) ?? 'usage', turn: m?.[2] ?? null }
 }
 
-/** Governance screen for platform admins: usage dashboard and per-turn agent traces. */
+/** Governance screen for platform admins: usage, agent traces, verified queries, the model registry and users. */
 export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser; onSignOut: () => void; onTryCopilot: () => void }) {
   const [tab, setTab] = useState<Tab>(() => fromHash().tab)
   const [turn, setTurn] = useState<string | null>(() => fromHash().turn)
@@ -46,6 +47,8 @@ export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser
                   onClick={() => setTab('traces')}>Agent traces</button>
           <button type="button" role="tab" aria-selected={tab === 'verified'} className={tab === 'verified' ? 'on' : ''}
                   onClick={() => setTab('verified')}>Verified queries</button>
+          <button type="button" role="tab" aria-selected={tab === 'models'} className={tab === 'models' ? 'on' : ''}
+                  onClick={() => setTab('models')}>Models</button>
           <button type="button" role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'on' : ''}
                   onClick={() => setTab('users')}>Users</button>
         </nav>
@@ -61,6 +64,7 @@ export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser
           ? <UsageTab filters={filters} onDrill={(p) => { setFilters((f) => ({ ...f, ...p })); setTab('traces') }} />
           : tab === 'traces' ? <TracesTab filters={filters} selected={turn} onSelect={setTurn} />
           : tab === 'verified' ? <VerifiedTab onOpenTurn={(id) => { setTurn(id); setTab('traces') }} />
+          : tab === 'models' ? <ModelsTab onOpenTurn={(id) => { setTurn(id); setTab('traces') }} />
           : <UsersTab users={users} onChanged={loadUsers} />}
       </main>
     </div>

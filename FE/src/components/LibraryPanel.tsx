@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, downloadUpload } from '../api'
 import { badgeFor, dayGroup, describeSize, formatBytes, timeOf } from '../files'
 import type { Upload } from '../types'
 import { CloseIcon, DownloadIcon, PlusIcon, TrashIcon } from './Icons'
+import { CreatedFiles } from './Outputs'
 
-/** "Your files": every file the user uploaded, newest first, grouped by upload day. */
+/** "Your files": what the user uploaded and what the copilot created for them, newest first, grouped by day. */
 export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
   onClose: () => void
   onUse: (u: Upload) => void                    // attach to the message being written in the open chat
@@ -16,6 +17,9 @@ export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
   const [open, setOpen] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [tab, setTab] = useState<'uploaded' | 'created'>('uploaded')
+  const [created, setCreated] = useState<{ n: number; bytes: number } | null>(null)
+  const onCount = useCallback((n: number, bytes: number) => setCreated({ n, bytes }), [])
 
   useEffect(() => { api.uploads().then(setFiles).catch(() => { setFiles([]); setError('Could not load your files.') }) }, [refreshKey])
   useEffect(() => {                                     // keep processing rows fresh
@@ -48,17 +52,28 @@ export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
           <div>
             <h2 id="lib-title">Your files</h2>
             <div className="muted small">
-              {files ? `${files.length} file${files.length === 1 ? '' : 's'} · ${formatBytes(total)}` : 'Loading…'} · only you can see them
+              {tab === 'uploaded'
+                ? (files ? `${files.length} file${files.length === 1 ? '' : 's'} · ${formatBytes(total)}` : 'Loading…')
+                : (created ? `${created.n} file${created.n === 1 ? '' : 's'} · ${formatBytes(created.bytes)}` : 'Loading…')} · only you can see them
             </div>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><CloseIcon /></button>
         </header>
-        {(files?.length ?? 0) > 4 && (
+        <div className="lib-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === 'uploaded'} className={tab === 'uploaded' ? 'on' : ''}
+                  onClick={() => setTab('uploaded')}>Uploaded</button>
+          <button type="button" role="tab" aria-selected={tab === 'created'} className={tab === 'created' ? 'on' : ''}
+                  onClick={() => setTab('created')}>Created</button>
+        </div>
+        {((tab === 'uploaded' ? files?.length : created?.n) ?? 0) > 4 && (
           <div className="library-search">
             <input type="search" placeholder="Search files" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search files" />
           </div>
         )}
         <div className="drawer-body">
+          {tab === 'created' && <CreatedFiles query={query} refreshKey={refreshKey} onCount={onCount}
+                                              onOpenChat={onOpenChat} />}
+          {tab === 'uploaded' && <>
           {error && <div className="error-text small pad">{error}</div>}
           {files?.length === 0 && (
             <div className="library-empty">
@@ -133,6 +148,7 @@ export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
               </div>
             )
           })}
+          </>}
         </div>
       </aside>
     </div>

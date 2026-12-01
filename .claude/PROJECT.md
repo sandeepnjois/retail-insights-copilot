@@ -1,0 +1,134 @@
+# Retail Insights Copilot: project brief
+
+A short brief for anyone (people or coding agents) starting work on this repo. It covers what the system is,
+how a chat turn flows through it, and the conventions that aren't obvious from the code.
+[README.md](../README.md) has the full detail of each feature; [ROADMAP.md](../ROADMAP.md) has what's planned.
+
+## What it is
+A persona-aware chat assistant for retail field leaders: store managers and district managers. They ask
+plain-language questions about their stores' operational data (sales, traffic, inventory, labor, plan) and
+their company's SOPs. Answers are grounded and cited, and come with charts and tables. Users can also attach
+their own files for ad-hoc analysis. An admin screen shows usage, costs and an MLflow trace of every turn.
+
+The data is a synthetic tenant ("Cascade Ridge Outfitters", Puget Sound district D10, stores S101–S104,
+fiscal 2026) with storylines built in. See [data/data_dictionary.md](../data/data_dictionary.md).
+
+## How a turn flows
+```
+FE (React 19 + Vite, :5173)
+  → API (FastAPI, :8010): POST a turn, stream SSE back
+    → Copilot orchestrator (LangGraph, copilot/orchestrator.py): plans, calls specialists as tools
+      → A2A specialist agents (LangGraph):
+          data_analyst :9101   sop_advisor :9102   viz_designer :9103   document_analyst :9104
+          report_builder :9105 (orchestrator tool `create_output`)
+          scenario_analyst :9106 (only offered when the persona has an enabled model)
+        → MCP servers:  tenant_data :8101 (governed KPIs + guarded SQL, Postgres RLS)
+                        sop_knowledge :8102 (pgvector + full-text over SOPs)
+                        user_docs :8103 (uploaded files: search, read, DuckDB SQL over sheets)
+                        outputs :8104 (documents, decks, spreadsheets, infographics, images)
+                        models :8105 (registered predictive models) ──HTTP──► model endpoints (hosted elsewhere;
+                                                                            reference host BE/model_host :8201)
+```
+- Infrastructure (docker compose): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow on 127.0.0.1:5050
+  and RustFS (S3-compatible, not MinIO) on :9000.
+- The LLM is reached through an OpenAI-compatible gateway (llmgateway.io). `LLM_MODEL_ID` in `.env` picks the
+  model.
+- SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `file` (`{file}`), `answer.completed`,
+  `suggestions` (an empty list when follow-ups are skipped) and `done`.
+
+## Key concepts
+- **Citations.** Ids are `D` for data results, `S` for SOP passages, `U` for uploaded files and `M` for model
+  estimates (forecasts, what-ifs; never presented as actuals). The prefixes live in `CITE_PREFIXES` (orchestrator) and
+  the FE `Markdown.tsx` regex. Agents running
+  in parallel reserve id ranges (D1, D101, …), and `renumber_citations` compacts them at the end of the turn.
+  The FE shows a chip with a hover tooltip and a Sources panel.
+- **Data cards.** Cited results become chart or table cards, at most `MAX_DATA_CARDS` (3) per answer. Charts
+  come first.
+- **Charts.** viz_designer writes Vega-Lite; `agents/vizspec.py` validates it (data by name only, real
+  fields, one y-axis). The FE attaches the real rows. [FE/src/chartLayout.ts](../FE/src/chartLayout.ts) fits the
+  spec to its container: width, category labels (never silently dropped), legends and multi-panel charts.
+  viz_designer may decline ("No chart needed").
+- **Conversation context.** Postgres `app.messages` is the source of truth. Redis keeps a hot window of the
+  last 5 messages, and assistant entries carry their `sources` (rows capped). A follow-up that those sources
+  fully answer is answered without calling agents (the `orchestrator_prior_data` prompt).
+- **Prompts.** All prompts are generic `{{var}}` templates in the MLflow Prompt Registry
+  (`copilot.<name>@production`), with fallbacks in `BE/src/retail_insights_copilot/prompts/templates/`.
+  Domain values come from [data/usecase.yaml](../data/usecase.yaml) and persona seeds. At sign-in they're put
+  into a Redis session context and passed to agents as `prompt_vars`.
+- **Answer cache and verified queries.** A repeated first question in the same scope is served from cache.
+  Approved, parameterised SQL is reused by the Data Analyst. See the README sections on both.
+- **Generated outputs.** The Report Builder writes a format-neutral document model (`outputs/model.py`); the
+  outputs MCP server checks it against the conversation (sources by id, numbers the user has seen) and renders
+  DOCX / PDF / MD / PPTX / XLSX / CSV / PNG (`outputs/render_*.py`). Material = the user's saved messages + this
+  turn's sources staged in Redis (`outputs:turn:{message_id}`). Format guidance = `skill_*` registry prompts read
+  on demand. Brand = `outputs.brand` in usecase.yaml. Files: object store + `app.generated_files`, `/api/outputs`.
+- **Predictive models.** Hosted outside the app, registered by admins in `app.models` (endpoint, protocol, input JSON
+  Schema, scope input, personas, enabled). `predictive/`: protocol adapters (`ric-model/v1`, `mlflow-invocations`),
+  contract checks (schema validation, user's stores fill/refuse the scope input), repository, `/api/admin/models`.
+  The `models` MCP server reads the registry on every call. Contract: [docs/model-contract.md](../docs/model-contract.md).
+  `BE/model_host/` is a separate reference host (never imports the app; a test enforces it), seeded from
+  `db/app/seed/models.yaml`.
+- **Accounts.** Cookie sessions (`accounts/`), profiles (store vs district persona) and daily credits. Usage
+  is priced via `LLM_PRICING`.
+- **Tracing.** One MLflow trace per turn, with explicit spans across the API, agents and MCP servers
+  (`observability.py`). Eval runs are logged to their own MLflow experiment.
+
+## Repo map (where things live)
+| Path | What |
+|---|---|
+| `BE/src/retail_insights_copilot/api/main.py` | FastAPI app and routes |
+| `.../chat/` | one turn (`service.py`), Postgres repository, Redis context window, answer cache, follow-ups |
+| `.../copilot/orchestrator.py` | orchestrator: tools, prior-data reuse, data cards, citation renumbering |
+| `.../agents/` | A2A specialists, `vizspec.py` (chart validation) |
+| `.../mcp_servers/` | MCP servers; `common.py` has shared helpers (e.g. `result_title`) |
+| `.../prompts/` | registry client, templates, use-case profile, session context |
+| `.../outputs/` | generated files: document model, checks, renderers, repository, `/api/outputs` router |
+| `.../predictive/` | model registry: protocol adapters, contract checks, repository, admin router |
+| `BE/model_host/` | reference model host (3 models, `ric-model/v1`); stands in for externally hosted models |
+| `.../accounts/`, `admin/`, `verified/`, `uploads/`, `security/` | sign-in and credits, governance API, verified SQL, user files, service auth and SQL guard |
+| `.../llm.py`, `observability.py` | LLM client (incl. `repair_tool_names`), tracing |
+| `BE/db/tenant`, `BE/db/app` | SQL migrations (tenant data + RLS; app schema) |
+| `BE/scripts/` | loaders, `run_backend.py`, `register_prompts.py`, `chat_cli.py` |
+| `FE/src/components/` | chat UI: `ChatView`, `MessageItem`, `Chart`, `DataTable`, `Sources`, `CiteChip`, `Outputs` (file cards, library tab), `WorkingIndicator`, `admin/` (incl. `ModelsTab`) |
+| `eval/` | question set + answer key, `run_regression.py`, `judge.py` (`make eval`) |
+
+## Commands
+```bash
+make setup && make infra db && make up   # first run; `make help` lists everything
+make status | make stop | make chat Q="..." USER_=laura.mitchell
+make prompts          # register prompts (never overwrites UI edits)
+make prompts-update   # repo templates → new MLflow versions where they differ (alias unchanged)
+cd BE && uv run python scripts/register_prompts.py --update --promote   # …and move @production to them
+make eval ARGS="--conversations CV03,CV13"
+cd FE && npm run build && npm run lint   # tsc + vite build; lint is oxlint (no ESLint config)
+```
+Seeded users: `daniel.okafor` (store manager, S101), `laura.mitchell` (district manager, S101–S104),
+`platform.admin`.
+
+## Conventions
+- **Generic core.** Never put client, industry or persona text in prompt templates or agent code. Add a
+  template variable and put its value in `usecase.yaml` or the persona seed. Prompt edits in the repo only
+  reach the running app after they're registered and promoted in MLflow.
+- **Presentation belongs to the app.** The model chooses what to chart; the theme (`chartTheme.ts`) and
+  `chartLayout.ts` decide colours, sizing and labels. `vizspec.py` strips literal colours.
+- **New infrastructure goes behind an interface (port), not a vendor SDK in core logic.** The ports &
+  adapters refactor is on branch `feature/ports-adapters` and isn't merged; don't assume `ports/` exists on
+  other branches.
+- **Docs.** Keep README.md and ROADMAP.md product-focused and current when behaviour changes.
+- **Secrets.** `.env` is git-ignored; `.env.example` holds placeholders only.
+
+## Gotchas
+- Gateway: for Anthropic models, streamed tool-call names can arrive repeated (fixed by `repair_tool_names`),
+  and JSON mode (`response_format`) is unsupported. A 401 with `api_key_usage_limit_exceeded` is a per-key
+  usage cap, not account credit. Running agents keep the old key until the backend restarts.
+- Model ids: use them without a provider prefix (e.g. `openai/gpt-4.1-nano` returns 410).
+- Testing a backend change without touching the running app: start a second API with
+  `uv run python -m uvicorn retail_insights_copilot.api.main:app --port 8019`. It uses the running agents.
+  Changes in agent or MCP code need a backend restart.
+- The FE has no ESLint config; use oxlint (`npm run lint`).
+- Tests: `cd BE && uv run pytest` (outputs renderers and checks, predictive models and contract run without services).
+- `register_prompts.py --update --promote` promotes EVERY template that differs from MLflow, not just the one you
+  changed. To publish one prompt, register the new version and move only its alias.
+- A `usecase.yaml` change reaches users only after their session context is rebuilt: Admin → flush session
+  contexts (or sign in again).
+- Quick Look (`qlmanage`) hangs on PPTX slides with native charts; inspect decks with python-pptx instead.

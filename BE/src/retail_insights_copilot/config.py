@@ -109,6 +109,23 @@ class Settings:
     mcp_docs_port: int = _int("MCP_USER_DOCS_PORT", 8103)
     a2a_doc_port: int = _int("A2A_DOC_ANALYST_PORT", 9104)
 
+    # Generated outputs (documents, decks, spreadsheets, images): Report Builder agent + outputs MCP server.
+    # Files go to the same object store as uploads, under tenants/{t}/users/{u}/outputs/.
+    mcp_outputs_port: int = _int("MCP_OUTPUTS_PORT", 8104)
+    a2a_report_port: int = _int("A2A_REPORT_BUILDER_PORT", 9105)
+    # Image generation (OpenAI-compatible /images/generations on the same gateway). Empty = images off.
+    image_model: str = os.getenv("IMAGE_MODEL_ID", "z-image-turbo")
+    image_price_usd: float = float(os.getenv("IMAGE_PRICE_USD", "0.04"))   # charged when the gateway reports no cost
+    images_per_turn: int = _int("IMAGES_PER_TURN", 3)
+    output_max_slides: int = _int("OUTPUT_MAX_SLIDES", 20)
+
+    # Predictive models (forecasts, what-if scenarios): hosted outside the copilot, registered on the admin screen
+    # (app.models) and run by the Scenario Analyst agent through the models MCP server.
+    mcp_models_port: int = _int("MCP_MODELS_PORT", 8105)
+    a2a_scenario_port: int = _int("A2A_SCENARIO_ANALYST_PORT", 9106)
+    # The reference model host (BE/model_host) started with the backend for local use; 0 = don't start it
+    model_host_port: int = _int("MODEL_HOST_PORT", 8201)
+
     @property
     def mcp_tenant_url(self) -> str:
         return f"http://127.0.0.1:{self.mcp_tenant_port}/mcp"
@@ -122,11 +139,21 @@ class Settings:
         return f"http://127.0.0.1:{self.mcp_docs_port}/mcp"
 
     @property
+    def mcp_outputs_url(self) -> str:
+        return f"http://127.0.0.1:{self.mcp_outputs_port}/mcp"
+
+    @property
+    def mcp_models_url(self) -> str:
+        return f"http://127.0.0.1:{self.mcp_models_port}/mcp"
+
+    @property
     def a2a_agent_urls(self) -> dict[str, str]:
         return {"data_analyst": f"http://127.0.0.1:{self.a2a_data_port}",
                 "sop_advisor": f"http://127.0.0.1:{self.a2a_sop_port}",
                 "document_analyst": f"http://127.0.0.1:{self.a2a_doc_port}",
-                "viz_designer": f"http://127.0.0.1:{self.a2a_viz_port}"}
+                "viz_designer": f"http://127.0.0.1:{self.a2a_viz_port}",
+                "report_builder": f"http://127.0.0.1:{self.a2a_report_port}",
+                "scenario_analyst": f"http://127.0.0.1:{self.a2a_scenario_port}"}
 
     def pg_conninfo(self, role: str = "admin", app: str = "retail-insights-copilot") -> str:
         from psycopg.conninfo import make_conninfo

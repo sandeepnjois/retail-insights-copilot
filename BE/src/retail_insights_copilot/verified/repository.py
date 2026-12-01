@@ -52,16 +52,16 @@ class VerifiedQueryRepository:
 
     # -- catalog facts the checks need -------------------------------------------------------------
     async def allowed_tables(self) -> set[str]:
-        """The tenant tables agent SQL may read (the same set the tenant-data MCP server allows)."""
-        async with self.pool.connection() as conn:
-            rows = await (await conn.execute("""
-                SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = 'tenant' AND c.relkind = 'r' AND c.relname NOT LIKE 'sop\\_%%'""")).fetchall()
-        return {r["relname"] for r in rows}
+        """The analytics-store tables agent SQL may read (the same set the tenant-data MCP server allows)."""
+        from retail_insights_copilot import data_catalog
+
+        return await data_catalog.table_names()
 
     async def store_ids(self) -> set[str]:
+        """Every store someone in the organisation has access to (entitlements live in the app database)."""
         async with self.pool.connection() as conn:
-            rows = await (await conn.execute("SELECT store_id FROM tenant.dim_store")).fetchall()
+            rows = await (await conn.execute(
+                "SELECT DISTINCT store_id FROM app.user_data_access WHERE store_id IS NOT NULL")).fetchall()
         return {r["store_id"] for r in rows}
 
     async def personas(self) -> list[dict]:

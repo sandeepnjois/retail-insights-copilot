@@ -1,7 +1,11 @@
 """Chat API (FastAPI). REST for sessions and history, Server-Sent Events for live turns.
 
-Auth: password sign-in with a server-side session in an HttpOnly cookie (accounts/). Every route resolves
-the caller through `current_user`; swap it for OIDC/JWT validation (SSO) and nothing else changes.
+Auth: every route resolves the caller through `current_user`, which asks the identity port (ports/identity.py;
+`identity:` in config/infrastructure.yaml). Today: password sign-in with a server-side session in an HttpOnly cookie
+(accounts/); an OIDC / SSO adapter replaces it without changing anything else.
+
+Infrastructure: the lifespan takes every adapter from the composition root (infrastructure.py), so this module never
+names a database, cache, object store or model vendor.
 Each user has a daily credit allowance (accounts/credits.py); /api/me reports what is left.
 
 Run:  uv run uvicorn retail_insights_copilot.api.main:app --port 8010
@@ -21,12 +25,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from pydantic import BaseModel, Field
-from redis.asyncio import Redis
 
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.accounts.credits import CreditService
 from retail_insights_copilot.accounts.repository import AccountRepository
-from retail_insights_copilot.accounts.router import COOKIE
 from retail_insights_copilot.accounts.router import router as auth_router
 from retail_insights_copilot.admin.repository import AdminRepository
 from retail_insights_copilot.admin.router import router as admin_router
@@ -39,10 +41,10 @@ from retail_insights_copilot.chat.service import ChatService, TurnRejected
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory
 from retail_insights_copilot.copilot.orchestrator import Copilot
-from retail_insights_copilot.db import open_pool
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.ports.identity import Credentials
 from retail_insights_copilot.prompts.session import SessionContextStore
 from retail_insights_copilot.security.scope import internal_headers
-from retail_insights_copilot.uploads import storage
 from retail_insights_copilot.uploads.ingest import Ingestor
 from retail_insights_copilot.uploads.repository import UploadRepository
 from retail_insights_copilot.uploads.router import router as uploads_router
@@ -56,39 +58,35 @@ log = logging.getLogger("api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = settings()
-    obs.init_tracing("api")
-    pool = await open_pool("admin", "copilot-api", max_size=10)
-    redis = Redis.from_url(s.redis_url, decode_responses=True)
+    inf = infra()
+    inf.start("api")
+    pool = await inf.app_db()
     directory = AgentDirectory(s.a2a_agent_urls)
     repo = ChatRepository(pool)
-    context = ConversationContext(redis, pool)
+    context = ConversationContext(inf.cache, pool)
     uploads = UploadRepository(pool)
-    sessions = SessionContextStore(redis, pool)
+    sessions = SessionContextStore(inf.cache, pool)
     app.state.sessions = sessions
-    app.state.repo, app.state.context, app.state.directory, app.state.redis, app.state.pool = (
-        repo, context, directory, redis, pool)
+    app.state.repo, app.state.context, app.state.directory, app.state.cache, app.state.pool = (
+        repo, context, directory, inf.cache, pool)
     app.state.uploads, app.state.ingestor = uploads, Ingestor(uploads)
     app.state.accounts, app.state.credits = AccountRepository(pool), CreditService(pool)
     app.state.answer_cache = AnswerCache(pool)
     app.state.chat = ChatService(repo, context, Copilot(directory), uploads, sessions, app.state.credits,
                                  app.state.answer_cache)
     try:
-        await asyncio.to_thread(storage.ensure_bucket)
+        await inf.objects.ensure_ready()
         await app.state.ingestor.resume_pending()
     except Exception as e:  # noqa: BLE001 - chat works without uploads; upload calls report the error
-        log.warning("object store unavailable at %s: %s", s.s3_endpoint, e)
+        log.warning("object store (%s) unavailable: %s", inf.describe().get("object_store"), e)
     app.state.admin_repo = AdminRepository(pool)
     app.state.verified = VerifiedQueryRepository(pool)
-    # least-privilege role (RLS applies) for admin test runs of verified queries
-    app.state.agent_pool = await open_pool("agent", "copilot-api-agent", max_size=2)
     app.state.current_user = current_user
     try:
         yield
     finally:
         await directory.close()
-        await app.state.agent_pool.close()
-        await redis.aclose()
-        await pool.close()
+        await inf.aclose()
 
 
 app = FastAPI(title="Retail Insights Copilot API", version="0.1.0", lifespan=lifespan)
@@ -106,12 +104,12 @@ def repo(request: Request) -> ChatRepository:
 
 
 async def current_user(request: Request) -> dict:
-    """The signed-in user, from the session cookie (401 when there is none or it expired)."""
-    session = await request.app.state.accounts.resolve(request.cookies.get(COOKIE, ""))
-    user = await request.app.state.repo.get_user(session["username"]) if session else None
+    """The signed-in user, from the identity port (401 when the request carries no valid identity)."""
+    who = await infra().identity.identify(Credentials(headers=request.headers, cookies=request.cookies))
+    user = await request.app.state.repo.get_user(who.username) if who else None
     if not user:
         raise HTTPException(401, "Please sign in.")
-    user["metered"] = session["metered"]          # False only for local scripts (chat_cli, eval runs)
+    user["metered"] = who.metered          # False only for local scripts (chat_cli, eval runs)
     return user
 
 
@@ -121,22 +119,26 @@ User = Annotated[dict, Depends(current_user)]
 # -- health / identity ----------------------------------------------------------------------
 @app.get("/api/health")
 async def health(request: Request) -> dict:
-    out = {}
+    inf = infra()
+    out: dict = {}
     try:
         async with request.app.state.pool.connection() as conn:
             await conn.execute("SELECT 1")
-        out["postgres"] = "ok"
+        out["app_database"] = "ok"
     except Exception as e:  # noqa: BLE001
-        out["postgres"] = f"error: {e}"
-    try:
-        out["redis"] = "ok" if await request.app.state.redis.ping() else "error"
-    except Exception as e:  # noqa: BLE001
-        out["redis"] = f"error: {e}"
-    out["object_store"] = "ok" if await asyncio.to_thread(storage.healthy) else "error"
+        out["app_database"] = f"error: {e}"
+    for name, adapter in (("cache", inf.cache), ("object_store", inf.objects), ("analytics_store", inf.analytics),
+                          ("knowledge_base", inf.knowledge)):
+        try:
+            out[name] = "ok" if await adapter.ping() else "error"
+        except Exception as e:  # noqa: BLE001
+            out[name] = f"error: {e}"
     agents = await request.app.state.directory.all()
     out["a2a_agents"] = {a.key: a.card.name for a in agents}
-    out["tracing"] = "mlflow" if obs.enabled() else "off"
-    out["status"] = "ok" if out["postgres"] == out["redis"] == "ok" and len(agents) == len(settings().a2a_agent_urls) else "degraded"
+    out["tracing"] = inf.describe().get("tracing", "none") if obs.enabled() else "off"
+    out["adapters"] = inf.describe()          # which adapter serves each port (config/infrastructure.yaml)
+    core = (out["app_database"], out["cache"], out["analytics_store"])
+    out["status"] = "ok" if all(v == "ok" for v in core) and len(agents) == len(settings().a2a_agent_urls) else "degraded"
     return out
 
 
@@ -157,7 +159,7 @@ async def _me(request: Request, user: dict, ctx: dict) -> dict:
 @app.post("/api/session")
 async def start_session(request: Request, user: User) -> dict:
     """Sign-in: build the user's session context (the prompt variables every agent is filled with: use-case
-    profile + persona + data scope + KPIs + knowledge sources) and keep it in Redis with a TTL. Chat turns read
+    profile + persona + data scope + KPIs + knowledge sources) and keep it in the cache with a TTL. Chat turns read
     it from there; an expired key is rebuilt on the next turn. Returns the same body as GET /api/me."""
     _need_persona(user)
     ctx = await request.app.state.sessions.warm(user, user["default_persona"])
@@ -166,7 +168,7 @@ async def start_session(request: Request, user: User) -> dict:
 
 @app.delete("/api/session", status_code=204)
 async def end_session(request: Request, user: User) -> None:
-    """Sign-out: drop the user's session context from Redis."""
+    """Sign-out: drop the user's session context from the cache."""
     await request.app.state.sessions.clear(user["user_id"])
 
 
@@ -174,7 +176,7 @@ async def end_session(request: Request, user: User) -> None:
 async def session_context(request: Request, user: User) -> dict:
     """Debug view of the session context: the prompt variables the next turn will use."""
     ctx, source = await request.app.state.sessions.get(user, user["default_persona"])
-    ttl = await request.app.state.redis.ttl(SessionContextStore.key(user["user_id"], user["default_persona"]))
+    ttl = await request.app.state.cache.ttl(SessionContextStore.key(user["user_id"], user["default_persona"]))
     return {"source": source, "ttl_seconds": ttl, **ctx}
 
 
@@ -321,7 +323,7 @@ async def send_message(request: Request, user: User, conversation_id: str, body:
 
 @app.get("/api/conversations/{conversation_id}/context")
 async def conversation_context(request: Request, user: User, conversation_id: str) -> dict:
-    """Debug view of the Redis context window for a conversation (what the next turn will see)."""
+    """Debug view of the cached context window for a conversation (what the next turn will see)."""
     if not await repo(request).get_conversation(conversation_id, user["user_id"]):
         raise HTTPException(404, "Conversation not found.")
     return await request.app.state.context.inspect(conversation_id)

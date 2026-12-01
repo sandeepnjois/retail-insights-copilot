@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.accounts.repository import AccountError
 from retail_insights_copilot.admin.repository import ADMIN_ROLE, AdminRepository, TurnFilter
+from retail_insights_copilot.infrastructure import infra
 from retail_insights_copilot.prompts.registry import bundled_names, registry, variables_of
 
 router = APIRouter(prefix="/api", tags=["admin"])
@@ -110,7 +111,7 @@ async def patch_user(request: Request, _: Admin, username: str, body: UserPatch)
 async def overview(request: Request, _: Admin, f: Filter) -> dict:
     out = await admin_repo(request).overview(f)
     out["tracing"] = {"enabled": obs.enabled(), "experiment_url": obs.experiment_url(),
-                      "prompts_url": obs.prompt_url()}
+                      "prompts_url": infra().prompts.ui_url()}
     return out
 
 
@@ -152,9 +153,9 @@ async def prompts(_: Admin) -> dict:
         p = await reg.aget(name)
         items.append({"name": name, "registry_name": p.full_name, "version": p.version, "source": p.source,
                       "alias": reg.alias, "variables": variables_of(p.template), "chars": len(p.template),
-                      "mlflow_url": obs.prompt_url(p.full_name) if p.source == "mlflow" else None})
+                      "mlflow_url": infra().prompts.ui_url(p.full_name) if p.source != "bundled" else None})
     return {"alias": reg.alias, "namespace": reg.namespace, "cache_seconds": reg.cache_seconds,
-            "registry_url": obs.prompt_url(), "items": items}
+            "registry_url": infra().prompts.ui_url(), "items": items}
 
 
 @router.post("/admin/prompts/refresh", status_code=204)

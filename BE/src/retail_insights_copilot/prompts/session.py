@@ -1,10 +1,11 @@
-"""Session context: the prompt variables for one signed-in user, built at sign-in and kept in Redis.
+"""Session context: the prompt variables for one signed-in user, built at sign-in and kept in the cache
+(ports/cache.py: Redis, or in-process).
 
     POST /api/session (sign-in) ─► build: use-case profile (usecase.yaml)
                                         + persona (app.personas: name, description, guidance, ...)
                                         + the user (name, data scope, KPIs, knowledge sources)
                                   ─► SET session:{user_id}:{persona}:context  (JSON, TTL)
-    each chat turn ─► get (sliding TTL; rebuilt from Postgres on a miss, so an expired key never fails a turn)
+    each chat turn ─► get (sliding TTL; rebuilt from the database on a miss, so an expired key never fails a turn)
                    ─► prompt_vars(ctx, agent) = shared vars + that agent's vars + per-call values
                    ─► the orchestrator renders its own prompt and sends each agent its variables over A2A
 
@@ -25,9 +26,9 @@ import time
 from datetime import date
 
 from psycopg_pool import AsyncConnectionPool
-from redis.asyncio import Redis
 
 from retail_insights_copilot.config import settings
+from retail_insights_copilot.ports.cache import Cache
 from retail_insights_copilot.prompts.usecase import UseCase, usecase
 
 
@@ -46,8 +47,8 @@ def fallback_vars(user: dict) -> dict[str, str]:
 
 
 class SessionContextStore:
-    def __init__(self, redis: Redis, pool: AsyncConnectionPool, profile: UseCase | None = None):
-        self.redis, self.pool = redis, pool
+    def __init__(self, cache: Cache, pool: AsyncConnectionPool, profile: UseCase | None = None):
+        self.cache, self.pool = cache, pool
         self.profile = profile or usecase()
         self.ttl = settings().session_context_ttl_seconds
 
@@ -96,25 +97,22 @@ class SessionContextStore:
     async def warm(self, user: dict, persona: str) -> dict:
         """Sign-in: (re)build the context and store it with a fresh TTL."""
         ctx = await self.build(user, persona)
-        await self.redis.set(self.key(user["user_id"], persona), json.dumps(ctx), ex=self.ttl)
+        await self.cache.set(self.key(user["user_id"], persona), json.dumps(ctx), ttl=self.ttl)
         return ctx
 
     async def get(self, user: dict, persona: str) -> tuple[dict, str]:
         """Runtime read: (context, 'cache' | 'rebuilt'). Sliding TTL on a hit; rebuilt on a miss."""
-        k = self.key(user["user_id"], persona)
-        async with self.redis.pipeline(transaction=True) as p:
-            p.get(k).expire(k, self.ttl)
-            raw, _ = await p.execute()
+        raw = await self.cache.get(self.key(user["user_id"], persona), refresh_ttl=self.ttl)
         if raw:
             return json.loads(raw), "cache"
         return await self.warm(user, persona), "rebuilt"
 
     async def clear(self, user_id: str) -> int:
         """Sign-out: drop every persona context of this user."""
-        keys = [k async for k in self.redis.scan_iter(match=f"session:{user_id}:*:context")]
-        return await self.redis.delete(*keys) if keys else 0
+        keys = [k async for k in self.cache.scan(f"session:{user_id}:*:context")]
+        return await self.cache.delete(*keys) if keys else 0
 
     async def clear_all(self) -> int:
         """After a profile or persona change: everyone's context is rebuilt on their next turn."""
-        keys = [k async for k in self.redis.scan_iter(match="session:*:context")]
-        return await self.redis.delete(*keys) if keys else 0
+        keys = [k async for k in self.cache.scan("session:*:context")]
+        return await self.cache.delete(*keys) if keys else 0

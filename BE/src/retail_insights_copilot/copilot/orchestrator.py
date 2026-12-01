@@ -47,9 +47,8 @@ from pydantic import BaseModel, Field
 
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.agents.citations import citation_key, describe
-from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
-from retail_insights_copilot.llm import chat_model
+from retail_insights_copilot.llm import chat_model, chat_model_id
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import prompt_vars
 
@@ -268,7 +267,6 @@ class Copilot:
                   conversation_id: str, message_id: str, emit: Emit,
                   documents: list[dict] | None = None) -> TurnResult:
         """`session` is the user's session context (prompts/session.py): the prompt variables for every agent."""
-        s = settings()
         documents = documents or []
         citations: list[dict] = []
         counters = {"D": 1, "S": 1, "U": 1}
@@ -554,7 +552,7 @@ class Copilot:
         prompts = list({(p["name"], p["version"]): p for p in prompts}.values())
         obs.link_prompts([p for p in prompts if p not in own_prompts], trace=True)   # the agents' prompts
         return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
-                          usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model, prompts=prompts)
+                          usage=usage, charts=charts, stop_reason=stop_reason, model=chat_model_id(), prompts=prompts)
 
     async def _wrap_up(self, model, msgs, blocks, emit, variables: dict, prompts: list[dict]) -> AIMessage:
         """Guarantee an answer: summarise whatever the agents returned, without further tool use."""
@@ -565,7 +563,7 @@ class Copilot:
         prompt = msgs + [HumanMessage(wrap.render({**variables, "findings": gathered or "(no findings were returned)"}))]
         await emit("answer.reset", {})
         out = None
-        with obs.llm_span("Copilot (wrap-up)", prompt) as h:
+        with obs.llm_span("Copilot (wrap-up)", prompt, model=model) as h:
             async for piece in model.astream(prompt):
                 out = piece if out is None else out + piece
                 if _text(piece.content):

@@ -20,12 +20,12 @@ import re
 
 from psycopg_pool import AsyncConnectionPool
 
-from retail_insights_copilot import observability as obs
-from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import async_openai_client
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.llm import complete, fast_model_id
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import prompt_vars
 from retail_insights_copilot.prompts.usecase import usecase
+from retail_insights_copilot.security.scope import resolve_scope
 
 log = logging.getLogger("chat.assist")
 MAX_SUGGESTION_CHARS = 110
@@ -69,15 +69,15 @@ async def follow_ups(*, session: dict, question: str, answer: str, documents: li
     try:
         prompt = await registry().aget("follow_ups")
         system = prompt.render(prompt_vars(session, "follow_ups", files_note=files))
-        r = await obs.acomplete(
-            # No response_format: JSON mode is OpenAI-only (Anthropic models behind the gateway reject it), and
+        r = await complete(
+            # No JSON mode: not every provider has it (Anthropic models behind a gateway reject it), and
             # parse_questions accepts JSON, fenced JSON or one question per line.
-            async_openai_client(), "Follow-ups", model=settings().suggest_model, max_tokens=220, temperature=0.3,
-            messages=[{"role": "system", "content": system},
-                      {"role": "user", "content": thread + f"Question: {question}\n\nAnswer:\n{answer[:3000]}"}])
-        if on_usage and (u := getattr(r, "usage", None)):
-            await on_usage(settings().suggest_model, u.prompt_tokens or 0, u.completion_tokens or 0)
-        qs = parse_questions(r.choices[0].message.content or "")
+            "Follow-ups", [{"role": "system", "content": system},
+                           {"role": "user", "content": thread + f"Question: {question}\n\nAnswer:\n{answer[:3000]}"}],
+            model=fast_model_id(), max_tokens=220, temperature=0.3)
+        if on_usage:
+            await on_usage(r.model, r.usage.input_tokens, r.usage.output_tokens)
+        qs = parse_questions(r.text)
     except Exception as e:  # noqa: BLE001 - suggestions are optional
         log.warning("follow-up suggestions failed: %s", e)
         return [], None
@@ -108,12 +108,6 @@ async def vocabulary(pool: AsyncConnectionPool, user: dict, persona: str, upload
             JOIN app.personas p ON p.persona_id = uk.persona_id
             WHERE uk.user_id = %s AND p.persona_code = %s AND uk.is_visible""",
             (user["user_id"], persona))).fetchall()
-        products = await (await conn.execute(
-            "SELECT DISTINCT product_name, category, subcategory, brand, vendor_name FROM tenant.dim_product")).fetchall()
-        sops = await (await conn.execute("""
-            SELECT d.sop_id, d.title, array_agg(DISTINCT c.section_title) AS sections
-            FROM tenant.sop_documents d JOIN tenant.sop_chunks c USING (sop_id)
-            WHERE %s = ANY(d.readable_by) GROUP BY d.sop_id, d.title""", (persona,))).fetchall()
         history = await (await conn.execute("""
             SELECT min(b->>'text') AS q, max(m.created_at) AS last_at FROM app.messages m
             JOIN app.conversations c USING (conversation_id), jsonb_array_elements(m.content) b
@@ -125,6 +119,15 @@ async def vocabulary(pool: AsyncConnectionPool, user: dict, persona: str, upload
             JOIN app.conversations c USING (conversation_id)
             WHERE c.user_id = %s AND c.status <> 'deleted' AND m.role = 'assistant' AND m.metadata ? 'suggestions'
             ORDER BY m.created_at DESC LIMIT 60""", (user["user_id"],))).fetchall()
+    # the client's product names and the SOPs this persona may read, through the data ports (as the user)
+    products, sops = [], []
+    try:
+        scope = await resolve_scope(pool, user["user_id"], persona)
+        products = (await infra().analytics.query(
+            scope, "SELECT DISTINCT product_name, category, subcategory, brand, vendor_name FROM dim_product")).rows
+        sops = await infra().knowledge.documents(scope)
+    except Exception as e:  # noqa: BLE001 - completion works with fewer terms
+        log.warning("vocabulary: data terms unavailable (%s)", e)
     for k in kpis:
         add(k["kpi_name"], 9, "kpi")
         add(k["kpi_code"], 6, "kpi")
@@ -134,11 +137,11 @@ async def vocabulary(pool: AsyncConnectionPool, user: dict, persona: str, upload
         add(p["product_name"], 5, "product")
         add(p["brand"], 4, "product")
         add(p["vendor_name"], 4, "vendor")
-    for s in sops:
-        add(s["sop_id"], 7, "sop")
-        add(s["title"], 5, "sop")
-        for t in s["sections"] or []:
-            add(t, 3, "sop")
+    for d in sops:
+        add(d.doc_id, 7, "sop")
+        add(d.title, 5, "sop")
+        for sec in d.sections:
+            add(sec.get("title"), 3, "sop")
     for u in uploads:
         add(u["filename"], 6, "file")
     vocab = usecase().vocabulary

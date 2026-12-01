@@ -11,8 +11,8 @@ import json
 import re
 
 from retail_insights_copilot import observability as obs
-from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import async_openai_client
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.llm import complete
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.usecase import usecase
 from retail_insights_copilot.verified.template import PARAM_TYPES, TemplateError, parse_params
@@ -31,15 +31,15 @@ async def draft(candidate: dict, store_ids: set[str]) -> dict:
     prompt = await registry().aget("verified_query_draft")
     system = prompt.render({**usecase().context, "parameter_types": ", ".join(PARAM_TYPES)})
     user = (f"Original question: {candidate.get('original_question') or '(not recorded)'}\n\n"
-            f"SQL that answered it (PostgreSQL):\n{candidate['original_sql']}\n\n"
+            f"SQL that answered it ({infra().analytics.dialect_label}):\n{candidate['original_sql']}\n\n"
             f"Store ids in this organisation: {', '.join(sorted(store_ids)) or 'unknown'}")
     with obs.span("verified_query_draft", "AGENT", inputs={"query_id": candidate.get("query_id")}):
         obs.link_prompts([prompt.ref], trace=True)
-        r = await obs.acomplete(async_openai_client(), "Verified query draft", model=settings().llm_model,
-                                temperature=0, max_tokens=1500, response_format={"type": "json_object"},
-                                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
+        r = await complete("Verified query draft", [{"role": "system", "content": system},
+                                                    {"role": "user", "content": user}],
+                           temperature=0, max_tokens=1500, json_mode=True)
     try:
-        d = _json(r.choices[0].message.content or "")
+        d = _json(r.text)
     except (ValueError, IndexError) as e:
         raise TemplateError("The draft could not be read; edit the query by hand.") from e
     params = d.get("parameters") if isinstance(d.get("parameters"), list) else []

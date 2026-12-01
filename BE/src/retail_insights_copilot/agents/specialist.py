@@ -51,8 +51,8 @@ from starlette.applications import Starlette
 
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.agents.citations import CitationCollector
-from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import chat_model
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.llm import chat_model, chat_model_id
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import fallback_vars
 from retail_insights_copilot.prompts.usecase import usecase
@@ -228,7 +228,7 @@ class SpecialistExecutor(AgentExecutor):
                 usage["output_tokens"] += m.usage_metadata.get("output_tokens", 0)
                 usage["llm_calls"] += 1
         return answer, {"agent": self.spec.key, "citations": collector.items, "tool_trace": trace,
-                        "usage": usage, "model": settings().llm_model, "prompts": [prompt_ref]}
+                        "usage": usage, "model": chat_model_id(), "prompts": [prompt_ref]}
 
     def _wrap(self, tool, session, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str):
         """Wrap an MCP tool: stream progress over A2A, register citations, record an audit trace.
@@ -304,7 +304,7 @@ def serve(spec: Specialist) -> None:
 
 def serve_agent(spec: Specialist, executor: AgentExecutor) -> None:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=f"[{spec.key}] %(levelname)s %(message)s")
-    obs.init_tracing(f"a2a-{spec.key}")
+    infra().start(f"a2a-{spec.key}")
     card = spec.card()
     handler = DefaultRequestHandler(agent_executor=executor, task_store=InMemoryTaskStore(), agent_card=card)
     app = Starlette(routes=[*create_agent_card_routes(card), *create_jsonrpc_routes(handler, rpc_url="/")])

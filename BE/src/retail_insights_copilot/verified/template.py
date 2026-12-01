@@ -8,7 +8,10 @@ A template is one SELECT with `:name` placeholders, e.g.
 Rendering never pastes text into SQL. Each value is checked against its parameter type and inserted as a typed
 SQL literal node (sqlglot), then the whole statement goes through the same SQL guard as agent-written SQL, and
 runs under the user's row-level security. A list parameter (`text_list`) may be used as `IN (:stores)` or
-`= ANY(:stores)`.
+`= ANY(:stores)` (the latter only where the analytics store's dialect has arrays).
+
+Templates are SQL for the analytics store (ports/analytics.py): they are parsed, rendered and fingerprinted in its
+dialect.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from retail_insights_copilot.infrastructure import infra
 from retail_insights_copilot.security.sql_guard import SqlRejected, check_sql
 
 PARAM_TYPES = ("text", "integer", "number", "date", "text_list")
@@ -107,10 +111,14 @@ def coerce(p: Param, value: Any) -> Any:
         raise TemplateError(f"Parameter '{p.name}' must be {expect}; got {value!r}.") from None
 
 
+def _dialect() -> str:
+    return infra().analytics.dialect
+
+
 def _parse(sql_template: str) -> exp.Expression:
     text = sql_template.strip().rstrip(";").strip()
     try:
-        tree = sqlglot.parse_one(text, read="postgres")
+        tree = sqlglot.parse_one(text, read=_dialect())
     except sqlglot.errors.ParseError as e:
         raise TemplateError(f"Could not parse the SQL: {str(e).splitlines()[0]}") from e
     if tree is None:
@@ -150,7 +158,8 @@ def check_template(sql_template: str, params: list[Param], allowed_tables: set[s
             c.errors.append(f"= ANY(:{p.name}) needs a list parameter; '{p.name}' is {p.type}.")
     if not c.errors:     # the guard sees a version with sample values, i.e. exactly what will run
         try:
-            checked = check_sql(render(sql_template, params, {p.name: _sample(p) for p in params}), allowed_tables)
+            checked = check_sql(render(sql_template, params, {p.name: _sample(p) for p in params}), allowed_tables,
+                                infra().analytics)
             c.tables = checked.tables
         except TemplateError as e:
             c.errors.append(str(e))
@@ -209,7 +218,7 @@ def resolve_values(params: list[Param], values: dict[str, Any] | None) -> dict[s
 
 
 def render(sql_template: str, params: list[Param], values: dict[str, Any]) -> str:
-    """The template with every :name replaced by its value as a typed SQL literal (PostgreSQL)."""
+    """The template with every :name replaced by its value as a typed SQL literal (in the store's dialect)."""
     tree = _parse(sql_template)
     by_name = {p.name: p for p in params}
     for node in list(tree.find_all(exp.Placeholder)):
@@ -238,13 +247,14 @@ def render(sql_template: str, params: list[Param], values: dict[str, Any]) -> st
     if left := [n.name or "?" for n in tree.find_all(exp.Placeholder)]:       # never send an unfilled parameter
         raise TemplateError(f"Parameter :{left[0]} is used in a way that can't be filled in; "
                             "write lists as IN (:name) or = ANY(:name).")
-    return tree.sql(dialect="postgres", pretty=True)
+    return tree.sql(dialect=_dialect(), pretty=True)
 
 
 def fingerprint(sql_text: str) -> str:
     """Same query, however it was spaced or cased: md5 of the normalised SQL."""
     try:
-        norm = sqlglot.parse_one(sql_text.strip().rstrip(";"), read="postgres").sql(dialect="postgres", normalize=True)
+        d = _dialect()
+        norm = sqlglot.parse_one(sql_text.strip().rstrip(";"), read=d).sql(dialect=d, normalize=True)
     except Exception:  # noqa: BLE001 - unparseable text still gets a stable fingerprint
         norm = " ".join(sql_text.lower().split())
     return hashlib.md5(norm.encode()).hexdigest()

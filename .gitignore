@@ -18,3 +18,4 @@ wheels/
 # Local eval run outputs (also logged to MLflow)
 eval/runs/
 .share-tunnel.log
+.data/

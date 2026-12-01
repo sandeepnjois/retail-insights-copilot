@@ -30,7 +30,8 @@ def _short_type(t: str) -> str:
 
 def schema_brief(catalog: dict) -> str:
     """Compact schema for the system prompt: tables, grain, columns + types, keys and SQL guidance."""
-    lines = ["## Database schema (PostgreSQL; unqualified table names; RLS limits rows to the user's stores)"]
+    lines = [f"## Database schema ({catalog.get('dialect') or 'SQL'}; unqualified table names; rows are limited to "
+             "the user's stores automatically)"]
     for t in catalog.get("tables", []):
         desc = (t.get("description") or "").split(". ")[0]
         cols = ", ".join(f"{c['name']} {_short_type(c['type'])}" for c in t["columns"])

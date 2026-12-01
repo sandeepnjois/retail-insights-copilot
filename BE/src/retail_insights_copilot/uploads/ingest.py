@@ -18,8 +18,8 @@ import asyncio
 import logging
 from pathlib import PurePath
 
-from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import aembed, async_openai_client
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.llm import aembed
 from retail_insights_copilot.uploads import storage
 from retail_insights_copilot.uploads.extract import (Extracted, UnsupportedFile, chunk_sections, extract,
                                                      sheet_section, slug)
@@ -49,14 +49,15 @@ async def _summarise(filename: str, ex: Extracted, chunks) -> str | None:
     if not head.strip():
         return None
     try:
-        r = await async_openai_client().chat.completions.create(
-            model=settings().llm_model, max_tokens=110, temperature=0,
+        # untraced on purpose: ingestion runs outside any chat turn (a span here would start an orphan trace)
+        r = await infra().llm.complete(
+            max_tokens=110, temperature=0,
             messages=[{"role": "system", "content": "Describe the uploaded file in 1-2 plain sentences for an analyst: "
                                                     "what it is, which entities / period it covers and what data or "
                                                     "topics it contains. No preamble."},
                       {"role": "user", "content": f"File: {filename} ({ex.doc_kind}, {ex.page_count} "
                                                   f"{'sheets' if ex.doc_kind == 'spreadsheet' else 'pages/sections'})\n\n{head}"}])
-        return (r.choices[0].message.content or "").strip()[:600] or None
+        return r.text.strip()[:600] or None
     except Exception as e:  # noqa: BLE001 - a summary is a nice-to-have
         log.warning("summary failed for %s: %s", filename, e)
         return None
@@ -86,7 +87,7 @@ class Ingestor:
         async with self._sem:
             try:
                 if data is None:
-                    data = await asyncio.to_thread(storage.get_bytes, upload["storage_key"])
+                    data = await storage.store().get(upload["storage_key"])
                 await self._ingest(upload, data)
             except UnsupportedFile as e:
                 await self.repo.mark_failed(uid, str(e))
@@ -103,7 +104,7 @@ class Ingestor:
         for t, tname in zip(ex.tables, table_names(name, [t.sheet for t in ex.tables]), strict=True):
             parquet, cols = await asyncio.to_thread(to_parquet, t.frame)
             key = f"{prefix}tables/{tname}.parquet"
-            await storage.aput_bytes(key, parquet, "application/vnd.apache.parquet")
+            await storage.store().put(key, parquet, "application/vnd.apache.parquet")
             tables.append({"name": tname, "sheet": t.sheet, "columns": cols, "row_count": len(t.frame),
                            "storage_key": key})
             sections.append(sheet_section(tname, t.sheet, t.frame, cols))

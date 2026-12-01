@@ -1,4 +1,5 @@
-"""SOP ingestion: parse markdown SOPs, chunk by section, embed, store in tenant.sop_*.
+"""SOP ingestion: parse markdown SOPs and chunk them by section (loading them into the knowledge base is the
+adapter's provisioning: for pgvector, adapters/postgres.py load_sops, run by `make db-tenant`).
 
 Chunking follows the document's own structure, because SOP answers are cited by section
 ("SOP-SM-001 Section 5.4"):
@@ -16,12 +17,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import psycopg
 import yaml
-from pgvector.psycopg import register_vector
 
 from retail_insights_copilot.config import BE_ROOT, REPO_ROOT
-from retail_insights_copilot.llm import embed
 
 SOP_DIR = REPO_ROOT / "data" / "sops"
 PERSONA_SEED = BE_ROOT / "db" / "app" / "seed" / "personas.yaml"
@@ -94,35 +92,3 @@ def readable_by(meta: dict, persona_sops: dict[str, list[str]]) -> list[str]:
     """Who may read an SOP: everyone it applies to, plus personas granted it in personas.yaml."""
     granted = [p for p, sops in persona_sops.items() if meta["sop_id"] in sops]
     return sorted(set(meta.get("applies_to", [])) | set(granted))
-
-
-def load_sops(conn: psycopg.Connection, verbose: bool = True) -> dict:
-    """(Re)load every SOP under data/sops into tenant.sop_documents / tenant.sop_chunks."""
-    register_vector(conn)
-    persona_sops = yaml.safe_load(PERSONA_SEED.read_text()).get("sops", {})
-    docs = [parse_sop(p) for p in sorted(SOP_DIR.rglob("SOP-*.md"))]
-    chunks = [(d, c) for d in docs for c in d.chunks]
-    vectors = embed([f"{d.title}\n{c.heading_path}\n\n{c.content}" for d, c in chunks])
-
-    with conn.cursor() as cur:
-        cur.execute("TRUNCATE tenant.sop_chunks, tenant.sop_documents")
-        for d in docs:
-            m = d.meta
-            cur.execute("""
-                INSERT INTO tenant.sop_documents (sop_id, title, version, effective_date, next_review, owner,
-                    applies_to, readable_by, related_kpis, related_sops, classification, source_path, content_sha256)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (m["sop_id"], d.title, str(m["version"]), m["effective_date"], m.get("next_review"), m["owner"],
-                 m.get("applies_to", []), readable_by(m, persona_sops), m.get("related_kpis", []),
-                 m.get("related_sops", []), m.get("classification"), str(d.path.relative_to(REPO_ROOT)), d.sha256))
-        cur.executemany("""
-            INSERT INTO tenant.sop_chunks (chunk_id, sop_id, section_number, section_title, heading_path, content,
-                                           readable_by, chunk_order, token_estimate, embedding)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            [(c.chunk_id, d.meta["sop_id"], c.section_number, c.section_title, c.heading_path, c.content,
-              readable_by(d.meta, persona_sops), c.chunk_order, len(c.content) // 4, v)
-             for (d, c), v in zip(chunks, vectors, strict=True)])
-    if verbose:
-        for d in docs:
-            print(f"  {d.meta['sop_id']:<11} {len(d.chunks):>2} chunks  readable_by={readable_by(d.meta, persona_sops)}")
-    return {"documents": len(docs), "chunks": len(chunks)}

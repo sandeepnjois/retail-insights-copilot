@@ -40,6 +40,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Governance | Admin screen: usage dashboard, an MLflow trace of every turn across all services, a tool-call audit with the exact SQL and store scope, 👍/👎 linked to traces |
 | Answer cache | A chat's first question, asked again in the same data scope, is answered from an earlier answer in about a second with no LLM calls, while data, prompts and model are unchanged; similar wording alone isn't enough (distinguishing terms must match). Marked in the chat with a Refresh link (theme 26) |
 | Verified queries | Agent SQL behind 👍 answers or flagged by admins goes to a review queue. Admins name, parameterise (with an LLM draft), test-run and approve it; the Data Analyst reuses approved queries instead of writing SQL, shown with a "verified" badge, and the hit rate and 👍/👎 per query are tracked (theme 9) |
+| Architecture | Ports & adapters: the core depends only on ports; `config/infrastructure.yaml` picks the adapter for each (LLM, embeddings, speech, analytics store, knowledge base, object store, cache, tracing, prompt store, identity). Adapters can ship in other packages. Contract tests per port and architecture tests guard the boundary (theme 12, first increment) |
 | Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
 
 See the [README](README.md) for how each piece works.
@@ -249,30 +250,42 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   - Document connectors feed the same retrieval pipeline as uploads, while respecting the source
     system's permissions.
 
-### 12. Platform-agnostic architecture (ports & adapters)
-- **What:** restructure the backend into a **hexagonal architecture**. The domain (chat turns,
-  KPIs, citations, insights, alerts) depends only on *ports* (interfaces). Technology lives in
-  swappable *adapters*.
-- **Ports to define:**
+### 12. Platform-agnostic architecture (ports & adapters) — first increment ✅ shipped
+- **What:** a **hexagonal architecture**. The domain (chat turns, KPIs, citations, insights, alerts)
+  depends only on *ports* (interfaces). Technology lives in swappable *adapters*, chosen in
+  `config/infrastructure.yaml` (see the README's Architecture section).
+- **Ports:**
 
-  | Port | Adapters today | Alternatives |
-  |---|---|---|
-  | `LLMProvider` / `Embeddings` | OpenAI-compatible gateway | Azure OpenAI, Bedrock, Vertex, Anthropic, self-hosted |
-  | `AgentRuntime` (orchestration) | LangGraph | OpenAI Agents SDK, Semantic Kernel, CrewAI, a plain loop |
-  | `AnalyticsStore` | Postgres + RLS, DuckDB | Snowflake, BigQuery, Databricks, Synapse, Redshift |
-  | `VectorIndex` | pgvector | OpenSearch, Azure AI Search, Pinecone, Qdrant |
-  | `ObjectStore` | S3 API (RustFS) | AWS S3, Azure Blob, GCS, MinIO |
-  | `Cache` / `Lock` | Redis | Memorystore, ElastiCache, in-process |
-  | `Tracing` | MLflow | Langfuse, Phoenix, OpenTelemetry backends |
-  | `IdentityProvider` | dev header | OIDC: Entra ID, Okta, Auth0, Google |
-  | `Scheduler` / `Notifier` | (new) | Cron, Celery, cloud schedulers; email, Teams, Slack |
+  | Port | Adapters today | Alternatives | Status |
+  |---|---|---|---|
+  | `llm` / `embeddings` / `speech` | OpenAI-compatible endpoint | Azure OpenAI, Bedrock, Vertex, Anthropic, self-hosted | ✅ |
+  | `analytics_store` | Postgres + RLS | SQL Server, Oracle, Snowflake, BigQuery, Databricks, Fabric, Redshift | ✅ |
+  | `knowledge_base` (vector index) | pgvector + full-text | OpenSearch, Azure AI Search, Pinecone, Qdrant | ✅ |
+  | `object_store` | S3 API (RustFS), local folder | AWS S3, Azure Blob, GCS, MinIO | ✅ |
+  | `cache` (incl. locks) | Redis, in-process | Memorystore, ElastiCache, Azure Cache, DynamoDB | ✅ |
+  | `tracing` | MLflow, none | Langfuse, Phoenix, OpenTelemetry backends | ✅ |
+  | `prompt_store` | MLflow Prompt Registry, bundled | Langfuse prompts, a database table | ✅ |
+  | `identity` | local accounts (password + session cookie) | OIDC / SAML: Entra ID, Okta, Auth0, Google; auth proxy | ✅ port; SSO adapter next |
+  | `AgentRuntime` (orchestration) | LangGraph | OpenAI Agents SDK, Semantic Kernel, CrewAI, a plain loop | next |
+  | App store (repositories) | Postgres | SQL Server, Oracle (via per-engine repository adapters) | next |
+  | `Scheduler` / `Notifier` | (new) | Cron, Celery, cloud schedulers; email, Teams, Slack | with themes 3-4 |
 
-- **How:**
-  - Introduce the ports incrementally, starting with LLM, analytics store and identity.
-  - Keep MCP and A2A as the external contracts, since they are already vendor-neutral.
-  - Configuration selects the adapters.
-  - Ship container images with Helm/Terraform modules for each major cloud, plus a single-node
-    "appliance" deployment for pilots.
+- **How (shipped):**
+  - Ports are abstract classes in `ports/`, each with its contract in the docstring and a contract test
+    suite every adapter must pass (for the analytics store: row scope, read-only, bounded results).
+  - `infrastructure.py` is the composition root: it reads the yaml (secrets from the environment) and builds
+    one adapter per port, lazily. Adapters are built-in names or `package.module:Class`, so a client-specific
+    adapter can ship in its own package.
+  - Architecture tests fail the build when core code imports an adapter or a vendor SDK.
+  - MCP and A2A stay the external contracts, since they are already vendor-neutral.
+- **Next increments:**
+  - An OIDC adapter for `identity` (with theme 13), and a second `analytics_store` adapter for the first
+    client platform (with theme 16), proven against the contract tests.
+  - An app-store boundary: repository ports for the product's own data, so it can run on a client's
+    standard database; move store names (profile tiles, admin user list) off the tenant `dim_store` table.
+  - An `AgentRuntime` port, so the orchestrator and agents aren't tied to LangGraph.
+  - Container images with Helm/Terraform modules for each major cloud, plus a single-node "appliance"
+    deployment for pilots (`cache: memory`, `object_store: filesystem` already make that smaller).
 
 ### 13. Trust: security, privacy, compliance & explainability
 - **Authentication:** OIDC/SAML SSO replaces the dev `X-User` header. Service-to-service auth moves to

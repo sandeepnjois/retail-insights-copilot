@@ -1,0 +1,113 @@
+# Infrastructure: which adapter serves each port, and its options.
+#
+# The core (agents, chat, KPIs, the SQL guard, ...) depends only on ports (BE/src/retail_insights_copilot/ports).
+# This file picks the technology behind each one, so moving to another stack is a configuration change:
+#
+#   adapter: <name>                  a built-in adapter (listed per port below)
+#   adapter: package.module:Class    your own adapter, from an installed package (no change to this repository)
+#   options: {...}                   passed to the adapter's constructor
+#
+# ${VAR} and ${VAR:-default} read the environment (the repo-root .env locally; your secret store in production),
+# so secrets never live in this file. Another file per environment: INFRASTRUCTURE_FILE=config/infrastructure.<env>.yaml
+# Check a configuration:  make infra-check   (imports every adapter and pings what it can)
+#
+# This is the local stack: Postgres 17 + pgvector, Redis, RustFS (S3 API), MLflow, an OpenAI-compatible gateway.
+
+version: 1
+
+# --- Models ---------------------------------------------------------------------------------------------------
+llm:                        # built-in: openai_compatible (any OpenAI-compatible endpoint: gateways, vLLM, Ollama, ...)
+  adapter: openai_compatible
+  options:
+    base_url: ${LLM_BASE_URL:-https://api.llmgateway.io/v1}
+    api_key: ${LLM_GATEWAY_API_KEY}
+    chat_model: ${LLM_MODEL_ID:-openai/gpt-4.1}
+    fast_model: ${SUGGEST_MODEL_ID:-}        # small side calls (follow-up suggestions); empty = chat_model
+
+embeddings:                 # built-in: openai_compatible. Changing model or dimensions means re-embedding (make db)
+  adapter: openai_compatible
+  options:
+    base_url: ${LLM_BASE_URL:-https://api.llmgateway.io/v1}
+    api_key: ${LLM_GATEWAY_API_KEY}
+    model: ${EMBEDDING_MODEL_ID:-openai/text-embedding-3-small}
+    dimensions: ${EMBEDDING_DIMS:-1536}
+
+speech:                     # built-in: openai_compatible (/audio/transcriptions and /audio/speech)
+  adapter: openai_compatible
+  options:
+    base_url: ${LLM_BASE_URL:-https://api.llmgateway.io/v1}
+    api_key: ${LLM_GATEWAY_API_KEY}
+    stt_model: ${STT_MODEL_ID:-grok-stt-1-0}
+    tts_model: ${TTS_MODEL_ID:-gpt-4o-mini-tts}
+    tts_voice: ${TTS_VOICE:-coral}
+
+# --- The client's data ----------------------------------------------------------------------------------------
+analytics_store:            # built-in: postgres. The Data Analyst's database: catalog + read-only, row-scoped SQL
+  adapter: postgres
+  options:
+    host: ${POSTGRES_HOST:-localhost}
+    port: ${POSTGRES_PORT:-5433}
+    database: ${POSTGRES_DB:-retail_copilot}
+    user: ${POSTGRES_AGENT_USER:-copilot_agent_ro}         # least privilege: SELECT on the schema, RLS applies
+    password: ${POSTGRES_AGENT_PASSWORD}
+    schema: tenant
+    exclude_tables: ["sop_*"]                             # served by the knowledge base, not to SQL
+    pool_max_size: 8
+
+knowledge_base:             # built-in: pgvector (pgvector + Postgres full-text, hybrid ranking)
+  adapter: pgvector
+  options:
+    host: ${POSTGRES_HOST:-localhost}
+    port: ${POSTGRES_PORT:-5433}
+    database: ${POSTGRES_DB:-retail_copilot}
+    user: ${POSTGRES_AGENT_USER:-copilot_agent_ro}
+    password: ${POSTGRES_AGENT_PASSWORD}
+    schema: tenant
+    pool_max_size: 4
+
+# --- Platform services ----------------------------------------------------------------------------------------
+object_store:               # built-in: s3 (RustFS, AWS S3, MinIO, R2, ...), filesystem (a local folder)
+  adapter: s3
+  options:
+    endpoint: ${S3_ENDPOINT:-http://127.0.0.1:9000}       # empty for AWS S3
+    access_key: ${S3_ACCESS_KEY:-ric-local-access}
+    secret_key: ${S3_SECRET_KEY:-ric-local-secret-change-me}
+    region: ${S3_REGION:-us-east-1}
+    bucket: ${S3_UPLOADS_BUCKET:-ric-user-uploads}
+  # adapter: filesystem
+  # options: {root: ./.data/objects}
+
+cache:                      # built-in: redis (Valkey, ElastiCache, Memorystore, Azure Cache), memory (one API process)
+  adapter: redis
+  options:
+    url: ${REDIS_URL:-redis://localhost:6380/0}
+
+tracing:                    # built-in: mlflow, none
+  adapter: mlflow
+  options:
+    tracking_uri: ${MLFLOW_TRACKING_URI-http://127.0.0.1:5050}   # set it empty to turn tracing off
+    experiment: ${MLFLOW_EXPERIMENT:-retail-insights-copilot}
+    ui_url: ${MLFLOW_UI_URL:-}                            # browser-facing address, if different
+
+prompt_store:               # built-in: mlflow (Prompt Registry), bundled (the repo's templates only)
+  adapter: mlflow
+  options:
+    tracking_uri: ${MLFLOW_TRACKING_URI-http://127.0.0.1:5050}
+    ui_url: ${MLFLOW_UI_URL:-}
+
+identity:                   # built-in: local_accounts (password sign-in, HttpOnly session cookie)
+  adapter: local_accounts
+
+# --- The product's own database --------------------------------------------------------------------------------
+# Users, chats, KPI definitions, audit, verified queries. Postgres in this release (its repositories use Postgres
+# SQL, pgvector and row-level security); any managed Postgres works: RDS / Aurora, Azure Database for PostgreSQL,
+# Cloud SQL, AlloyDB, Neon.
+app_database:
+  adapter: postgres
+  options:
+    host: ${POSTGRES_HOST:-localhost}
+    port: ${POSTGRES_PORT:-5433}
+    database: ${POSTGRES_DB:-retail_copilot}
+    user: ${POSTGRES_USER:-copilot_admin}
+    password: ${POSTGRES_PASSWORD}
+    pool_max_size: 10

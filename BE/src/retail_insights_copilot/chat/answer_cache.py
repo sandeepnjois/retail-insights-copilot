@@ -7,7 +7,8 @@
 What makes a hit (all of them):
   * scope     tenant, persona and exactly the same stores: users entitled to the same data share answers. An
               answer that names its original asker is only reused for that user.
-  * versions  same model, same data version (writes to the tenant data and KPI / persona definitions), same
+  * versions  same model, same data version (the analytics store's and knowledge base's data_version, and writes to
+              the KPI / persona definitions), same
               context version (use-case profile), and every prompt version the answer used is still served.
   * question  embedding similarity >= ANSWER_CACHE_MIN_SIMILARITY AND exactly the same distinguishing terms.
               Embeddings alone confuse questions that differ in one decisive word: "why did conversion dip in late
@@ -34,7 +35,8 @@ from psycopg_pool import AsyncConnectionPool
 
 from retail_insights_copilot.chat.assist import vocabulary
 from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import aembed
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.llm import aembed, chat_model_id
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.usecase import usecase
 
@@ -133,8 +135,9 @@ class AnswerCache:
 
     # -- versions --------------------------------------------------------------------------------
     async def data_version(self) -> str:
-        """Fingerprint of writes to the tenant data and the definitions answers depend on (Postgres statistics:
-        table identity and insert / update / delete counters). Any load or edit changes it. Cached for 30s."""
+        """Fingerprint of the data answers depend on: the analytics store's and knowledge base's data_version, and
+        writes to the definitions in the app database (table identity and insert / update / delete counters). Any
+        load or edit changes it. Cached for 30s."""
         now = time.monotonic()
         if self._data_version and self._data_version[0] > now:
             return self._data_version[1]
@@ -142,10 +145,10 @@ class AnswerCache:
             r = await (await conn.execute("""
                 SELECT md5(string_agg(relid::text || ':' || n_tup_ins || ':' || n_tup_upd || ':' || n_tup_del, ','
                                       ORDER BY relid)) AS v
-                FROM pg_stat_user_tables
-                WHERE schemaname = 'tenant' OR (schemaname = 'app' AND relname = ANY(%s))""",
+                FROM pg_stat_user_tables WHERE schemaname = 'app' AND relname = ANY(%s)""",
                 (list(_DATA_TABLES),))).fetchone()
-        v = r["v"] or "0" * 32
+        parts = [await infra().analytics.data_version(), await infra().knowledge.data_version(), r["v"] or ""]
+        v = hashlib.md5("|".join(parts).encode()).hexdigest()
         self._data_version = (now + 30, v)
         return v
 
@@ -191,7 +194,7 @@ class AnswerCache:
                   AND e.model = %(model)s AND e.invalidated_at IS NULL AND e.expires_at > now()
                 ORDER BY e.embedding <=> %(v)s::vector, e.created_at DESC
                 LIMIT 5""", {"v": _vector(probe.embedding), "scope": probe.scope_key, "dv": probe.data_version,
-                             "cv": probe.context_version, "model": s.llm_model})).fetchall()
+                             "cv": probe.context_version, "model": chat_model_id()})).fetchall()
         for r in rows:
             if r["similarity"] < s.answer_cache_min_similarity:
                 break

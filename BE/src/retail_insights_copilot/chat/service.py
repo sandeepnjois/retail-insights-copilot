@@ -33,7 +33,7 @@ from retail_insights_copilot.chat.context_cache import ConversationContext, mess
 from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.orchestrator import Copilot
-from retail_insights_copilot.llm import async_openai_client
+from retail_insights_copilot.llm import chat_model_id, complete
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import SessionContextStore, prompt_vars
 from retail_insights_copilot.uploads.repository import UploadRepository
@@ -180,7 +180,7 @@ class ChatService:
             await self.context.append(cid, {"id": user_msg["message_id"], "role": "user", "text": text},
                                       user_msg["message_id"])
             assistant = await self.repo.insert_message(
-                cid, user_msg["message_id"], "assistant", [], status="streaming", model=settings().llm_model,
+                cid, user_msg["message_id"], "assistant", [], status="streaming", model=chat_model_id(),
                 metadata={"context_source": window.source, "context_messages": len(window.messages),
                           **({"trace_id": root.trace_id} if root.trace_id else {})})
             obs.tag_trace(tags={"message_id": assistant["message_id"]})
@@ -290,7 +290,7 @@ class ChatService:
                 await self.repo.complete_message(
                     assistant["message_id"],
                     [{"type": "text", "text": "Sorry, something went wrong while answering. Please try again."}],
-                    status="error", model=settings().llm_model, stop_reason="error", usage={},
+                    status="error", model=chat_model_id(), stop_reason="error", usage={},
                     latency_ms=int((time.perf_counter() - t0) * 1000), metadata={},
                     error={"type": type(e).__name__, "message": str(e)[:1000]})
             await emit("error", {"message": "Something went wrong while answering. Please try again.",
@@ -360,12 +360,11 @@ class ChatService:
     async def _title(self, question: str, answer: str, session: dict, on_usage=None) -> str:
         try:
             prompt = await registry().aget("chat_title")
-            r = await obs.acomplete(
-                async_openai_client(), "Title", model=settings().llm_model, max_tokens=20, temperature=0,
-                messages=[{"role": "system", "content": prompt.render(prompt_vars(session, "chat_title"))},
-                          {"role": "user", "content": f"Question: {question}\nAnswer: {answer[:600]}"}])
-            if on_usage and (u := getattr(r, "usage", None)):
-                await on_usage(settings().llm_model, u.prompt_tokens or 0, u.completion_tokens or 0)
-            return clean_title(r.choices[0].message.content or "") or question[:60]
+            r = await complete("Title", [{"role": "system", "content": prompt.render(prompt_vars(session, "chat_title"))},
+                                         {"role": "user", "content": f"Question: {question}\nAnswer: {answer[:600]}"}],
+                               max_tokens=20, temperature=0)
+            if on_usage:
+                await on_usage(r.model, r.usage.input_tokens, r.usage.output_tokens)
+            return clean_title(r.text) or question[:60]
         except Exception:  # noqa: BLE001
             return question[:60]

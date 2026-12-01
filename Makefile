@@ -24,7 +24,8 @@ BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_c
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
-        up share share-url share-stop set-password backend frontend stop restart status health chat eval mlflow storage ui-build docs logs-db psql redis-cli clean
+        up share share-url share-stop set-password backend frontend stop restart status health chat eval mlflow storage ui-build docs logs-db psql redis-cli clean \
+        infra-check test
 
 help: ## Show this help
 	@printf "\nRetail Insights Copilot\n\n"
@@ -147,6 +148,12 @@ status: ## Show containers, service ports and API health
 	  if lsof -nP -iTCP:$$port -sTCP:LISTEN >/dev/null 2>&1; then s="\033[32mup\033[0m"; else s="\033[31mdown\033[0m"; fi; \
 	  printf "  %-11s :%-5s $$s\n" $$name $$port; done
 	@printf "  health      "; curl -s $(API)/api/health || echo "API not reachable"; echo
+
+infra-check: ## Check config/infrastructure.yaml: import every port's adapter and ping its service
+	cd $(BE) && uv run python -m retail_insights_copilot.infrastructure --ping
+
+test: ## Backend tests: architecture rules, port contracts (services skipped when down), core on fake adapters
+	cd $(BE) && uv run pytest -q
 
 health: ## Call the API health endpoint
 	@curl -s $(API)/api/health; echo

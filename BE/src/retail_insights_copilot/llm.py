@@ -1,35 +1,47 @@
-"""The one place that knows how we call LLMs (mirrors ai_engineering/common/llm.py).
+"""How the core uses models: the configured LLM and embedding adapters (ports/llm.py, ports/embeddings.py).
 
-Models are reached through llmgateway.io, an OpenAI-compatible gateway: the standard OpenAI /
-LangChain clients pointed at `base_url` with the gateway key.
+    chat_model()   the agents' LangChain chat model (tool calling, streaming)
+    complete()     one traced request -> Completion(text, model, usage): titles, suggestions, drafts
+    embed/aembed   text -> vectors
+
+Which provider serves them is `llm:` / `embeddings:` in config/infrastructure.yaml; nothing here names a vendor.
 """
 
 from __future__ import annotations
 
-import warnings
+from retail_insights_copilot import observability as obs
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.ports.llm import Completion
 
-from langchain_openai import ChatOpenAI
-from openai import AsyncOpenAI, OpenAI
-
-from retail_insights_copilot.config import settings
-
-# The gateway adds routing metadata to responses; silence the harmless serializer warning.
-warnings.filterwarnings("ignore", message="Pydantic serializer warnings")
+__all__ = ["Completion", "aembed", "chat_model", "chat_model_id", "complete", "embed", "embedding_dimensions",
+           "fast_model_id", "repair_tool_names"]
 
 
-def _key() -> str:
-    key = settings().llm_api_key
-    if not key:
-        raise RuntimeError("LLM_GATEWAY_API_KEY is not set. Add it to the repo-root .env (see .env.example).")
-    return key
+def chat_model(*, model: str | None = None, streaming: bool = False, temperature: float = 0):
+    """LangChain chat model for the LangGraph agents."""
+    return infra().llm.chat_model(model=model, streaming=streaming, temperature=temperature)
 
 
-def chat_model(**kwargs) -> ChatOpenAI:
-    """LangChain chat model for LangGraph agents."""
-    s = settings()
-    kwargs.setdefault("temperature", 0)
-    return ChatOpenAI(model=s.llm_model, base_url=s.llm_base_url, api_key=_key(),
-                      stream_usage=True, **kwargs)
+def chat_model_id() -> str:
+    return infra().llm.chat_model_id
+
+
+def fast_model_id() -> str:
+    return infra().llm.fast_model_id
+
+
+async def complete(agent: str, messages: list[dict], *, model: str | None = None, max_tokens: int | None = None,
+                   temperature: float = 0, json_mode: bool = False) -> Completion:
+    """One completion as a CHAT_MODEL span (inputs, output, model, token usage), so side calls count in the turn's
+    tokens and cost too. Raises ports.llm.LLMError."""
+    model = model or chat_model_id()
+    with obs.span(f"{agent} · LLM", "CHAT_MODEL", inputs={"messages": messages},
+                  attributes={"gen_ai.request.model": model, "agent": agent}) as sp:
+        c = await infra().llm.complete(messages, model=model, max_tokens=max_tokens, temperature=temperature,
+                                       json_mode=json_mode)
+        sp.set_outputs({"role": "assistant", "content": c.text})
+        obs.record_usage(sp, c.usage.input_tokens, c.usage.output_tokens)
+        return c
 
 
 def repair_tool_names(message, names: set[str]):
@@ -53,21 +65,15 @@ def repair_tool_names(message, names: set[str]):
     return message
 
 
-def openai_client() -> OpenAI:
-    return OpenAI(base_url=settings().llm_base_url, api_key=_key())
-
-
-def async_openai_client() -> AsyncOpenAI:
-    return AsyncOpenAI(base_url=settings().llm_base_url, api_key=_key())
-
-
 def embed(texts: list[str]) -> list[list[float]]:
-    """Sync embeddings (loaders)."""
-    r = openai_client().embeddings.create(model=settings().embedding_model, input=texts)
-    return [d.embedding for d in r.data]
+    """Blocking embeddings (loaders)."""
+    return infra().embeddings.embed(texts)
 
 
 async def aembed(texts: list[str]) -> list[list[float]]:
-    """Async embeddings (services)."""
-    r = await async_openai_client().embeddings.create(model=settings().embedding_model, input=texts)
-    return [d.embedding for d in r.data]
+    """Embeddings (services)."""
+    return await infra().embeddings.aembed(texts)
+
+
+def embedding_dimensions() -> int:
+    return infra().embeddings.dimensions

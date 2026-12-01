@@ -13,7 +13,6 @@ then on every turn of that conversation can use them through the Document Analys
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import uuid
@@ -69,12 +68,12 @@ async def upload(request: Request, user: User, file: UploadFile) -> dict:
     key = f"{storage.upload_prefix(user['tenant_id'], user['user_id'], upload_id)}original.{ext}"
     sha = hashlib.sha256(data).hexdigest()
     try:
-        await storage.aput_bytes(key, data, ctype, {"sha256": sha, "upload-id": upload_id})
+        await storage.store().put(key, data, ctype, {"sha256": sha, "upload-id": upload_id})
     except Exception as e:  # noqa: BLE001
         log.exception("object store write failed")
         raise HTTPException(503, "File storage is unavailable. Is the object store running (make infra)?") from e
     row = await _repo(request).create(upload_id=upload_id, user=user, filename=name, ext=ext, content_type=ctype,
-                                      doc_kind=kind, size=len(data), sha256=sha, bucket=storage.bucket(), key=key)
+                                      doc_kind=kind, size=len(data), sha256=sha, bucket=storage.store().container, key=key)
     ingestor: Ingestor = request.app.state.ingestor
     ingestor.start({"upload_id": upload_id, "tenant_id": user["tenant_id"], "user_id": user["user_id"],
                     "filename": name, "storage_key": key}, data)
@@ -100,20 +99,13 @@ async def download(request: Request, user: User, upload_id: uuid.UUID) -> Stream
     if not u:
         raise HTTPException(404, "Upload not found.")
     try:
-        body, length = await asyncio.to_thread(storage.open_stream, u["storage_key"])
+        obj = await storage.store().open(u["storage_key"])
     except Exception as e:  # noqa: BLE001
         raise HTTPException(503, "File storage is unavailable.") from e
-
-    def chunks():
-        try:
-            yield from body.iter_chunks(chunk_size=256 * 1024)
-        finally:
-            body.close()
-
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(u['filename'])}"}
-    if length:
-        headers["Content-Length"] = str(length)
-    return StreamingResponse(chunks(), media_type=u["content_type"], headers=headers)
+    if obj.length:
+        headers["Content-Length"] = str(obj.length)
+    return StreamingResponse(obj.chunks, media_type=u["content_type"], headers=headers)
 
 
 @router.delete("/uploads/{upload_id}", status_code=204)
@@ -122,7 +114,7 @@ async def delete_upload(request: Request, user: User, upload_id: uuid.UUID) -> N
     if not r:
         raise HTTPException(404, "Upload not found.")
     try:
-        await storage.adelete_prefix(storage.upload_prefix(r["tenant_id"], r["user_id"], r["upload_id"]))
+        await storage.store().delete_prefix(storage.upload_prefix(r["tenant_id"], r["user_id"], r["upload_id"]))
     except Exception:  # noqa: BLE001 - the row is already gone from the library; log the orphaned objects
         log.exception("could not delete objects of upload %s", upload_id)
 

@@ -136,7 +136,7 @@ def main() -> int:
         conn.commit()
 
         if not args.skip_sops:
-            from retail_insights_copilot.rag.sops import load_sops
+            from retail_insights_copilot.adapters.postgres import load_sops   # pgvector knowledge base
             print("\nSOP knowledge base (chunk + embed)")
             kb = load_sops(conn)
             conn.commit()

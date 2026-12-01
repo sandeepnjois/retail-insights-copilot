@@ -1,8 +1,7 @@
 """Voice: speech-to-text for the composer, text-to-speech for answers.
 
-Both go through the same OpenAI-compatible LLM gateway as everything else (models in .env):
-  STT  POST {gateway}/audio/transcriptions   grok-stt-1-0
-  TTS  POST {gateway}/audio/speech           gpt-4o-mini-tts (voice "coral")
+Both go through the speech port (ports/speech.py; `speech:` in config/infrastructure.yaml). Today: the
+OpenAI-compatible gateway's /audio/transcriptions (STT_MODEL_ID) and /audio/speech (TTS_MODEL_ID, TTS_VOICE).
 
   POST /api/voice/transcribe           multipart audio (browser records 16 kHz mono WAV) -> {text, ...}
   POST /api/voice/speak                {message_id, part} -> audio/mpeg for one part of the answer
@@ -14,16 +13,17 @@ and the script is split into parts so playback can start after the first part is
 
 from __future__ import annotations
 
+import logging
 import re
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from retail_insights_copilot.config import settings
+from retail_insights_copilot.infrastructure import infra
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
+log = logging.getLogger("voice")
 
 MAX_AUDIO_BYTES = 12 * 1024 * 1024        # ~6 min of 16 kHz mono WAV; the UI stops at 2 min
 FIRST_PART_CHARS = 200                     # short first part = fast time-to-first-audio
@@ -74,10 +74,6 @@ def split_parts(text: str) -> list[str]:
     return parts or [""]
 
 
-def _gateway_headers() -> dict:
-    return {"Authorization": f"Bearer {settings().llm_api_key}"}
-
-
 async def _require_credit(request: Request, user: dict) -> None:
     """Voice isn't priced per call (see accounts/credits.py), but it stops when the day's credits are used up."""
     if user.get("metered", True) and (await request.app.state.credits.balance(user["user_id"])).exhausted:
@@ -93,16 +89,13 @@ async def transcribe(request: Request, audio: UploadFile) -> dict:
         raise HTTPException(422, "Empty recording.")
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "Recording is too long.")
-    s = settings()
-    async with httpx.AsyncClient(timeout=60) as client:
-        r = await client.post(f"{s.llm_base_url}/audio/transcriptions", headers=_gateway_headers(),
-                              data={"model": s.stt_model},
-                              files={"file": (audio.filename or "speech.wav", data, audio.content_type or "audio/wav")})
-    if r.status_code != 200:
-        raise HTTPException(502, "Transcription failed. Please try again.")
-    body = r.json()
-    return {"text": (body.get("text") or "").strip(), "language": body.get("language"),
-            "duration": body.get("duration")}
+    try:
+        t = await infra().speech.transcribe(data, filename=audio.filename or "speech.wav",
+                                            content_type=audio.content_type or "audio/wav")
+    except Exception as e:  # noqa: BLE001 - SpeechError, or the provider being unreachable
+        log.warning("transcription failed: %s", e)
+        raise HTTPException(502, "Transcription failed. Please try again.") from e
+    return {"text": t.text, "language": t.language, "duration": t.duration}
 
 
 class SpeakRequest(BaseModel):
@@ -148,13 +141,11 @@ async def speak(request: Request, body: SpeakRequest) -> Response:
         parts = split_parts(speakable(text))
     if body.part >= len(parts):
         raise HTTPException(416, "No such part.")
-    s = settings()
-    async with httpx.AsyncClient(timeout=90) as client:
-        r = await client.post(f"{s.llm_base_url}/audio/speech", headers=_gateway_headers(),
-                              json={"model": s.tts_model, "voice": s.tts_voice, "input": parts[body.part],
-                                    "instructions": TTS_INSTRUCTIONS, "response_format": "mp3"})
-    if r.status_code != 200:
-        raise HTTPException(502, "Speech synthesis failed. Please try again.")
-    return Response(r.content, media_type="audio/mpeg",
+    try:
+        audio = await infra().speech.synthesize(parts[body.part], instructions=TTS_INSTRUCTIONS)
+    except Exception as e:  # noqa: BLE001
+        log.warning("speech synthesis failed: %s", e)
+        raise HTTPException(502, "Speech synthesis failed. Please try again.") from e
+    return Response(audio, media_type="audio/mpeg",
                     headers={"X-Voice-Parts": str(len(parts)), "Cache-Control": "private, max-age=3600",
                              "Access-Control-Expose-Headers": "X-Voice-Parts"})

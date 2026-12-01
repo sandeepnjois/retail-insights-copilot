@@ -22,9 +22,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StringConstraints
 
 from retail_insights_copilot.admin.router import Admin
-from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import aembed
-from retail_insights_copilot.mcp_servers.common import scoped_query
+from retail_insights_copilot.infrastructure import infra
+from retail_insights_copilot.llm import aembed, embedding_dimensions
 from retail_insights_copilot.security.scope import UserScope
 from retail_insights_copilot.security.sql_guard import SqlRejected, check_sql
 from retail_insights_copilot.verified.draft import draft as llm_draft
@@ -157,7 +156,8 @@ async def check(request: Request, _: Admin, query_id: str, body: CheckBody) -> d
     try:
         params = parse_params(body.parameters)
         values = resolve_values(params, body.values)
-        sql_text = check_sql(render(body.sql_template, params, values), await vq(request).allowed_tables()).sql
+        sql_text = check_sql(render(body.sql_template, params, values), await vq(request).allowed_tables(),
+                             infra().analytics).sql
     except (TemplateError, SqlRejected) as e:
         out["run_error"] = str(e)
         return out
@@ -165,12 +165,12 @@ async def check(request: Request, _: Admin, query_id: str, body: CheckBody) -> d
                       src.get("access_level") or "STORE", src.get("district_id") or "", tuple(src["data_scope"]))
     t0 = time.perf_counter()
     try:
-        cols, rows, truncated = await scoped_query(request.app.state.agent_pool, scope, sql_text, limit=TEST_ROWS)
+        res = await infra().analytics.query(scope, sql_text, limit=TEST_ROWS)
     except Exception as e:  # noqa: BLE001 - show the database error to the admin
-        out["run_error"] = getattr(getattr(e, "diag", None), "message_primary", None) or str(e)
+        out["run_error"] = str(e)
         out["sql"] = sql_text
         return out
-    out.update(sql=sql_text, values=values, columns=cols, rows=rows, truncated=truncated,
+    out.update(sql=sql_text, values=values, columns=res.columns, rows=res.rows, truncated=res.truncated,
                duration_ms=int((time.perf_counter() - t0) * 1000),
                scope={"username": src["username"], "persona": src["persona_code"], "stores": src["data_scope"]})
     return out
@@ -207,8 +207,8 @@ async def approve(request: Request, admin: Admin, query_id: str, body: ApproveBo
         vectors = await aembed(texts)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"Could not embed the questions ({type(e).__name__}); try again.") from e
-    if any(len(v) != settings().embedding_dims for v in vectors):
-        raise HTTPException(500, "Embedding size doesn't match EMBEDDING_DIMS.")
+    if any(len(v) != embedding_dimensions() for v in vectors):
+        raise HTTPException(500, "Embedding size doesn't match the configured embedding dimensions.")
     version = await vq(request).approve(q["query_id"], fields, list(zip(texts, vectors)), admin["user_id"], body.note)
     return {"version": version, "check": c.to_dict()}
 

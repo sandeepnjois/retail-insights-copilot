@@ -11,6 +11,10 @@ Tools (the LLM chooses among them):
 
 Every result carries a `citation` describing exactly what data produced it.
 
+The data lives in the analytics store (ports/analytics.py; `analytics_store:` in config/infrastructure.yaml): it
+supplies the catalog and the SQL dialect, and runs every query read-only and scoped to the caller's stores. KPI
+definitions and verified queries come from the app database.
+
 Run:  uv run python -m retail_insights_copilot.mcp_servers.tenant_data     (http://127.0.0.1:8101/mcp)
 """
 
@@ -21,10 +25,10 @@ import uuid
 from datetime import date, timedelta
 from typing import Any
 
-from retail_insights_copilot.kpis import to_psycopg
+from retail_insights_copilot import data_catalog
 from retail_insights_copilot.llm import aembed
-from retail_insights_copilot.mcp_servers.common import (Context, caller, jsonable, new_server, pools, result_title,
-                                                        scoped_query, serve, settings)
+from retail_insights_copilot.mcp_servers.common import (Context, caller, infra, jsonable, new_server, pools,
+                                                        result_title, serve, settings)
 from retail_insights_copilot.security.sql_guard import SqlRejected, check_sql
 from retail_insights_copilot.verified.repository import VerifiedQueryRepository
 from retail_insights_copilot.verified.template import (TemplateError, describe_params, parse_params, render,
@@ -43,73 +47,34 @@ mcp = new_server(
                  "writing SQL for run_sql.",
 )
 
-_catalog_cache: dict | None = None
+GUIDANCE = [
+    "Tables with store_scoped=true are filtered to the caller's stores automatically (row-level security).",
+    "GRAIN: fact_store_daily = 1 row per store per day (store totals). fact_sales_weekly and "
+    "fact_inventory_weekly = 1 row per store per SKU per week (40 SKUs). fact_sales_plan = 1 row per store "
+    "per week.",
+    "FAN-OUT TRAP: never join fact_sales_weekly / fact_inventory_weekly directly to fact_sales_plan (the plan "
+    "would be summed 40 times). Aggregate actuals to (store_id, fiscal_week) in a CTE first, or use "
+    "fact_store_daily for store totals.",
+    "For a KPI by week, prefer the run_kpi_by_week tool over hand-written SQL.",
+    "Months are fiscal (4-5-4): August = fiscal_week 27-30, September = 31-35, October = 36-39. Filter by "
+    "fiscal_week (or fact_store_daily.fiscal_month), never by calendar dates.",
+    "Top-N and bottom-N in one query: use ROW_NUMBER() OVER (...) in a CTE; if you use UNION, wrap each "
+    "SELECT that has ORDER BY/LIMIT in parentheses.",
+    "Ratios must be ratio-of-sums, e.g. SUM(transaction_count)::numeric / SUM(foot_traffic).",
+    "Out-of-stock rate = SUM(days_out_of_stock) / (COUNT(*) * 7) on fact_inventory_weekly.",
+]
 
 
-async def _catalog(ctx: Context) -> dict:
-    global _catalog_cache
-    if _catalog_cache:
-        return _catalog_cache
-    async with pools(ctx).meta.connection() as conn:
-        tables = await (await conn.execute("""
-            SELECT c.relname AS name, obj_description(c.oid, 'pg_class') AS description,
-                   c.relrowsecurity AS store_scoped
-            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'tenant' AND c.relkind = 'r' AND c.relname NOT LIKE 'sop\\_%%'
-            ORDER BY c.relname""")).fetchall()
-        cols = await (await conn.execute("""
-            SELECT c.relname AS table_name, a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type,
-                   col_description(c.oid, a.attnum) AS description, a.attnotnull AS not_null
-            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'tenant' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
-            ORDER BY c.relname, a.attnum""")).fetchall()
-        keys = await (await conn.execute("""
-            SELECT rel.relname AS table_name, con.contype AS kind, pg_get_constraintdef(con.oid) AS definition
-            FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid
-            JOIN pg_namespace n ON n.oid = rel.relnamespace
-            WHERE n.nspname = 'tenant' AND con.contype IN ('p', 'f')""")).fetchall()
-    by_table: dict[str, dict] = {t["name"]: {**t, "columns": [], "primary_key": None, "foreign_keys": []}
-                                 for t in tables}
-    for c in cols:
-        if c["table_name"] in by_table:
-            col = {"name": c["name"], "type": c["type"]}
-            if c["description"]:
-                col["description"] = c["description"]
-            by_table[c["table_name"]]["columns"].append(col)
-    for k in keys:
-        if k["table_name"] in by_table:
-            t = by_table[k["table_name"]]
-            if k["kind"] == "p":
-                t["primary_key"] = k["definition"]
-            else:
-                t["foreign_keys"].append(k["definition"])
-    _catalog_cache = {
-        "schema": "tenant",
-        "dialect": "PostgreSQL 17",
-        "data_period": DATA_PERIOD,
-        "tables": list(by_table.values()),
-        "guidance": [
-            "Tables with store_scoped=true are filtered to the caller's stores automatically (row-level security).",
-            "GRAIN: fact_store_daily = 1 row per store per day (store totals). fact_sales_weekly and "
-            "fact_inventory_weekly = 1 row per store per SKU per week (40 SKUs). fact_sales_plan = 1 row per store "
-            "per week.",
-            "FAN-OUT TRAP: never join fact_sales_weekly / fact_inventory_weekly directly to fact_sales_plan (the plan "
-            "would be summed 40 times). Aggregate actuals to (store_id, fiscal_week) in a CTE first, or use "
-            "fact_store_daily for store totals.",
-            "For a KPI by week, prefer the run_kpi_by_week tool over hand-written SQL.",
-            "Months are fiscal (4-5-4): August = fiscal_week 27-30, September = 31-35, October = 36-39. Filter by "
-            "fiscal_week (or fact_store_daily.fiscal_month), never by calendar dates.",
-            "Top-N and bottom-N in one query: use ROW_NUMBER() OVER (...) in a CTE; if you use UNION, wrap each "
-            "SELECT that has ORDER BY/LIMIT in parentheses.",
-            "Ratios must be ratio-of-sums, e.g. SUM(transaction_count)::numeric / SUM(foot_traffic).",
-            "Out-of-stock rate = SUM(days_out_of_stock) / (COUNT(*) * 7) on fact_inventory_weekly.",
-        ],
-    }
-    return _catalog_cache
+async def _catalog() -> dict:
+    """The store's catalog (tables, columns, keys, descriptions) plus the data period and SQL guidance."""
+    store = infra().analytics
+    tables = await data_catalog.tables()
+    return {"schema": store.schema, "dialect": store.dialect_label, "data_period": DATA_PERIOD,
+            "tables": tables, "guidance": GUIDANCE}
 
 
-async def _allowed_tables(ctx: Context) -> set[str]:
-    return {t["name"] for t in (await _catalog(ctx))["tables"]}
+async def _allowed_tables() -> set[str]:
+    return await data_catalog.table_names()
 
 
 @mcp.tool()
@@ -117,7 +82,7 @@ async def get_data_catalog(ctx: Context) -> dict:
     """Describe the tenant database: every table and column with its business meaning, keys and
     join paths, the data period and SQL guidance. Call this before writing SQL for run_sql."""
     await caller(ctx)
-    return await _catalog(ctx)
+    return await _catalog()
 
 
 @mcp.tool()
@@ -171,9 +136,10 @@ async def run_kpi(ctx: Context, kpi_code: str, start_date: date = date(2026, 8, 
     if start_date > end_date:
         raise ValueError("start_date must be on or before end_date.")
     params = {"start_date": start_date, "end_date": end_date}
+    store = infra().analytics
     t0 = time.perf_counter()
-    _, rows, _ = await scoped_query(pools(ctx).agent, scope, to_psycopg(d["sql_template"]), params)
-    _, rollup, _ = await scoped_query(pools(ctx).agent, scope, to_psycopg(d["rollup_sql_template"]), params)
+    rows = (await store.query(scope, d["sql_template"], params)).rows
+    rollup = (await store.query(scope, d["rollup_sql_template"], params)).rows
     ms = int((time.perf_counter() - t0) * 1000)
     field = d["evaluate_on"]
     async with pools(ctx).meta.connection() as conn:
@@ -191,7 +157,7 @@ async def run_kpi(ctx: Context, kpi_code: str, start_date: date = date(2026, 8, 
         "by_store": rows,
         "rollup_across_your_stores": roll,
         "citation": {"kind": "kpi", "kpi_code": d["kpi_code"], "title": f"{d['kpi_code']} {d['kpi_name']}",
-                     "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": to_psycopg(d["sql_template"]),
+                     "tables": [_qualified(t) for t in d["source_tables"]], "sql": d["sql_template"],
                      "params": {k: v.isoformat() for k, v in params.items()}, "row_count": len(rows),
                      "scope": list(scope.stores), "duration_ms": ms},
     }
@@ -232,13 +198,13 @@ async def run_kpi_by_week(ctx: Context, kpi_code: str, first_week: int = 27, las
             return "GREEN" if v >= g else "RED" if v < r else "AMBER"
         return "GREEN" if v <= g else "RED" if v > r else "AMBER"
 
-    sql_text = to_psycopg(d["sql_template"])
+    sql_text = d["sql_template"]
+    store = infra().analytics
     t0 = time.perf_counter()
     weeks = []
     for w in range(first_week, last_week + 1):
         ws = FY_START + timedelta(days=(w - 1) * 7)
-        _, rows, _ = await scoped_query(pools(ctx).agent, scope, sql_text,
-                                        {"start_date": ws, "end_date": ws + timedelta(days=6)})
+        rows = (await store.query(scope, sql_text, {"start_date": ws, "end_date": ws + timedelta(days=6)})).rows
         for r in rows:
             weeks.append({"fiscal_week": w, "week_start": ws.isoformat(), "store_id": r["store_id"],
                           "value": r.get("value"), "status": status(r["store_id"], r.get(d["evaluate_on"])),
@@ -249,38 +215,48 @@ async def run_kpi_by_week(ctx: Context, kpi_code: str, first_week: int = 27, las
         "weeks": weeks,
         "citation": {"kind": "kpi", "kpi_code": d["kpi_code"],
                      "title": f"{d['kpi_code']} {d['kpi_name']} by fiscal week (wk {first_week}-{last_week})",
-                     "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": sql_text,
+                     "tables": [_qualified(t) for t in d["source_tables"]], "sql": sql_text,
                      "params": {"weeks": f"{first_week}-{last_week}"}, "row_count": len(weeks),
                      "scope": list(scope.stores), "duration_ms": ms},
     }
 
 
+def _qualified(table: str) -> str:
+    schema = infra().analytics.schema
+    return f"{schema}.{table}" if schema else table
+
+
+async def _run(scope, sql_text: str, what: str, hint: str = ""):
+    """Run agent / verified SQL; database errors go back to the LLM so it can correct itself."""
+    store = infra().analytics
+    try:
+        return await store.query(scope, sql_text, limit=settings().sql_row_limit)
+    except Exception as e:  # noqa: BLE001 - QueryError carries the database's message; anything else, its text
+        raise ValueError(f"{what} failed in {store.dialect_label}: {e}{hint}") from e
+
+
 @mcp.tool()
 async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
-    """Run ONE read-only PostgreSQL SELECT against the tenant schema and return the rows.
+    """Run ONE read-only SELECT (in the SQL dialect get_data_catalog names) and return the rows.
 
     Row-level security limits results to the caller's stores automatically, so you do not need to
     filter by store unless the question asks for specific stores. Results are capped (see row_limit).
     If the query is rejected or fails, read the error, fix the SQL and try again.
 
     Args:
-        sql: A single SELECT (CTEs allowed). Tables from get_data_catalog; unqualified or tenant.<table>.
+        sql: A single SELECT (CTEs allowed). Tables from get_data_catalog, unqualified.
         purpose: A short title for the result, written as a noun phrase, e.g. 'Weekly units sold and
             returned, SKU FW-1001 (weeks 27-39)'. Shown to the user above the data, so not a command
             such as 'Find ...'.
     """
     scope = await caller(ctx)
     try:
-        checked = check_sql(sql, await _allowed_tables(ctx))
+        checked = check_sql(sql, await _allowed_tables(), infra().analytics)
     except SqlRejected as e:
         raise ValueError(f"Query rejected: {e}") from e
     t0 = time.perf_counter()
-    try:
-        cols, rows, truncated = await scoped_query(pools(ctx).agent, scope, checked.sql,
-                                                   limit=settings().sql_row_limit)
-    except Exception as e:  # noqa: BLE001 - surface DB errors to the LLM so it can self-correct
-        msg = getattr(getattr(e, "diag", None), "message_primary", None) or str(e)
-        raise ValueError(f"Query failed in PostgreSQL: {msg}") from e
+    res = await _run(scope, checked.sql, "Query")
+    cols, rows, truncated = res.columns, res.rows, res.truncated
     ms = int((time.perf_counter() - t0) * 1000)
     return {
         "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
@@ -340,18 +316,14 @@ async def run_verified_query(ctx: Context, query_id: str, parameters: dict[str, 
     params = parse_params(q["parameters"])
     try:
         values = resolve_values(params, parameters)
-        checked = check_sql(render(q["sql_template"], params, values), await _allowed_tables(ctx))
+        checked = check_sql(render(q["sql_template"], params, values), await _allowed_tables(), infra().analytics)
     except TemplateError as e:
         raise ValueError(f"{e} Parameters: {describe_params(params)}") from e
     except SqlRejected as e:
         raise ValueError(f"Verified query rejected by the SQL guard: {e}") from e
     t0 = time.perf_counter()
-    try:
-        cols, rows, truncated = await scoped_query(pools(ctx).agent, scope, checked.sql,
-                                                   limit=settings().sql_row_limit)
-    except Exception as e:  # noqa: BLE001
-        msg = getattr(getattr(e, "diag", None), "message_primary", None) or str(e)
-        raise ValueError(f"Verified query failed in PostgreSQL: {msg}. Write the SQL with run_sql instead.") from e
+    res = await _run(scope, checked.sql, "Verified query", ". Write the SQL with run_sql instead.")
+    cols, rows, truncated = res.columns, res.rows, res.truncated
     ms = int((time.perf_counter() - t0) * 1000)
     shown = ", ".join(f"{k} {', '.join(map(str, v)) if isinstance(v, list) else v}" for k, v in values.items())
     return {

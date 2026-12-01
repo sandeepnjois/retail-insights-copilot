@@ -2,15 +2,14 @@
 
 Each server gets:
   * tracing: every tool call is an `mcp.<tool>` span in the caller's trace (context from `_meta`)
-  * two Postgres pools - `meta` (admin: reads app.* metadata such as KPI definitions and
-    entitlements) and `agent` (copilot_agent_ro: executes queries under RLS)
+  * `meta`: the app database pool (KPI definitions, entitlements, uploads metadata)
   * the caller's UserScope, resolved from trusted headers on every tool call
-  * `scoped_query`: runs SQL in a READ ONLY transaction with the user's scope SET LOCAL
+Data access goes through the ports: infra().analytics (the client's data, row-scoped to the caller) and
+infra().knowledge (SOPs), whichever adapters config/infrastructure.yaml selects.
 """
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import json
 import decimal
@@ -24,12 +23,11 @@ from typing import Any
 
 import uvicorn
 from mcp.server.fastmcp import Context, FastMCP
-from pgvector.psycopg import register_vector_async
 from psycopg_pool import AsyncConnectionPool
 
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.config import settings
-from retail_insights_copilot.db import open_pool
+from retail_insights_copilot.infrastructure import infra
 from retail_insights_copilot.security.scope import (HDR_PERSONA, HDR_USER, InternalAuthMiddleware, UserScope,
                                                     resolve_scope)
 
@@ -52,25 +50,14 @@ def result_title(purpose: str) -> str:
 @dataclass
 class Pools:
     meta: AsyncConnectionPool
-    agent: AsyncConnectionPool
 
 
-_POOLS: dict[str, Pools] = {}
-_POOL_LOCK = asyncio.Lock()
-
-
-def make_lifespan(app_name: str, vector: bool = False):
-    """In stateless HTTP mode FastMCP enters the lifespan once per request, so the pools are
-    process-wide singletons created on first use (not per request)."""
+def make_lifespan():
+    """In stateless HTTP mode FastMCP enters the lifespan once per request; the pool is the process-wide one from
+    the composition root (opened on first use, not per request)."""
     @asynccontextmanager
     async def lifespan(_server: FastMCP):
-        async with _POOL_LOCK:
-            if app_name not in _POOLS:
-                meta = await open_pool("admin", f"{app_name}-meta", max_size=4)
-                agent = await open_pool("agent", f"{app_name}-agent", max_size=8,
-                                        configure=register_vector_async if vector else None)
-                _POOLS[app_name] = Pools(meta, agent)
-        yield _POOLS[app_name]
+        yield Pools(await infra().app_db())
     return lifespan
 
 
@@ -106,27 +93,9 @@ def jsonable(v: Any) -> Any:
     return v
 
 
-async def scoped_query(pool: AsyncConnectionPool, scope: UserScope, sql_text: str,
-                       params: dict | None = None, limit: int | None = None) -> tuple[list[str], list[dict], bool]:
-    """Execute under RLS. Returns (columns, rows, truncated)."""
-    async with pool.connection() as conn:
-        async with conn.transaction():
-            await conn.execute("SET TRANSACTION READ ONLY")
-            await conn.execute(
-                "SELECT set_config('app.allowed_stores', %s, true), set_config('app.access_level', %s, true),"
-                " set_config('app.persona', %s, true), set_config('search_path', 'tenant, public', true)",
-                (",".join(scope.stores), scope.access_level, scope.persona))
-            cur = await conn.execute(sql_text, params) if params is not None else await conn.execute(sql_text)
-            cols = [d.name for d in cur.description or []]
-            rows = await (cur.fetchmany(limit + 1) if limit else cur.fetchall())
-    truncated = bool(limit and len(rows) > limit)
-    rows = rows[:limit] if limit else rows
-    return cols, [jsonable(dict(r)) for r in rows], truncated
-
-
 def serve(mcp: FastMCP, port: int) -> None:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=f"[{mcp.name}] %(levelname)s %(message)s")
-    obs.init_tracing(f"mcp-{mcp.name}")
+    infra().start(f"mcp-{mcp.name}")
     app = InternalAuthMiddleware(mcp.streamable_http_app())
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
@@ -160,10 +129,10 @@ class TracedFastMCP(FastMCP):
             return result
 
 
-def new_server(name: str, instructions: str, vector: bool = False) -> FastMCP:
-    return TracedFastMCP(name, instructions=instructions, lifespan=make_lifespan(name, vector),
+def new_server(name: str, instructions: str) -> FastMCP:
+    return TracedFastMCP(name, instructions=instructions, lifespan=make_lifespan(),
                    stateless_http=True, json_response=True, log_level="WARNING",
                    host="127.0.0.1", port=0)
 
 
-__all__ = ["Context", "Pools", "caller", "jsonable", "new_server", "pools", "scoped_query", "serve", "settings"]
+__all__ = ["Context", "Pools", "caller", "infra", "jsonable", "new_server", "pools", "serve", "settings"]

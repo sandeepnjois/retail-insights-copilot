@@ -1,4 +1,8 @@
-"""All runtime settings, read once from the environment / repo-root .env."""
+"""All runtime settings, read once from the environment / repo-root .env.
+
+Which adapter serves each port, and its connection options, is config/infrastructure.yaml (infrastructure.py); the
+connection fields below remain for the provisioning scripts and eval tooling.
+"""
 
 from __future__ import annotations
 
@@ -127,14 +131,6 @@ class Settings:
                 "sop_advisor": f"http://127.0.0.1:{self.a2a_sop_port}",
                 "document_analyst": f"http://127.0.0.1:{self.a2a_doc_port}",
                 "viz_designer": f"http://127.0.0.1:{self.a2a_viz_port}"}
-
-    def pg_conninfo(self, role: str = "admin", app: str = "retail-insights-copilot") -> str:
-        from psycopg.conninfo import make_conninfo
-
-        user, pw = ((self.pg_user, self.pg_password) if role == "admin"
-                    else (self.pg_agent_user, self.pg_agent_password))
-        return make_conninfo(host=self.pg_host, port=self.pg_port, dbname=self.pg_db,
-                             user=user, password=pw, application_name=app)
 
 
 @lru_cache

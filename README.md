@@ -47,6 +47,7 @@ These give the assistant something real to find.
 ```
 retail-insights-copilot/
 ├── ROADMAP.md                      # vision, what's shipped, and what's next
+├── config/infrastructure.yaml      # which adapter serves each port (database, cache, LLM, ...) - see Architecture
 ├── data/
 │   ├── data_dictionary.md          # ERD, grains, columns, reconciliation rules, RLS model
 │   ├── structured/                 # silver-layer tables (CSV)
@@ -64,28 +65,98 @@ retail-insights-copilot/
 │   ├── db/tenant/                  # 001 schema · 002 SOP knowledge base (pgvector) · 003 RLS + agent role
 │   ├── db/app/                     # 001-007 migrations + seed/personas.yaml (persona guidance, pinned KPIs)
 │   ├── scripts/                    # generate/validate data, loaders, run_backend.py, chat_cli.py
+│   ├── tests/                      # architecture rules, port contract tests, core-on-fake-adapters tests
 │   └── src/retail_insights_copilot/
+│       ├── ports/                  # interfaces the core depends on: llm, embeddings, speech, analytics,
+│       │                           #   knowledge, object_store, cache, tracing, prompts, identity
+│       ├── adapters/               # technology behind them: openai_compatible, postgres (RLS + pgvector), s3,
+│       │                           #   local_files, redis_cache, memory_cache, mlflow_*, noop, local_accounts
+│       ├── infrastructure.py       # composition root: config/infrastructure.yaml -> one adapter per port
 │       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit
-│       ├── chat/                   # service (one turn), repository (Postgres), context_cache (Redis),
+│       ├── chat/                   # service (one turn), repository (Postgres), context_cache (cache port),
 │       │                           #   answer_cache (reuse a first answer for the same question and scope)
 │       ├── copilot/                # orchestrator (LangGraph) + A2A client
 │       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst (LangGraph + MCP)
 │       ├── prompts/                # MLflow prompt registry client, generic templates, use-case profile,
-│       │                           #   session context (Redis)
+│       │                           #   session context (cache port)
 │       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search),
 │       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets)
 │       ├── security/               # service auth + user scope, SQL guard
 │       ├── admin/                  # governance API: usage dashboard, chat turns, turn + trace detail
 │       ├── verified/               # verified queries: templates + parameters, candidates, review API, LLM draft
-│       ├── uploads/                # user files: S3 storage, extraction, ingestion, DuckDB tables, REST API
-│       ├── observability.py        # MLflow tracing across API, A2A agents and MCP servers
-│       └── rag/sops.py             # SOP chunking + embedding
+│       ├── uploads/                # user files: object-store layout, extraction, ingestion, DuckDB tables, REST API
+│       ├── observability.py        # tracing API across API, A2A agents and MCP servers (tracing port)
+│       └── rag/sops.py             # SOP parsing + chunking
 ├── FE/                             # React 19 + Vite + TypeScript chat UI
 ├── eval/                           # question set + answer key, regression runner (make eval), LLM judge
 ├── infra/mlflow/                   # MLflow tracking server image (adds the Postgres driver)
 ├── scripts/                        # repo tooling: gen_db_docs.sh, erd/
 └── docker-compose.yml              # Postgres 17 + pgvector, Redis 7, MLflow 3.18, RustFS (S3-compatible)
 ```
+
+## Architecture: ports & adapters
+
+The backend is a **hexagonal (ports & adapters)** architecture. The core (agents, orchestrator, chat turns, KPIs,
+SQL guard, citations, verified queries, answer cache) depends only on **ports**: interfaces in
+[BE/src/retail_insights_copilot/ports](BE/src/retail_insights_copilot/ports). The technology behind each port is an
+**adapter**, and [config/infrastructure.yaml](config/infrastructure.yaml) picks one per port. Moving the copilot to
+another stack is a configuration change plus, at most, a new adapter; agents and core logic don't change.
+
+```
+   driving side (inbound)              THE CORE                              driven side (outbound)
+ ┌──────────────────────┐   ┌──────────────────────────────┐   ┌──────────────────────────────────────────┐
+ │ FastAPI routes (api/)│──►│ chat/  copilot/  agents/     │──►│ ports/*            (interfaces)          │
+ │ MCP servers          │   │ verified/  uploads/  prompts/│   │   ▲ implemented by                       │
+ │ A2A agent endpoints  │   │ security/  (no vendor SDKs)  │   │ adapters/*  Postgres, pgvector, Redis,   │
+ └──────────────────────┘   └──────────────────────────────┘   │  S3, OpenAI-compatible, MLflow, ...      │
+                                                               └──────────────────────────────────────────┘
+          wired by infrastructure.py (the composition root) from config/infrastructure.yaml
+```
+
+| Port (yaml key) | What the core needs | Adapters today | Next candidates |
+|---|---|---|---|
+| `llm` | chat models for the agents, one-shot completions | `openai_compatible` (gateways, OpenAI, vLLM, Ollama) | Azure OpenAI, Bedrock, Vertex, Anthropic |
+| `embeddings` | text → vectors | `openai_compatible` | Azure OpenAI, Bedrock, Vertex, Cohere |
+| `speech` | speech → text, text → speech | `openai_compatible` | Azure Speech, Google STT/TTS |
+| `analytics_store` | catalog + read-only, row-scoped SQL over the client's data | `postgres` (row-level security) | SQL Server, Oracle, Snowflake, BigQuery, Databricks, Fabric |
+| `knowledge_base` | SOP search and section reads, by persona | `pgvector` (hybrid with full-text) | Azure AI Search, OpenSearch, Pinecone, Qdrant |
+| `object_store` | user files and derived Parquet tables | `s3` (RustFS, AWS S3, MinIO, R2), `filesystem` | Azure Blob, GCS |
+| `cache` | conversation window, session context, turn locks | `redis` (Valkey, ElastiCache, Memorystore, Azure Cache), `memory` | DynamoDB, Cosmos DB |
+| `tracing` | one trace per turn across services | `mlflow`, `none` | Langfuse, Phoenix, OpenTelemetry |
+| `prompt_store` | versioned prompt templates | `mlflow`, `bundled` | Langfuse prompts, a database table |
+| `identity` | who is calling | `local_accounts` (password + session cookie) | OIDC / SAML SSO (Entra ID, Okta, Auth0), auth proxy |
+
+**How the wiring works.** [infrastructure.py](BE/src/retail_insights_copilot/infrastructure.py) is the only module
+that turns adapter names into classes. It reads the yaml (`${VAR}` / `${VAR:-default}` / `${VAR-default}` come from
+the environment, so secrets stay in `.env` or your secret store), and builds each adapter lazily on first use, once
+per process. Core code asks for a port: `infra().analytics.query(...)`, `infra().cache.get(...)`; the familiar facades
+(`llm.complete`, `llm.aembed`, `observability.span`, ...) delegate to the same ports. `GET /api/health` lists the
+adapter serving each port. Another environment = another file: `INFRASTRUCTURE_FILE=config/infrastructure.<env>.yaml`.
+
+**What each port promises** is written in its docstring and checked by a contract test suite that every adapter of
+that port must pass ([BE/tests/contracts](BE/tests/contracts)). For the analytics store that includes the security
+properties: rows of store-scoped tables are limited to the caller's stores by the store itself, writes fail, results
+are bounded, and database errors come back as messages the agent can learn from. The SQL guard parses agent SQL in
+the store's dialect and adds the store's dangerous functions to its deny list.
+
+**Adding an adapter** (e.g. SQL Server for the client's data):
+1. Subclass the port (`ports.analytics.AnalyticsStore`): set `dialect = "tsql"` and a `dialect_label`, implement
+   `catalog()`, `query()` (read-only, row scope via a security policy or `SESSION_CONTEXT`, timeout, `:name` params),
+   `data_version()`, `ping()`. Constructor keyword arguments are the yaml `options`; no I/O in the constructor.
+2. Register it in [adapters/\_\_init\_\_.py](BE/src/retail_insights_copilot/adapters/__init__.py), or ship it in your
+   own package and reference it as `adapter: your_package.module:Class`, with no change to this repository.
+3. Point the contract tests at it, then `make infra-check` (imports every adapter and pings what it can) and `make test`.
+
+**Guard rails.** [tests/test_architecture.py](BE/tests/test_architecture.py) fails the build if core code imports an
+adapter or a wrapped SDK (openai, langchain_openai, boto3, redis, mlflow, pgvector), if a port depends on anything but
+the standard library, or if a built-in adapter leaves part of its port unimplemented.
+
+**Where the boundary is today.** The **app database** (users, chats, KPI definitions, audit, verified queries, upload
+metadata) is Postgres: its repositories use Postgres SQL, `jsonb` and pgvector, and `app_database` in the yaml accepts
+only `postgres`. Any managed Postgres works (RDS / Aurora, Azure Database for PostgreSQL, Cloud SQL, AlloyDB). Store
+names on profile tiles and in the admin user list are still read from the tenant `dim_store` table through that same
+connection, and the agent runtime is LangGraph (the LLM port hands agents a LangChain chat model). Those are the next
+increments of [ROADMAP theme 12](ROADMAP.md#12-platform-agnostic-architecture-ports--adapters).
 
 ## Quick Start
 Everything is wrapped in the root [Makefile](Makefile) (`make help` lists all targets):
@@ -97,6 +168,8 @@ make up             # all backend services + UI  ->  http://localhost:5173   (Ct
 make set-password U=platform.admin   # seeded users (incl. the admin) need a password to sign in
 make share          # public link for others to try it (Cloudflare tunnel, in tmux); make share-stop
 make status         # containers, service ports, API health
+make infra-check    # which adapter serves each port (config/infrastructure.yaml), and is it reachable
+make test           # architecture rules + port contract tests
 make stop           # stop app processes        (make infra-down stops the containers)
 make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from the terminal
 ```
@@ -282,15 +355,17 @@ tool results, never from the model's memory.
 swap `current_user` for SSO/OIDC). Each service hop
 carries an internal bearer token, and the user id and persona travel as headers, never set by the LLM.
 The MCP server resolves the user's stores from `app.user_data_access` itself. Agent SQL then goes through
-four checks:
-1. A sqlglot guard: one SELECT, only tenant tables, no `set_config` or `pg_*` functions.
+four checks (the first is ours; the rest are what the `postgres` analytics-store adapter guarantees, see
+[Architecture](#architecture-ports--adapters)):
+1. A sqlglot guard, in the store's SQL dialect: one SELECT, only catalog tables, no `set_config` or `pg_*` functions.
 2. The `copilot_agent_ro` role: SELECT-only and read-only, with a statement timeout.
 3. A READ ONLY transaction with `SET LOCAL app.allowed_stores`.
 4. Postgres RLS on every store-scoped table. SOPs are also filtered by persona.
 
 **Conversation continuity** ([BE/src/retail_insights_copilot/chat/context_cache.py](BE/src/retail_insights_copilot/chat/context_cache.py)):
-- **Source of truth:** Postgres. Redis is a disposable hot window holding the last
-  `CHAT_CONTEXT_MESSAGES=5` messages, written through after each message is saved.
+- **Source of truth:** Postgres. The cache (the `cache` port: Redis locally) is a disposable hot window holding the
+  last `CHAT_CONTEXT_MESSAGES=5` messages as one JSON value (`conv:{id}:window`), written through after each
+  message is saved.
 - **Expiry:** a sliding TTL (`CHAT_CONTEXT_TTL_SECONDS=18000`, 5h) is refreshed on every read and
   write. On a miss (expired or evicted), the window is rebuilt from `app.get_thread`.
 - **Coherence:** the cache records the leaf message it ends at. If a new message's parent differs
@@ -300,7 +375,8 @@ four checks:
   A question the earlier results already answer (the highest week, a difference, the total of two results, a
   threshold already quoted) is answered from them without new agent calls. `chart_earlier_data` charts earlier
   data without querying it again. Reused sources appear under the answer marked "earlier in this chat".
-- **Concurrency:** a per-conversation Redis lock prevents two generations racing on one thread.
+- **Concurrency:** a per-conversation lock in the cache (`conv:{id}:lock`) prevents two generations racing on one
+  thread; window writes happen under it.
 - **Debug view:** `GET /api/conversations/{id}/context` shows what the next turn will see.
 
 **SSE events** (`POST /api/conversations/{id}/messages`): `turn.started` (includes the context

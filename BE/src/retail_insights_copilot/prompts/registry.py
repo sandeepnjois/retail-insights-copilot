@@ -1,22 +1,24 @@
-"""Prompt registry: every agent's system prompt is a versioned template in the MLflow Prompt Registry.
+"""Prompt registry: every agent's system prompt is a versioned template in a prompt store.
 
-    MLflow  prompts:/copilot.data_analyst@production   ← edited / versioned / promoted in the MLflow UI
+    prompt store (MLflow Prompt Registry today)   prompts:/copilot.data_analyst@production  ← edited / versioned /
+        │                                          promoted in the store's UI
         │  (cached per process for PROMPT_CACHE_SECONDS, default 60s)
         ▼
-    Prompt.render(variables)     {{variable}} placeholders filled from the session context (Redis, see
-                                 session.py) plus per-call values (today, the preloaded schema, ...)
+    Prompt.render(variables)     {{variable}} placeholders filled from the session context (see session.py) plus
+                                 per-call values (today, the preloaded schema, ...)
 
 Templates are generic: nothing about a client, an industry or a persona is written into them. Everything
 use-case specific arrives as a variable, so one set of prompts serves any use case, and a business user can
-tune the wording in MLflow without a deploy.
+tune the wording without a deploy.
 
 Names are `<PROMPT_NAMESPACE>.<prompt>` (default namespace `copilot`), resolved through the alias in
-PROMPT_ALIAS (default `production`). To publish an edit: save a new version in the MLflow UI, then move the
-`production` alias to it. Set PROMPT_ALIAS=latest to serve every new version as soon as it is saved.
+PROMPT_ALIAS (default `production`). The store is an adapter (ports/prompts.py; `prompt_store:` in
+config/infrastructure.yaml). With MLflow: save a new version in the MLflow UI, then move the `production` alias to
+it; PROMPT_ALIAS=latest serves every new version as soon as it is saved.
 
 Fallback: the generic defaults in `prompts/templates/*.md` (the same text `make prompts` registers). They
-are used when MLflow is unreachable or a prompt hasn't been registered yet, so the app never stops answering
-because of the registry; the trace records `source: bundled` when that happens. If MLflow fails after a
+are used when the store is unreachable or a prompt hasn't been registered yet, so the app never stops answering
+because of the registry; the trace records `source: bundled` when that happens. If the store fails after a
 prompt was loaded, the last version fetched keeps being served.
 """
 
@@ -27,19 +29,19 @@ import logging
 import re
 import threading
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from retail_insights_copilot.config import settings
+from retail_insights_copilot.ports.prompts import PromptStore
 
 log = logging.getLogger("prompts")
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 _VAR = re.compile(r"\{\{\s*([A-Za-z_][\w]*)\s*\}\}")
-_RETRY_AFTER_SECONDS = 30          # after MLflow is found down, don't probe it again for this long
+_RETRY_AFTER_SECONDS = 30          # a prompt the store didn't have is asked for again after this long
 _reported_missing: set[tuple[str, str, str]] = set()
 
 
@@ -78,8 +80,8 @@ class Prompt:
     name: str                 # logical name: data_analyst
     full_name: str            # registry name: copilot.data_analyst
     template: str
-    version: str              # MLflow version number, or "bundled"
-    source: str               # mlflow | bundled
+    version: str              # the store's version id, or "bundled"
+    source: str               # the store (e.g. mlflow) | bundled
     alias: str = ""
 
     @property
@@ -99,13 +101,11 @@ class Prompt:
 
 @dataclass
 class PromptRegistry:
-    tracking_uri: str
+    store: PromptStore
     namespace: str = "copilot"
     alias: str = "production"
     cache_seconds: float = 60
     _cache: dict[str, tuple[float, Prompt]] = field(default_factory=dict)
-    _down_until: float = 0.0
-    _warned: set[str] = field(default_factory=set)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def full_name(self, name: str) -> str:
@@ -119,8 +119,8 @@ class PromptRegistry:
         if hit and hit[0] > now:
             return hit[1]
         fresh = self._fetch(name)
-        if fresh is None:                                   # MLflow down or prompt not registered
-            stale = hit[1] if hit and hit[1].source == "mlflow" else None
+        if fresh is None:                                   # store down or prompt not registered
+            stale = hit[1] if hit and hit[1].source != "bundled" else None
             fresh = stale or self._bundled(name)
             ttl = self.cache_seconds if stale else min(self.cache_seconds, _RETRY_AFTER_SECONDS)
         else:
@@ -130,7 +130,7 @@ class PromptRegistry:
         return fresh
 
     async def aget(self, name: str) -> Prompt:
-        """Async callers: a cache hit is instant; a refresh runs the (blocking) MLflow client in a thread."""
+        """Async callers: a cache hit is instant; a refresh runs the (blocking) store client in a thread."""
         hit = self._cache.get(name)
         if hit and hit[0] > time.monotonic():
             return hit[1]
@@ -147,50 +147,23 @@ class PromptRegistry:
         return Prompt(name=name, full_name=self.full_name(name), template=bundled_template(name),
                       version="bundled", source="bundled")
 
-    def _reachable(self) -> bool:
-        if not self.tracking_uri or time.monotonic() < self._down_until:
-            return False
-        try:   # the MLflow client retries for minutes against a server that is down: probe first
-            urllib.request.urlopen(f"{self.tracking_uri.rstrip('/')}/health", timeout=2)
-            return True
-        except Exception as e:  # noqa: BLE001
-            self._down_until = time.monotonic() + _RETRY_AFTER_SECONDS
-            log.warning("prompt registry unreachable at %s (%s); serving cached / bundled prompts",
-                        self.tracking_uri, e)
-            return False
-
     def _fetch(self, name: str) -> Prompt | None:
-        if not self._reachable():
-            return None
         full = self.full_name(name)
         try:
-            pv = client(self.tracking_uri).load_prompt(f"prompts:/{full}@{self.alias}", allow_missing=True)
-        except Exception as e:  # noqa: BLE001 - an alias that doesn't exist raises on some versions
-            pv, err = None, e
-        else:
-            err = None
-        if pv is None:
-            if full not in self._warned:
-                self._warned.add(full)
-                log.warning("prompt %s@%s not in the registry (%s); using the bundled default. Run `make prompts`.",
-                            full, self.alias, err or "not found")
+            stored = self.store.get(full, self.alias)
+        except Exception as e:  # noqa: BLE001 - the contract says stores never raise; don't trust it with a turn
+            log.warning("prompt store failed for %s@%s: %s", full, self.alias, e)
+            stored = None
+        if stored is None:
             return None
-        if not isinstance(pv.template, str):
-            log.warning("prompt %s v%s is a chat prompt; only text prompts are supported", full, pv.version)
-            return None
-        return Prompt(name=name, full_name=full, template=pv.template, version=str(pv.version), source="mlflow",
-                      alias=self.alias)
-
-
-@lru_cache
-def client(tracking_uri: str):
-    from mlflow import MlflowClient
-
-    return MlflowClient(tracking_uri=tracking_uri)
+        return Prompt(name=name, full_name=full, template=stored.template, version=stored.version,
+                      source=self.store.source, alias=self.alias)
 
 
 @lru_cache
 def registry() -> PromptRegistry:
+    from retail_insights_copilot.infrastructure import infra
+
     s = settings()
-    return PromptRegistry(tracking_uri=s.mlflow_tracking_uri, namespace=s.prompt_namespace, alias=s.prompt_alias,
+    return PromptRegistry(store=infra().prompts, namespace=s.prompt_namespace, alias=s.prompt_alias,
                           cache_seconds=s.prompt_cache_seconds)

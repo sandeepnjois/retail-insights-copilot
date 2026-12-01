@@ -227,8 +227,7 @@ async def query_tables(ctx: Context, sql: str, purpose: str) -> dict:
         checked = check_duckdb_sql(sql, set(tables))
     except SqlRejected as e:
         raise ValueError(f"Query rejected: {e}") from e
-    paths = {name: str(await asyncio.to_thread(storage.cached_path, tables[name][1]["storage_key"]))
-             for name in checked.tables}
+    paths = {name: str(await storage.cached_path(tables[name][1]["storage_key"])) for name in checked.tables}
     t0 = time.perf_counter()
     try:
         cols, rows, truncated = await asyncio.to_thread(run_query, paths, checked.sql, settings().sql_row_limit)

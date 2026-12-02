@@ -7,6 +7,8 @@ import { ChatFiles } from './ChatFiles'
 import { Composer } from './Composer'
 import { refillTime } from './Credits'
 import { AssistantMessage, UserMessage } from './MessageItem'
+import { VoiceFloater } from './VoiceFloater'
+import { SpeechFeed, type LiveVoiceCall } from '../liveVoice'
 import { Welcome } from './Welcome'
 import { WorkingIndicator } from './WorkingIndicator'
 
@@ -26,6 +28,7 @@ interface LiveTurn {
 }
 
 const PAGE = 20
+const textOf = (m: Message) => m.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n\n')
 
 export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity, pick, onFilesChanged, onChatFiles, onCredits }: {
   me: Me
@@ -61,6 +64,11 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   const keepOffset = useRef<number | null>(null)
   const justCreated = useRef<string | null>(null)
   const runningCid = useRef<string | null>(null)     // the conversation whose turn is streaming (for Stop)
+  // Voice mode: what the user says is sent like typed text; every answer is read aloud while the call is on
+  const [voiceOpen, setVoiceOpen] = useState(false)
+  const voiceCall = useRef<LiveVoiceCall | null>(null)
+  const heard = useRef<string | null>(null)           // the latest thing said, waiting for the current turn to end
+  const [heardTick, setHeardTick] = useState(0)
 
   // Load the newest page when switching conversations (skip for a chat we just created)
   useEffect(() => {
@@ -211,6 +219,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
 
     let cid = conversationId
     let userMsg = temp                     // replaced by the persisted message on turn.started
+    const voice = new SpeechFeed(() => voiceCall.current)    // reads the answer aloud when voice mode is on
+    let draft = ''
     try {
       if (!cid) {
         const c = await api.createConversation()
@@ -241,17 +251,27 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                                   sources: [...l.sources, ...((data.sources ?? []) as CitationBlock[])
                                     .filter((c) => !l.sources.some((x) => x.id === c.id))] })
             break
+          case 'diagnosis': {       // a driver-tree walk: drawn as soon as the Diagnostic Analyst returns it
+            const src = data.source as CitationBlock
+            setLive((l) => l && { ...l, sources: [...l.sources.filter((x) => x.id !== src.id), src] })
+            break
+          }
           case 'file':
             setLive((l) => l && { ...l, files: [...l.files, { type: 'file', ...data.file } as FileBlock] })
             onFilesChanged?.()
             break
           case 'answer.delta':
+            draft += data.text
+            voice.push(draft)
             setLive((l) => l && { ...l, draft: l.draft + data.text })
             break
           case 'answer.reset':
+            draft = ''
+            voice.reset()
             setLive((l) => l && { ...l, draft: '' })
             break
           case 'answer.completed':
+            voice.finish(draft || textOf(data.message as Message))
             setMessages((m) => [...m, userMsg, data.message])
             setLive(null)
             setSuggesting(true)
@@ -280,6 +300,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             onCredits?.(data as Credits)
             break
           case 'error':
+            voice.say(data.message)
             setLive((l) => l && { ...l, running: false, error: data.message })
             break
         }
@@ -291,6 +312,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
         : e instanceof ApiError && e.status === 402 ? e.message
         : `Couldn't send: ${(e as Error).message}`
       if (e instanceof ApiError && e.status === 402) api.credits().then((c) => onCredits?.(c)).catch(() => {})
+      voice.say(msg)
       setLive((l) => l && { ...l, running: false, error: msg })
       if (e instanceof ApiError && attachmentIds.length) setPending(keep)     // rejected: keep the files for a retry
     } finally {
@@ -319,6 +341,23 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
 
   const empty = !conversationId && !live
   const isFileDrag = (e: React.DragEvent) => e.dataTransfer.types.includes('Files')
+  // Voice mode: something said while an answer is still coming stops that answer (like pressing Stop) and is
+  // sent once the stopped turn is saved; otherwise it is sent at once
+  const onUtterance = (text: string) => {
+    heard.current = text
+    setHeardTick((n) => n + 1)
+    if (live?.running && !live.error) stop()
+  }
+  useEffect(() => {
+    if (!heard.current || live?.running) return
+    const text = heard.current
+    heard.current = null
+    send(text)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heardTick, live?.running])
+  const endVoice = () => setVoiceOpen(false)
+  const voiceDetail = live?.steps.filter((s) => s.status === 'running' && s.label).at(-1)?.label
+
   return (
     <main className={`chat ${dragging ? 'is-dragging' : ''}`}
           onDragOver={(e) => { if (isFileDrag(e)) { e.preventDefault(); setDragging(true) } }}
@@ -375,6 +414,9 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
 
       <div className="composer-wrap">
         <Composer onSend={send} disabled={!!live?.running} attachments={pending}
+                  onLiveVoice={() => setVoiceOpen((o) => !o)} liveOn={voiceOpen}
+                  liveFloater={<VoiceFloater callRef={voiceCall} conversationId={conversationId} busy={!!live?.running && !live.error}
+                                             detail={voiceDetail} onUtterance={onUtterance} onEnded={endVoice} />}
                   onStop={live?.running && !live.error ? stop : undefined} stopping={!!live?.stopping}
                   locked={me.credits.exhausted ? `You've used today's credits. They refill at ${refillTime(me.credits)}.` : null} onAttach={addFiles} onRemoveAttachment={removePending}
                   completer={completer} fill={fill}

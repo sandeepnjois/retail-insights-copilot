@@ -4,6 +4,7 @@
   uv run python scripts/register_prompts.py --update     # also add the repo template as a NEW version where it differs
   uv run python scripts/register_prompts.py --update --promote   # ... and move the serving alias to it
   uv run python scripts/register_prompts.py --check      # report only, change nothing
+  uv run python scripts/register_prompts.py --update --promote --only diagnostic_analyst   # just these prompts
 
 Safe to re-run. Edits made in the MLflow UI are never overwritten: a prompt that already exists only gets a
 new version with --update, and the alias the app serves (PROMPT_ALIAS, default `production`) only moves with
@@ -36,6 +37,8 @@ PURPOSE = {
     "chat_title": "Short title for a new chat",
     "scenario_analyst": "Scenario Analyst agent: forecasts and what-if scenarios with the registered predictive models",
     "orchestrator_models": "Orchestrator: section added when the user's persona has predictive models (forecasts, what-ifs)",
+    "diagnostic_analyst": "Diagnostic Analyst agent: why-questions answered by walking the KPI driver trees",
+    "orchestrator_diagnostics": "Orchestrator: section added when the user's persona has KPI driver trees (why-questions)",
     "verified_query_draft": "Admin review: draft a verified query (name, questions, parameterised SQL) from agent SQL (JSON output)",
 }
 
@@ -45,6 +48,7 @@ def main() -> int:
     ap.add_argument("--update", action="store_true", help="add the repo template as a new version where it differs")
     ap.add_argument("--promote", action="store_true", help="with --update: move the serving alias to the new version")
     ap.add_argument("--check", action="store_true", help="report only")
+    ap.add_argument("--only", nargs="+", metavar="NAME", help="limit to these prompts (template names, no namespace)")
     args = ap.parse_args()
 
     s = settings()
@@ -59,7 +63,14 @@ def main() -> int:
         return 1
     c = client(uri)
     print(f"Prompt registry {uri}  namespace={ns}  serving alias=@{alias}\n")
-    for name in bundled_names():
+    names = bundled_names()
+    if args.only:
+        unknown = sorted(set(args.only) - set(names))
+        if unknown:
+            print(f"Unknown prompt(s): {', '.join(unknown)}. Templates: {', '.join(names)}")
+            return 2
+        names = [n for n in names if n in args.only]
+    for name in names:
         full = f"{ns}.{name}" if ns else name
         template = bundled_template(name)
         latest = c.load_prompt(f"prompts:/{full}@latest", allow_missing=True)

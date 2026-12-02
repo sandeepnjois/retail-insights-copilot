@@ -6,6 +6,7 @@ import { formatBytes } from '../files'
 import { FileChip } from './FileChip'
 import { HistoryActivity, LiveActivity } from './AgentActivity'
 import { Chart } from './Chart'
+import { DiagnosisCard } from './Diagnosis'
 import { CheckIcon, CopyIcon, SpeakerIcon, StopIcon, ThumbDownIcon, ThumbUpIcon } from './Icons'
 import { recording, speaker } from '../voice'
 import { Markdown } from './Markdown'
@@ -106,6 +107,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
             {citations.length > 0 && ' The sources found so far are below.'}</div>
         )}
         {live?.running && text && <span className="caret" />}
+        {citations.filter((c) => c.kind === 'diagnosis' && c.tree).map((c) => <DiagnosisCard key={c.id} source={c} />)}
         {charts.map((c) => <Chart key={c.id} chart={c} sources={citations.filter((s) => c.source_ids?.includes(s.id ?? ''))} />)}
         <OutputCards files={files} />
         {!live && (

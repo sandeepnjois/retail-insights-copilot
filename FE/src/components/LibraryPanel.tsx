@@ -129,8 +129,9 @@ export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
                         {f.status !== 'failed' && (
                           <button type="button" onClick={() => onUse(f)}><PlusIcon size={13} />Use in this chat</button>
                         )}
-                        <button type="button" onClick={() => downloadUpload(f).catch(() => setError('Download failed.'))}>
-                          <DownloadIcon size={13} />Download
+                        <button type="button" className="icon-only" title="Download" aria-label={`Download ${f.filename}`}
+                                onClick={() => downloadUpload(f).catch(() => setError('Download failed.'))}>
+                          <DownloadIcon size={14} />
                         </button>
                         {confirm === f.upload_id ? (
                           <span className="lib-confirm">
@@ -139,7 +140,8 @@ export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
                             <button type="button" onClick={() => setConfirm(null)}>Cancel</button>
                           </span>
                         ) : (
-                          <button type="button" className="danger" onClick={() => setConfirm(f.upload_id)}><TrashIcon size={13} />Delete</button>
+                          <button type="button" className="danger icon-only" title="Delete" aria-label={`Delete ${f.filename}`}
+                                  onClick={() => setConfirm(f.upload_id)}><TrashIcon size={14} /></button>
                         )}
                       </div>
                     </div>

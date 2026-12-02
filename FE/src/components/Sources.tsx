@@ -29,6 +29,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
   const files = [...new Set(shown.flatMap((c) => (c.kind === 'doc' ? [c.filename] : c.kind === 'doc_sql' ? c.files ?? [] : [])))]
   const verified = shown.filter((c) => c.verified).length
   const models = [...new Set(shown.filter((c) => c.kind === 'model').map((c) => c.model_name ?? c.model_key ?? 'model'))]
+  const trees = shown.filter((c) => c.kind === 'diagnosis').length
 
   const resultActions = (c: CitationBlock, id: string) => c.result && (
     <>
@@ -57,6 +58,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
         {sops.length > 0 && <span className="pill pill-sop">{sops.join(', ')}</span>}
         {files.length > 0 && <span className="pill pill-doc" title={files.join(', ')}>{files.length} file{files.length > 1 ? 's' : ''}</span>}
         {models.length > 0 && <span className="pill pill-model" title={`Estimates from ${models.join(', ')}: predictions, not actuals`}>{models.length === 1 ? 'model estimate' : `${models.length} models`}</span>}
+        {trees > 0 && <span className="pill pill-data" title="Explained by walking the organisation's KPI driver tree">driver tree</span>}
         {verified > 0 && <span className="pill pill-verified" title="Answered with known-good SQL approved by your organisation">✓ verified{verified > 1 ? ` ×${verified}` : ''}</span>}
         <span className="chev">{open ? '▾' : '▸'}</span>
       </button>
@@ -117,7 +119,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
                       {c.row_count != null && <span className="muted small">{c.row_count} rows</span>}
                       {c.scope?.length ? <span className="muted small">scope {c.scope.join(', ')}</span> : null}
                     </div>
-                    {c.sql && <details><summary>{c.kind === 'kpi' ? 'Governed KPI SQL' : c.verified ? `Verified query SQL · ${c.verified.name}` : c.kind === 'doc_sql' ? 'Generated SQL (DuckDB, over your file)' : 'Generated SQL'}</summary><SqlBlock sql={c.sql} /></details>}
+                    {c.sql && <details><summary>{c.kind === 'diagnosis' ? `Driver-tree queries · governed, ${c.queries?.length ?? 1} run (first shown)` : c.kind === 'driver_segments' ? 'Driver-tree query · governed' : c.kind === 'kpi' ? 'Governed KPI SQL' : c.verified ? `Verified query SQL · ${c.verified.name}` : c.kind === 'doc_sql' ? 'Generated SQL (DuckDB, over your file)' : 'Generated SQL'}</summary><SqlBlock sql={c.sql} /></details>}
                     {resultActions(c, id)}
                   </>
                 )}

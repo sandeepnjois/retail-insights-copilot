@@ -323,6 +323,12 @@ def model_list(models: list[dict]) -> str:
     return "\n".join(f"  - {m['name']} ({m['kind']}): {first_sentence(m.get('description') or '')}" for m in models)
 
 
+def tree_list(trees: list[dict]) -> str:
+    """{{tree_list}}: the driver trees this user may use (from the admin's driver-tree registry)."""
+    return "\n".join(f"  - {t['name']}" + (f" (KPIs {', '.join(t['kpi_codes'])})" if t.get("kpi_codes") else "")
+                     + f": {first_sentence(t.get('description') or '')}" for t in trees)
+
+
 def first_sentence(text: str) -> str:
     text = " ".join(text.split())
     i = text.find(". ")
@@ -330,11 +336,14 @@ def first_sentence(text: str) -> str:
 
 
 class Copilot:
-    def __init__(self, directory: AgentDirectory, redis=None, models: ModelLookup | None = None):
+    def __init__(self, directory: AgentDirectory, redis=None, models: ModelLookup | None = None,
+                 trees: ModelLookup | None = None):
         self.directory = directory
         self.redis = redis            # stages this turn's sources for the Report Builder (they aren't saved yet)
         # (user_id, persona) -> enabled models granted to the persona; the Scenario Analyst is offered only if any
         self.models = models
+        # (user_id, persona) -> enabled driver trees granted to the persona; the Diagnostic Analyst only if any
+        self.trees = trees
 
     async def run(self, *, session: dict, history: list[dict], question: str, user: dict,
                   conversation_id: str, message_id: str, emit: Emit,
@@ -361,7 +370,14 @@ class Copilot:
                 models = await self.models(user["user_id"], user["persona"])
             except Exception:  # noqa: BLE001 - without the registry the copilot answers without models
                 log.exception("model registry unavailable")
-        prefix = {"data_analyst": "D", "sop_advisor": "S", "document_analyst": "U", "scenario_analyst": "M"}
+        trees: list[dict] = []
+        if self.trees and any(a.key == "diagnostic_analyst" for a in agents):
+            try:
+                trees = await self.trees(user["user_id"], user["persona"])
+            except Exception:  # noqa: BLE001 - without the registry, why-questions go to the Data Analyst
+                log.exception("driver-tree registry unavailable")
+        prefix = {"data_analyst": "D", "sop_advisor": "S", "document_analyst": "U", "scenario_analyst": "M",
+                  "diagnostic_analyst": "D"}
 
         def make_tool(agent: RemoteAgent) -> StructuredTool:
             async def ask(request: str) -> str:
@@ -426,11 +442,15 @@ class Copilot:
                                           "source_ids": [c["id"] for c in found], "duration_ms": ms})
                 if reply.state != "completed":
                     return f"{agent.card.name} could not complete the request ({reply.state}): {reply.text}"
-                chartable = [c for c in found if has_measure(c)]
+                for c in found:          # a driver-tree diagnosis: the live view draws the tree before the answer ends
+                    if c.get("kind") == "diagnosis":
+                        await emit("diagnosis", {"source": c})
+                chartable = [c for c in found if has_measure(c) and c.get("kind") != "diagnosis"]
                 if viz_agent and chartable and len(viz_jobs) < 2:
                     viz_jobs.append(asyncio.create_task(run_viz(viz_agent, request, chartable, reply.text)))
                 sources = "\n".join(describe(c) for c in found) or "(no sources)"
-                carded = [c["id"] for c in found if len((c.get("result") or {}).get("rows") or []) >= 2]
+                carded = [c["id"] for c in found if len((c.get("result") or {}).get("rows") or []) >= 2
+                          and c.get("kind") != "diagnosis"]
                 note = (f"\n\nNOTE: the results you cite among {', '.join(carded)} are shown to the user as data cards "
                         f"under your answer (at most {MAX_DATA_CARDS}, in the order you cite them; the rest stay in the "
                         "sources list). Do not list those rows or repeat their values in your text; summarise the "
@@ -441,6 +461,11 @@ class Copilot:
                     note += (f"\n\nNOTE: {', '.join(estimates)} are MODEL ESTIMATES, not actuals. Say \"the model "
                              "estimates\", give the range it returned for the headline number, and keep its caveats "
                              "(how strong the evidence is, any warning) without turning them into a verdict.")
+                trees_found = [c["id"] for c in found if c.get("kind") == "diagnosis"]
+                if trees_found:
+                    note += (f"\n\nNOTE: {', '.join(trees_found)} is a driver-tree diagnosis; the user sees the walked "
+                             "tree as an interactive diagram under your answer. Cite it for the path and the root "
+                             "causes; don't redraw the tree or list its nodes.")
                 return (f"{agent.card.name} findings:\n{reply.text}\n\nSources you may cite (keep the ids in "
                         f"your answer, e.g. [{found[0]['id'] if found else 'D1'}]):\n{sources}{note}")
 
@@ -602,7 +627,7 @@ class Copilot:
         # The Scenario Analyst only when the user's persona has an enabled model (admin's model registry).
         tools = [make_tool(a) for a in agents
                  if a.key not in ("viz_designer", "report_builder") and (a.key != "document_analyst" or documents)
-                 and (a.key != "scenario_analyst" or models)]
+                 and (a.key != "scenario_analyst" or models) and (a.key != "diagnostic_analyst" or trees)]
         if report_agent:
             tools.append(StructuredTool.from_function(
                 coroutine=create_output, name="create_output", args_schema=OutputInput,
@@ -628,6 +653,11 @@ class Copilot:
             system += "\n\n" + models_prompt.render({**variables, "model_list": model_list(models)})
             own_prompts.append(models_prompt.ref)
             obs.annotate({"models.offered": ",".join(m["model_key"] for m in models)})
+        if trees:
+            trees_prompt = await registry().aget("orchestrator_diagnostics")
+            system += "\n\n" + trees_prompt.render({**variables, "tree_list": tree_list(trees)})
+            own_prompts.append(trees_prompt.ref)
+            obs.annotate({"driver_trees.offered": ",".join(t["tree_key"] for t in trees)})
         if report_agent:
             outputs_prompt = await registry().aget("orchestrator_outputs")
             system += "\n\n" + outputs_prompt.render(variables)
@@ -720,7 +750,8 @@ class Copilot:
                 c = by_id.get(sid)
                 if len(charts) >= MAX_DATA_CARDS:
                     break
-                if not c or c.get("reused") or sid in covered or len((c.get("result") or {}).get("rows") or []) < 2:
+                if not c or c.get("reused") or sid in covered or c.get("kind") == "diagnosis" \
+                        or len((c.get("result") or {}).get("rows") or []) < 2:
                     continue
                 block = {"type": "chart", "id": f"C{len(charts) + 1}", "format": "table", "spec": None,
                          "title": c.get("title") or c["id"], "description": "", "source_ids": [c["id"]],

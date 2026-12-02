@@ -72,7 +72,8 @@ def message_sources(citations) -> list[dict]:
         cites = [c for c in cites if c.get("cited") is not False] or cites
     for c in cites:
         res = c.get("result") or {}
-        item = {k: v for k, v in c.items() if k not in ("type", "cited", "result")}
+        # the window keeps what the model needs to reuse a source (a diagnosis keeps its node table, not the diagram)
+        item = {k: v for k, v in c.items() if k not in ("type", "cited", "result", "tree", "queries")}
         if res.get("rows"):
             item["result"] = {"columns": res.get("columns", []), "rows": res["rows"][:ROWS_PER_SOURCE],
                               "truncated": bool(res.get("truncated")) or len(res["rows"]) > ROWS_PER_SOURCE}

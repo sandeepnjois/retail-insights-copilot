@@ -41,6 +41,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Answer cache | A chat's first question, asked again in the same data scope, is answered from an earlier answer in about a second with no LLM calls, while data, prompts and model are unchanged; similar wording alone isn't enough (distinguishing terms must match). Marked in the chat with a Refresh link (theme 26) |
 | Verified queries | Agent SQL behind 👍 answers or flagged by admins goes to a review queue. Admins name, parameterise (with an LLM draft), test-run and approve it; the Data Analyst reuses approved queries instead of writing SQL, shown with a "verified" badge, and the hit rate and 👍/👎 per query are tracked (theme 9) |
 | Generated outputs | "Make a deck of this", "export that to Excel", "write this up as a PDF": the Report Builder turns a conversation into DOCX, PDF, Markdown, PPTX (native charts, speaker notes), XLSX, CSV, infographics and AI images, checked against the data the user saw, branded from the profile, kept in the file library (theme 5) |
+| Driver-tree diagnosis | "Why were sales down in weeks 29-32?": a Diagnostic Analyst walks the organisation's governed KPI driver trees (net sales, margin, labor, shrink) the same way every time: attribution of the change to each driver, the segments where it sits, root causes with confidence, shown as an interactive tree; admins manage the trees (theme 2) |
 | What-if & forecasts | "What if we cut weekday labor hours by 10%?", "what will sales be next month?": predictive models hosted outside the copilot are registered by admins (endpoint, personas, on/off, health, test runs) and run by a Scenario Analyst agent over a `models` MCP server; estimates are cited as `[M#]` with their range and caveats (theme 1) |
 | Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
 
@@ -107,23 +108,46 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   - ~~How do we let clients bring their own models?~~ Register an endpoint that speaks the contract (or MLflow
     serving), grant it to personas.
 
-### 2. Diagnostic analysis with a KPI driver tree
+### 2. Diagnostic analysis with a KPI driver tree ✅ first increment shipped
 - **What:** a governed hierarchy of how each primary KPI breaks down into secondary and tertiary
   drivers. For example: net sales = traffic × conversion × ATV; ATV = units per transaction × average
   unit retail; conversion is driven by in-stock, staffing and queue time. Why-questions are answered
-  by walking that tree.
-- **How:**
-  - Define the tree in the KPI catalog (`data/kpis/kpi_catalog.yaml`), with parent/child edges, the
-    decomposition type (multiplicative, additive, influence) and a governed query per node.
-  - Store it in the app schema and manage it in admin.
-  - A **diagnostic** tool walks the tree from the KPI in question. It measures each driver against a
-    baseline (prior period, plan, peer stores) and attributes the change: variance decomposition for
-    multiplicative and additive nodes, correlation and evidence for influence nodes. It goes deeper only
-    where a driver actually moved.
-  - The answer shows the path it took ("Net sales -4.1% ← conversion -2.3 pts ← footwear in-stock
-    88%") as an interactive tree, linked to the SOP that governs the root cause.
-- **Why first among the analytics themes:** it replaces today's prompt-only root-cause guidance with
-  a deterministic, explainable method, and it is the backbone for simulation and automated insights.
+  by walking that tree: the persona's tacit diagnostic know-how, written down once and applied the same way
+  every time.
+- **Shipped:**
+  - **Driver trees as governed blueprints** (`data/driver_trees/*.yaml`, registry `app.driver_trees`): sources and
+    dimensions, nodes with governed measures, identity decompositions (multiplicative, additive, mix/rate),
+    influence drivers with an expected effect, materiality thresholds, the analyst's guidance and SOP references,
+    and a policy for which branches to follow. Four trees: net sales, gross margin, labor cost and productivity,
+    shrink.
+  - **A deterministic walk** (diagnostics engine): baselines (previous weeks, rest of the period, explicit weeks,
+    peer stores) with sums scaled to the focus period; LMDI attribution for multiplicative nodes and exact mix/rate
+    splits for ratio KPIs; influence drivers checked for direction and week-by-week co-movement; segment drills
+    ranked by explanatory power with hotspots drilled once more; root causes with their path, share of the change
+    and a confidence grade; offsetting drivers walked too; the KPI against every baseline and the plan.
+  - A **Diagnostic Analyst** agent over a `diagnostics` MCP server (`list_driver_trees`, `diagnose`, `drill_driver`,
+    `driver_trend`), offered only when the persona has an enabled tree; queries pass the SQL guard and run under
+    row-level security.
+  - The answer shows the **walked tree as an interactive diagram** (path, offsets, influence links, root-cause chips,
+    per-node detail with guidance, segments and SOP references), with evidence tables the Visualization Designer can
+    chart.
+  - A **Driver trees** admin tab: blueprint diagrams, persona grants, on/off, usage and feedback, test runs, and YAML
+    editing validated by schema, SQL guard and a dry run, versioned with a change log.
+- **Next:**
+  - **Capture a tree in conversation:** a persona describes how they diagnose a KPI ("first I check traffic, then
+    ..."), the copilot drafts the tree against the semantic layer, test-runs it on past weeks, and an admin approves it.
+  - Plan-based decomposition where drivers have a plan (transactions, labor hours), and year-over-year baselines once
+    there is more history.
+  - Tune thresholds from feedback: track which root causes users accept (👍/👎, actions taken) per tree and node, and
+    suggest materiality and share thresholds; statistical significance for influence links with longer history.
+  - Multi-dimensional root causes (segment combinations, as in Squeeze / PSqueeze) and event annotations (theme 24)
+    as explanations ("power outage on 2026-09-22").
+  - Link each root cause to the SOP section that governs it automatically, and feed driver trees into automated
+    insights (theme 3), alerts (theme 4) and driver-based what-if simulation (theme 1).
+  - Store trees in the semantic layer (theme 10) so node measures reuse governed metric definitions.
+- **Open questions:**
+  - Who owns a tree: one per KPI for the organisation, or persona-specific variants of the same KPI?
+  - How much may the agent deviate from the tree (extra drill-downs) before a diagnosis stops being governed?
 
 ### 3. Automated insights (proactive)
 - **What:** a scheduled engine that scans each user's scope and publishes a ranked, bulleted feed
@@ -521,10 +545,13 @@ current code.
 
 **Field use & people**
 
-### 30. Hands-free "floor mode"
+### 30. Hands-free "floor mode" ✅ first increment shipped
 - **What:** a continuous voice conversation for a manager walking the selling floor.
-- **How:** builds on today's STT and TTS. Adds voice activity detection for turn-taking, interruption, and
-  a spoken answer style (short, no tables, numbers rounded for listening), set as a prompt variable.
+- **Shipped:** voice mode for the chat (speech in and out over the gateway's realtime API, relayed by the API):
+  what the user says is posted as their chat message, the answer streams into the chat as usual and is read
+  aloud sentence by sentence as it streams, with server voice activity detection and interruption.
+- **Next:** a mobile-first full-screen mode with large controls, push-to-talk for noisy floors, wake-word, and
+  reading out alerts (theme 4) as they arrive.
 
 ### 31. Coaching mode for new managers
 - **What:** teaches KPIs and SOPs with the user's own store data, and runs short scenario drills ("OOS hit
@@ -574,7 +601,7 @@ The themes depend on each other, so foundations come first.
 | **A0. Quality gates** | Measurable, safe changes | 21 Number-grounding verifier · 32 Prompt release gate | Small, and they make every later change measurable and safe to ship |
 | **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries (✅ shipped) · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models · 25 Model routing · 26 Answer cache (✅ shipped) | Everything after builds on governed metrics, swappable infrastructure and real identity; routing and caching cut cost per question |
 | **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding |
-| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down | Turns the copilot from a reporter into an analyst; annotations and data health explain what the numbers alone can't |
+| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics (first increment ✅) · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down | Turns the copilot from a reporter into an analyst; annotations and data health explain what the numbers alone can't |
 | **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
 | **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
 | **D. Personal** | Fits each user | 7 Settings · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |

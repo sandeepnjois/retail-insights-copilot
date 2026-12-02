@@ -6,6 +6,7 @@ import type {
 import { DataTable } from '../DataTable'
 import { CloseIcon } from '../Icons'
 import { fmtDateTime, fmtInt, fmtMs } from './format'
+import { useEscape } from './hooks'
 
 type Personas = ModelRegistryList['personas']
 const msg = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback)
@@ -15,13 +16,6 @@ const EVENT_LABEL: Record<string, string> = {
   refreshed: 'Contract refreshed', version_changed: 'Endpoint reports a new version',
 }
 
-function useEscape(onClose: () => void) {
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    document.addEventListener('keydown', key)
-    return () => document.removeEventListener('keydown', key)
-  }, [onClose])
-}
 
 function Health({ m }: { m: Pick<ModelRow, 'health_status' | 'health_latency_ms' | 'health_checked_at' | 'health_error'> }) {
   const label = m.health_status === 'ok' ? `OK · ${fmtMs(m.health_latency_ms)}` : m.health_status === 'error' ? 'Failing' : 'Not checked'
@@ -32,7 +26,7 @@ function Health({ m }: { m: Pick<ModelRow, 'health_status' | 'health_latency_ms'
   )
 }
 
-function Toggle({ on, disabled, onChange, label }: { on: boolean; disabled?: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({ on, disabled, onChange, label }: { on: boolean; disabled?: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
     <button type="button" role="switch" aria-checked={on} aria-label={label} className={`switch ${on ? 'on' : ''}`}
             disabled={disabled} onClick={(e) => { e.stopPropagation(); onChange(!on) }}>
@@ -41,7 +35,7 @@ function Toggle({ on, disabled, onChange, label }: { on: boolean; disabled?: boo
   )
 }
 
-function PersonaChecks({ personas, value, onChange }: { personas: Personas; value: string[]; onChange: (v: string[]) => void }) {
+export function PersonaChecks({ personas, value, onChange }: { personas: Personas; value: string[]; onChange: (v: string[]) => void }) {
   return (
     <div className="vq-personas">
       {personas.map((p) => (

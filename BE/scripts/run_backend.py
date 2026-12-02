@@ -11,6 +11,8 @@
     MCP  models         :8105   registered predictive models (forecasts, what-ifs) for the caller's persona
     A2A  report_builder :9105   LangGraph agent using outputs
     A2A  scenario       :9106   LangGraph agent using models
+    MCP  diagnostics    :8106   KPI driver trees: governed diagnosis walks for why-questions
+    A2A  diagnostic     :9107   LangGraph agent using diagnostics
     HTTP model-host     :8201   reference model host (stands in for externally hosted models; MODEL_HOST_PORT=0 skips it)
     API  chat           :8010   FastAPI: sessions, history, SSE turns (Copilot orchestrator)
 
@@ -35,12 +37,14 @@ SERVICES = [  # (name, module, port, colour)
     ("mcp-docs", "retail_insights_copilot.mcp_servers.user_docs", s.mcp_docs_port, "96"),
     ("mcp-outputs", "retail_insights_copilot.mcp_servers.outputs", s.mcp_outputs_port, "91"),
     ("mcp-models", "retail_insights_copilot.mcp_servers.models", s.mcp_models_port, "94"),
+    ("mcp-diag", "retail_insights_copilot.mcp_servers.diagnostics", s.mcp_diagnostics_port, "96"),
     ("a2a-data", "retail_insights_copilot.agents.data_analyst", s.a2a_data_port, "33"),
     ("a2a-sop", "retail_insights_copilot.agents.sop_advisor", s.a2a_sop_port, "32"),
     ("a2a-viz", "retail_insights_copilot.agents.viz_designer", s.a2a_viz_port, "95"),
     ("a2a-doc", "retail_insights_copilot.agents.document_analyst", s.a2a_doc_port, "93"),
     ("a2a-report", "retail_insights_copilot.agents.report_builder", s.a2a_report_port, "92"),
     ("a2a-scen", "retail_insights_copilot.agents.scenario_analyst", s.a2a_scenario_port, "35"),
+    ("a2a-diag", "retail_insights_copilot.agents.diagnostic_analyst", s.a2a_diagnostic_port, "33"),
     ("api", "retail_insights_copilot.api.main", s.api_port, "34"),
 ]
 if s.model_host_port:   # not part of the copilot: models are normally hosted elsewhere and registered by URL

@@ -173,6 +173,14 @@ class Resolver:
             chk.errors.append("The deck has no slides.")
         if len(d.slides) > max_slides:
             chk.errors.append(f"At most {max_slides} slides.")
+        empty = [i for i, s in enumerate(d.slides, 1) if s.layout in ("content", "two_column") and not s.blocks]
+        if empty:
+            chk.errors.append(f"slides {empty}: a content slide needs 1-3 blocks under its title (kpis, chart, table, "
+                              "bullets...). A title alone is an empty slide; use layout 'section' for a divider.")
+        data_blocks = [b for s in d.slides for b in s.blocks if b.type in ("kpis", "chart", "table")]
+        if any(src.rows for src in self.m.sources.values()) and d.slides and not data_blocks:
+            chk.errors.append("The deck shows none of the conversation's data: add chart, table or kpis blocks that "
+                              "reference the sources (D#) or charts (C#).")
         for i, s in enumerate(d.slides, 1):
             if len(s.blocks) > 3:
                 chk.errors.append(f"slide {i}: at most 3 blocks per slide; split it.")

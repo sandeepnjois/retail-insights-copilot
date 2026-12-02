@@ -60,13 +60,14 @@ retail-insights-copilot/
 │   ├── security/user_access.csv    # user → store entitlements (RLS)
 │   ├── security/app_roles.csv      # application roles (platform_admin) incl. admin-only users
 │   ├── kpis/kpi_catalog.yaml       # 10 governed KPI definitions with SQL + thresholds
+│   ├── driver_trees/*.yaml         # KPI driver trees: how each KPI is diagnosed (net sales, margin, labor, shrink)
 │   ├── usecase.yaml                # use-case profile: the domain values the generic prompts are filled with
 │   └── sops/
 │       ├── store_manager/          # SOP-SM-001 Inventory & OOS · SOP-SM-002 Labor & Productivity
 │       └── district_manager/       # SOP-DM-001 WBR & Performance · SOP-DM-002 Shrink & Margin
 ├── BE/                             # backend (uv project, Python 3.12)
 │   ├── db/tenant/                  # 001 schema · 002 SOP knowledge base (pgvector) · 003 RLS + agent role
-│   ├── db/app/                     # 001-013 migrations + seed/personas.yaml (persona guidance, pinned KPIs),
+│   ├── db/app/                     # 001-015 migrations + seed/personas.yaml (persona guidance, pinned KPIs),
 │   │                               #   seed/models.yaml (predictive models registered on first load)
 │   ├── model_host/                 # reference model host (ric-model/v1): 3 models, fitted at start; stands in
 │   │                               #   for models hosted elsewhere and never imports the app
@@ -77,13 +78,16 @@ retail-insights-copilot/
 │       │                           #   answer_cache (reuse a first answer for the same question and scope)
 │       ├── copilot/                # orchestrator (LangGraph) + A2A client
 │       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst, viz_designer,
-│       │                           #   report_builder, scenario_analyst (LangGraph + MCP)
+│       │                           #   report_builder, scenario_analyst, diagnostic_analyst (LangGraph + MCP)
 │       ├── prompts/                # MLflow prompt registry client, generic templates, use-case profile,
 │       │                           #   session context (Redis)
 │       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search),
 │       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets),
 │       │                           #      outputs (documents, decks, spreadsheets, infographics, images),
-│       │                           #      models (registered predictive models: forecasts, what-ifs)
+│       │                           #      models (registered predictive models: forecasts, what-ifs),
+│       │                           #      diagnostics (walks the KPI driver trees for why-questions)
+│       ├── diagnostics/            # driver trees: definition schema, the walk (attribution, segments, root
+│       │                           #   causes), registry, admin API
 │       ├── predictive/             # model registry: protocol adapters (ric-model/v1, MLflow), contract checks,
 │       │                           #   repository, admin API
 │       ├── security/               # service auth + user scope, SQL guard
@@ -227,9 +231,11 @@ The chat model works like Claude and ChatGPT:
                         ├──A2A (SSE)──► Visualization Designer :9103 (writes + validates Vega-Lite specs)
                         ├──A2A (SSE)──► Report Builder :9105 ──MCP──► outputs :8104 ─► object store + app.generated_files
                         │                 (documents, decks, spreadsheets, infographics, images)
-                        └──A2A (SSE)──► Scenario Analyst :9106 ──MCP──► models :8105 ──HTTP──► model endpoints
-                                          (only when the persona has an enabled model)  (hosted elsewhere; local
-                                                                                         reference host :8201)
+                        ├──A2A (SSE)──► Scenario Analyst :9106 ──MCP──► models :8105 ──HTTP──► model endpoints
+                        │                 (only when the persona has an enabled model)  (hosted elsewhere; local
+                        │                                                                reference host :8201)
+                        └──A2A (SSE)──► Diagnostic Analyst :9107 ──MCP──► diagnostics :8106 ──RLS──► tenant.*
+                                          (why-questions; only when the persona has an enabled driver tree)
 ```
 
 **Stop.** While an answer is being generated, the send button becomes **Stop** (or press Esc). The turn runs in the
@@ -298,13 +304,46 @@ store personas are visually distinct: district in indigo, store in green. In the
   - domain terms, including multi-word ones ("out-of-st" → "ock Rate", "Tac" → "oma Mall"): KPIs, stores,
     categories, products, vendors, SOPs, the user's files and retail metrics.
 
+**Voice mode.** The wave button next to the mic turns the chat into a spoken conversation, like voice mode in
+consumer assistants. What the user says becomes their message in the chat, exactly as if typed; the copilot
+answers in the chat as usual, with charts, sources and files, and the answer is read aloud as it streams,
+sentence by sentence from the first one written. Users can talk over it to interrupt. The wave button turns voice
+mode on and off; while it is on, a small floater above the button shows the state (listening, thinking,
+speaking; tap it to stop the voice). Typed questions during voice mode are read aloud too.
+
+```
+ browser mic (PCM16 24 kHz) ──WS /api/voice/live──► API relay ──WS──► gateway /v1/realtime (VOICE_AGENT_MODEL)
+                                                                     server VAD + transcription
+   ◄── {transcript} ─────────────────────────────────┘
+   the chat posts it as a normal turn (POST /turns, SSE): agents, charts, files, audit, credits
+   each finished sentence of the streaming answer ──► {speak} ──► relay ──► "<read>…</read>" ──► voice audio ──►
+```
+
+- **Nothing is said that isn't in the chat.** The realtime model (default `grok-voice-3-0`, voice "Liora") is used
+  only for its ears and its voice: it detects speech, transcribes it, and reads the chat's answer word for word
+  (via `speakable()`, the same clean-up as read-aloud: no citation ids, tables become "the details are in the
+  table on screen"). It starts a reply of its own after every utterance whatever the session settings say, so the
+  relay cancels any reply it didn't ask for and drops its audio. Each part it reads is tagged, and the voice is
+  kept stateless (heard utterances and finished reads are removed from its context) so it doesn't add words.
+- **Interrupting.** Speech detected while it reads flushes the browser's playback and drops queued parts; if an
+  answer is still being generated, it is stopped (like pressing Stop) and the new question is sent.
+- **The key stays on the server.** The browser talks only to the API relay, authenticated by its session cookie
+  (with an Origin check); the API connects to the gateway with its own key.
+- **Prompt and voices.** The reading instructions are the generic registry template `voice_agent`, filled from
+  the session context (`voice_guidance` in the use-case profile, for pronunciation). One voice: `VOICE_AGENT_VOICE`.
+- **Limits and cost.** Calls end after `VOICE_AGENT_MAX_MINUTES` (15) or when the user's credit runs out.
+  Connected time is charged at `VOICE_AGENT_USD_PER_MINUTE` (Grok Voice is billed per hour of audio, about $0.08 a
+  minute); answers are charged as normal turns. Each call is recorded in `app.voice_sessions` (model, voice,
+  duration, cost, what was heard and said, conversation).
+
 **Voice: speech-to-text and text-to-speech.** Both go through the same LLM gateway; the models are set
-in `.env` (`STT_MODEL_ID`, `TTS_MODEL_ID`, `TTS_VOICE`).
+in `.env` (`STT_MODEL_ID`, `TTS_MODEL_ID`, `TTS_VOICE`, `TTS_INSTRUCTIONS`).
 - **Dictation (STT):** the mic button in the message box records in the browser, which encodes 16 kHz
   mono WAV itself, so the format is the same in every browser. `POST /api/voice/transcribe` sends it to
   `grok-stt-1-0`. The transcript goes into the box for review; nothing is sent automatically.
 - **Read aloud (TTS):** the speaker button on an answer calls `POST /api/voice/speak {message_id, part}`,
-  using `gpt-4o-mini-tts` with the "coral" voice.
+  using `gemini-3.8-flash-lite-tts` with the "Leda" voice and a warm, business-friendly tone (`TTS_INSTRUCTIONS`).
+  Gemini speech models return WAV; other models (e.g. `gpt-4o-mini-tts`) return MP3 (`TTS_FORMAT` overrides).
   - It only speaks the caller's own saved answers, never arbitrary text.
   - The server turns the answer into a speakable script: no citation ids or markdown, and tables are
     summarised as "on screen".
@@ -607,6 +646,85 @@ it starts; `make up` starts it on :8201, and `db/app/seed/models.yaml` registers
 | Weekly sales forecast | forecast | Damped-trend exponential smoothing per store, 80% prediction intervals; backtest error reported next to a naive recent-average forecast | "What will sales be over the next 4 weeks?" (1-13 weeks ahead, by store or combined) |
 | Labor hours what-if | simulation | Labor cost and productivity from the change in hours; conversion through a staffing-coverage elasticity fitted on daily data (store + weekday effects). In this data the elasticity is not significant and the model says so; it warns when a scenario leaves the observed staffing range | "What if we cut weekday labor hours by 10%?" |
 | In-stock what-if | simulation | Conversion vs out-of-stock rate, within-store regression on weekly data (about −0.2 conversion points per point of out-of-stock rate); a category's change moves the overall rate by its share of SKU-weeks | "If out-of-stocks drop to 3%, what does conversion do?", "What is fixing footwear stock-outs worth?" |
+
+## Diagnosis with KPI driver trees
+
+"Why were my sales down in weeks 29 to 32?", "Why is S103's labor cost so high?", "What drove the margin drop at S101?"
+are answered by walking a **driver tree**: the organisation's agreed way to diagnose a KPI, written down once. A tree
+captures what an experienced manager does in their head: how the KPI breaks down, which levers move each driver,
+where to slice the data, when a move is big enough to matter, and what to check next. The walk itself is
+deterministic, so the same question gets the same diagnosis every time; the agent chooses the tree, period and
+baseline, asks for more evidence where the walk points, and explains the result.
+
+```
+ admin (Driver trees tab) ──► app.driver_trees registry: definition (YAML), version, personas, enabled
+                                 ▲ seeded from data/driver_trees/*.yaml          │ read on every call
+ orchestrator ──ask_diagnostic_analyst (offered only if the persona has an enabled tree)──► Diagnostic Analyst :9107
+                                                  │ list_driver_trees (preloaded: the trees, their nodes, guidance)
+                                                  │ diagnose(tree, focus weeks, baseline, stores, start node)
+                                                  │ drill_driver / driver_trend (more evidence, at most two calls)
+                                                  ▼
+                                diagnostics MCP server :8106 ── engine (diagnostics/engine.py)
+                                  one grouped query per source and dimension ─► SQL guard ─► read-only, under RLS
+   ◄── walk: root causes with their path, share of the change, hotspot, confidence; cited [D#], drawn as a tree ──┘
+```
+
+**What a tree holds** ([data/driver_trees](data/driver_trees), schema in
+[diagnostics/tree.py](BE/src/retail_insights_copilot/diagnostics/tree.py)):
+- **Sources**: a `FROM` clause, the week and store columns, and the dimensions to slice by (category, vendor,
+  product, weekday/weekend, store, promotion, ...).
+- **Nodes**: a governed measure (`sum`, or `num / den` as a ratio of sums), unit, direction, KPI code, materiality
+  threshold, the persona's **guidance** ("conversion down with traffic steady means in-stock or coverage") and SOP
+  references.
+- **How a node breaks down**: identity children (`multiplicative`, e.g. net sales = traffic x conversion x ATV;
+  `additive`; or `mix_rate`, a ratio split by one dimension into a mix effect and a rate effect) and **influence
+  drivers**, levers with an expected effect (out-of-stock rate pushes conversion down) but no identity.
+- **Policy**: when to follow a branch (share of the parent's change, default 25%), how many branches, how deep, and
+  what share makes a segment a hotspot (50%).
+
+**How the walk works** ([diagnostics/engine.py](BE/src/retail_insights_copilot/diagnostics/engine.py)):
+- **Baselines**: the previous weeks of equal length, the rest of the data, explicit weeks, or peer stores over the
+  same weeks. Sums are scaled to the focus period's size so different lengths compare fairly. Every diagnosis also
+  reports the KPI against the other baselines and the plan, so "down vs plan but flat vs last month" is visible.
+- **Attribution**: multiplicative children by LMDI (log-mean Divisia; contributions add up to the change exactly),
+  additive by their deltas, ratio KPIs by mix and rate (`Σ (w1 − w0)(r0 − R0) + Σ w1 (r1 − r0)`, exact).
+  Influence drivers count when they moved materially in the direction that explains the node; their week-by-week
+  correlation with the node is reported as supporting evidence.
+- **Where the move sits**: each walked node is broken down by its dimensions; the dimension where one segment
+  explains the most of the movement leads (explanatory power and succinctness, as in Adtributor), a segment with
+  50%+ is a hotspot, and the hotspot is drilled once more by the other dimensions (Footwear → Kestrel Brands).
+- **Root causes**: the deepest drivers on each followed path, with their path, share of the top-level change and a
+  confidence grade (high: an arithmetic link carrying a large share; medium/low: influence links graded by
+  concentration and co-movement). Drivers that moved against the change (e.g. traffic up while conversion fell) are
+  reported as **offsetting**, and their own causes too.
+
+**What the user sees**: the answer, and under it the walked tree (React Flow, top-down: the KPI at the top, its
+drivers below): the path in red, offsetting branches in amber, influence links dashed, the root causes as chips, the
+comparisons with other baselines and plan, and a detail panel per node (numbers, guidance, the segment breakdown,
+SOP references). In the chat the nodes stay readable (never under 85%; a wide tree is dragged sideways); full screen
+fits the whole tree with wheel zoom; the download menu saves the whole tree as PNG or SVG, like the chart cards.
+"Whole tree" shows the branches the walk didn't need. Evidence tables are separate sources that the Visualization Designer can chart.
+
+**Admins** (Driver trees tab): each tree as a blueprint diagram, persona grants, on/off, usage and 👍/👎, a test
+run on any stores and weeks, and the YAML definition, validated against the schema, the SQL guard and a dry run of
+every query before it is saved as a new version. Seeded trees follow their file on `make db-app` until an admin
+edits them; after that the edit is kept.
+
+**The trees today** (seeded for the personas named in each file):
+
+| Tree | KPIs | Breaks down into | Finds in the demo data |
+|---|---|---|---|
+| Net sales | SM_01, DM_01, SM_02-04 | traffic x conversion x ATV; ATV = UPT x net price per unit; conversion ~ out-of-stock rate, floor coverage; price ~ discount rate, return rate, list-price mix | S101 weeks 29-32: conversion −1.1 pts (86% of the drop) ← out-of-stocks +5.8 pts, 98% at Kestrel Brands |
+| Gross margin | DM_02 | category mix + margin rate within categories; rate ~ discount rate, return rate, initial markup | S101 weeks 33-36: discounting outside any promotion, mostly Footwear, plus returns; weeks 37-38: promotion depth, in line with plan |
+| Labor cost and productivity | DM_04, SM_05 | cost per hour ÷ sales per labor hour; SPLH = net sales ÷ hours; hours ~ hours vs budget, hours vs schedule | S103 weeks 27-33: hours +15% (82% on weekdays) ← schedule 117% of the labor budget |
+| Shrink | DM_03 | category mix + loss rate within categories, by theft-risk tier, product, store | S104 vs peers: loss rate within categories, high-theft items 3-4x the other stores |
+
+**Try it** (store manager `daniel.okafor`, district manager `laura.mitchell`):
+- "Why were my sales down in weeks 29 to 32?" · "Why did my conversion drop in September?" · "What drove the sales
+  miss in week 31?" · "Why was my sales per labor hour low in weeks 27 to 33?"
+- "Why was S101's gross margin down in weeks 33 to 36, and what should I do about it?" · "Why did district margin drop
+  in weeks 37 and 38?" · "Why is S103's labor cost so high in weeks 27 to 33?" · "Why is S104 selling so much less
+  than the other stores?" · "Why is shrink so high at S104?"
 
 ## Governance & agent observability
 

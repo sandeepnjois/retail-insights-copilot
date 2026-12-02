@@ -1,18 +1,22 @@
+import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { transcribe } from '../api'
 import type { Completer } from '../complete'
 import { ACCEPT, describeSize, formatBytes, kindOf, pendingState, type PendingFile } from '../files'
 import { Recorder, recording, speaker } from '../voice'
 import { FileChip } from './FileChip'
-import { CheckIcon, CloseIcon, MicIcon, PaperclipIcon, StopIcon } from './Icons'
+import { CheckIcon, CloseIcon, MicIcon, PaperclipIcon, StopIcon, WaveIcon } from './Icons'
 
 const MAX_SECONDS = 120
 
-export function Composer({ onSend, disabled, locked, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill, onStop, stopping }: {
+export function Composer({ onSend, disabled, locked, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill, onStop, stopping, onLiveVoice, liveOn, liveFloater }: {
   onSend: (text: string) => void
   disabled: boolean
   onStop?: () => void                      // an answer is being generated: the send button becomes Stop (also Esc)
   stopping?: boolean
+  onLiveVoice?: () => void                 // turn voice mode on / off (button next to dictation)
+  liveOn?: boolean
+  liveFloater?: ReactNode            // shown above the button while voice mode is on
   locked?: string | null            // e.g. out of credits: nothing can be sent; shown as the placeholder
   placeholder: string
   attachments?: PendingFile[]
@@ -235,6 +239,15 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
           <button type="button" className="icon-btn voice-btn" onClick={startRecording}
                   disabled={mode === 'transcribing' || speaking || !!locked}
                   title={speaking ? 'Stop read-aloud to dictate' : 'Dictate'} aria-label="Dictate a message"><MicIcon /></button>
+          {onLiveVoice && (
+            <span className="live-wrap">
+              {liveOn && liveFloater}
+              <button type="button" className={`icon-btn voice-btn live-btn ${liveOn ? 'is-on' : ''}`} onClick={onLiveVoice}
+                      disabled={!liveOn && (mode === 'transcribing' || !!locked)}
+                      title={liveOn ? 'End voice mode' : 'Voice mode: talk with the copilot'} aria-pressed={!!liveOn}
+                      aria-label={liveOn ? 'End voice mode' : 'Start voice mode'}><WaveIcon /></button>
+            </span>
+          )}
           {onStop ? (
             <button type="button" className="send stop" onClick={onStop} disabled={stopping}
                     aria-label={stopping ? 'Stopping' : 'Stop generating'} title={stopping ? 'Stopping…' : 'Stop (Esc)'}>

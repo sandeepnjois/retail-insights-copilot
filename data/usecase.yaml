@@ -45,8 +45,10 @@ scope_labels:
 agents:
   orchestrator:
     routing_guidance: >-
-      For "why" questions, ask the Data Analyst for a driver breakdown versus the rest of the quarter:
-      traffic, conversion, ATV, out-of-stock rate by category, and sales by category.
+      For "why" questions about a KPI a driver tree covers (sales, conversion, ATV, out-of-stocks, margin, labor cost,
+      SPLH, shrink), ask the Diagnostic Analyst, with the period in the user's words and no comparison unless the user
+      named one. Only for "why" questions no driver tree covers, ask the Data Analyst for a driver breakdown: traffic,
+      conversion, ATV, out-of-stock rate by category, and sales by category.
     answer_guidance: |-
       Name products by product name first, with the SKU in a table column or in parentheses. Example of a good
       narrative for a top/bottom list: "Here are the top and bottom 3 SKUs at S101 for September: **hiking socks**
@@ -168,6 +170,41 @@ agents:
       "Next month" is the next fiscal month after the data (4 or 5 weeks); "next quarter" is 13 weeks. "Last month"
       or "recent weeks" as a baseline means the latest fiscal weeks of data.
 
+  diagnostic_analyst:
+    card:
+      name: Diagnostic Analyst
+      description: >-
+        Explains why a KPI moved (sales, conversion, basket, out-of-stocks, margin, labor cost, productivity, shrink)
+        by walking the organisation's KPI driver trees: how the KPI breaks down, which drivers explain the change,
+        where in the business the move sits (category, vendor, product, day, store), and how confident the diagnosis
+        is. Restricted to the requesting user's stores.
+      skills:
+        - id: root_cause
+          name: Root-cause diagnosis
+          description: >-
+            Walk the governed driver tree for a KPI over a period against a baseline (earlier weeks, the rest of the
+            quarter, peer stores) and report the path to the root causes with each driver's share of the change.
+          tags: [why, root cause, drivers, diagnosis, variance]
+          examples:
+            - Why were sales down in weeks 29 to 32?
+            - Why is S103's labor cost so high in weeks 27 to 33?
+            - What drove the margin drop at S101 in weeks 33 to 36?
+        - id: drill_down
+          name: Drill-down evidence
+          description: Break a driver's change down by category, vendor, product, day or store, and show it week by week.
+          tags: [drill-down, segment, trend]
+          examples: ["Which products carry the footwear stock-out?"]
+    diagnostic_guidance: >-
+      "Why did we miss plan" is diagnosed against the tree's default baseline; also report the % of plan the diagnosis
+      returns, and say when the drivers held steady and the plan stepped up. For a district question about one store
+      ("why is S104 behind?"), use peers (the other stores) as the baseline. For promotional weeks, compare with the
+      previous weeks so the promotion's effect shows.
+
+  voice_agent:
+    voice_guidance: |-
+      - Pronunciation: store codes letter by letter ("S101" is "S one-oh-one"), "FY2026" is "fiscal twenty
+        twenty-six", "Q3" is "Q three", "SKU" is "skew".
+
   report_builder:
     card:
       name: Report Builder
@@ -220,7 +257,8 @@ vocabulary:
     "shrink", "loss prevention", "high-theft", "employee turnover", "headcount", "open positions",
     "fiscal week", "fiscal month", "last quarter", "this quarter", "week over week", "versus plan",
     "root cause", "year to date", "district average", "benchmark", "escalation", "corrective action",
-    "forecast", "what if", "scenario", "next week", "next month", "next quarter", "labor hours"]
+    "forecast", "what if", "scenario", "next week", "next month", "next quarter", "labor hours",
+    "driver tree", "root cause", "why did", "what drove"]
   words: [
     "compare", "comparison", "performance", "performing", "trend", "breakdown", "by category", "by week",
     "by store", "which", "worst", "best", "highest", "lowest", "biggest", "drivers", "driven", "explain",

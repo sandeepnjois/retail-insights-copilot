@@ -983,3 +983,134 @@ tr.is-off td:last-child { opacity: 1; }
 .working.stopping { display: flex; align-items: center; gap: 8px; padding: 6px 0 6px 44px; }
 .stopped-note { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
 .check.is-stopped { color: var(--muted); font-size: 10px; }
+
+/* icon-only actions (download, delete): the tooltip and aria-label carry the name */
+.lib-actions button.icon-only, .output-dl.icon-only { padding: 5px 7px; gap: 0; }
+
+/* ---------- voice mode: the wave button toggles it; a floater above the button shows it is on ---------- */
+.live-btn { color: var(--accent); }
+.live-wrap { position: relative; display: inline-grid; }
+.live-btn.is-on { background: var(--accent); color: #fff; border-radius: 50%;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent); animation: vf-ring 2s ease-in-out infinite; }
+@keyframes vf-ring { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 10%, transparent); } }
+.voice-floater { --level: 0; position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px 6px 10px; border-radius: 999px; white-space: nowrap;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink-2); box-shadow: var(--shadow);
+  font: inherit; font-size: 12.5px; cursor: default; z-index: 5; animation: vf-in 0.18s ease-out; }
+.voice-floater::after { content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+  border: 6px solid transparent; border-top-color: var(--panel); }
+@keyframes vf-in { from { opacity: 0; transform: translate(-50%, 4px); } }
+.voice-floater.is-speaking { cursor: pointer; color: var(--accent); }
+.voice-floater.is-ended { color: var(--muted); }
+.vf-bars { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
+.vf-bars i { width: 3px; border-radius: 2px; background: currentColor; height: calc(4px + var(--level) * 10px); transition: height 0.08s linear; }
+.vf-bars i:nth-child(2) { height: calc(4px + var(--level) * 14px); }
+.vf-bars i:nth-child(3) { height: calc(4px + var(--level) * 8px); }
+.voice-floater.is-listening .vf-bars i { color: var(--accent); }
+.voice-floater.is-thinking .vf-bars i, .voice-floater.is-connecting .vf-bars i { height: 4px; animation: vf-dot 1.1s ease-in-out infinite; }
+.voice-floater.is-thinking .vf-bars i:nth-child(2), .voice-floater.is-connecting .vf-bars i:nth-child(2) { animation-delay: 0.15s; }
+.voice-floater.is-thinking .vf-bars i:nth-child(3), .voice-floater.is-connecting .vf-bars i:nth-child(3) { animation-delay: 0.3s; }
+.voice-floater.is-thinking .vf-bars i:nth-child(4), .voice-floater.is-connecting .vf-bars i:nth-child(4) { animation-delay: 0.45s; }
+@keyframes vf-dot { 50% { height: 11px; } }
+.voice-floater.is-ended .vf-bars i { height: 4px; }
+
+/* ---------- driver-tree diagnosis (Diagnosis.tsx, DriverTreeCanvas.tsx) ---------- */
+.dtree-card { padding-bottom: 12px; }
+.dtree-cite { margin-left: 8px; vertical-align: 1px; }
+.dtree-headline { margin: 2px 0 8px; font-size: 13px; color: var(--ink-2); line-height: 1.45; }
+.dtree-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.dtree-cause { display: inline-flex; align-items: center; gap: 6px; border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line));
+  background: color-mix(in srgb, var(--red) 6%, var(--panel)); color: var(--ink); border-radius: 999px; padding: 3px 10px 3px 4px; font-size: 12.5px; }
+.dtree-cause.on { box-shadow: 0 0 0 2px color-mix(in srgb, var(--red) 35%, transparent); }
+.dtree-cause.is-offsetting { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 8%, var(--panel)); }
+.dtree-cause-kind { background: var(--red); color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 10.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .03em; }
+.dtree-cause.is-offsetting .dtree-cause-kind { background: var(--amber); }
+.dtree-conf { font-size: 10.5px; border-radius: 6px; padding: 0 5px; border: 1px solid var(--line); color: var(--muted); }
+.dtree-conf.conf-high { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, var(--line)); }
+.dtree-conf.conf-low { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 40%, var(--line)); }
+.dtree-compare { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 0 8px; }
+.dtree-compare .dir-down { color: var(--ink); } .dtree-compare .dir-up { color: var(--ink); } .dtree-compare .dir-flat { font-weight: 500; }
+.dtree-view { display: flex; flex-direction: column; gap: 10px; }
+.dtree-view.is-large { flex-direction: row; align-items: stretch; }
+.dtree-view.is-large .dtree-canvas { flex: 1; min-width: 0; }
+.dtree-view.is-large .dtree-detail { width: 360px; flex-shrink: 0; overflow: auto; max-height: calc(100vh - 260px); }
+.dtree-canvas { width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
+.dtree-loading { display: grid; place-items: center; }
+.dtree-canvas .react-flow { --xy-background-color: transparent; }
+.dtree-canvas .react-flow__handle { opacity: 0; width: 4px; height: 4px; min-width: 0; min-height: 0; border: 0; }
+.dtree-canvas .react-flow__node { cursor: pointer; }
+.dtree-canvas .react-flow__controls button { background: var(--panel); border-color: var(--line); color: var(--ink-2); fill: var(--ink-2); }
+.dtree-canvas .react-flow__attribution { background: transparent; opacity: .6; }
+
+.dtree-node { position: relative; box-sizing: border-box; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--line);
+  border-radius: 10px; padding: 8px 10px 7px; font-size: 13px; color: var(--ink); overflow: hidden; display: flex; flex-direction: column; gap: 3px;
+  box-shadow: var(--shadow); transition: box-shadow .15s; }
+.dtree-node.is-sel { box-shadow: 0 0 0 2px var(--accent), var(--shadow); }
+.dtree-node.st-focus { border-left-color: var(--data); background: color-mix(in srgb, var(--data) 5%, var(--panel)); }
+.dtree-node.st-driver { border-left-color: color-mix(in srgb, var(--red) 55%, var(--line)); }
+.dtree-node.st-root_cause { border-left-color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+.dtree-node.st-offset, .dtree-node.is-offsetting { border-left-color: var(--amber); }
+.dtree-node.st-minor { border-left-color: color-mix(in srgb, var(--muted) 50%, var(--line)); }
+.dtree-node.st-stable, .dtree-node.st-not_checked { opacity: .62; }
+.dtree-node.st-not_checked { border-style: dashed; border-left-style: solid; }
+.dtree-node.st-blueprint { border-left-color: var(--accent); }
+.dtree-node-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dtree-op { flex-shrink: 0; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 5px; background: var(--bg); border: 1px solid var(--line);
+  font-size: 10.5px; font-weight: 700; display: grid; place-items: center; color: var(--ink-2); }
+.dtree-label { font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dtree-kpi { flex-shrink: 0; margin-left: auto; font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+.dtree-values { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dtree-values strong { font-weight: 650; }
+.dtree-delta { display: flex; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; }
+.dtree-chip { border-radius: 6px; padding: 0 6px; font-weight: 650; background: var(--bg); }
+.tone-1 .dtree-chip { color: var(--green); background: color-mix(in srgb, var(--green) 12%, var(--panel)); }
+.tone--1 .dtree-chip { color: var(--red); background: color-mix(in srgb, var(--red) 11%, var(--panel)); }
+.dtree-share { margin-left: auto; color: var(--ink-2); font-weight: 600; font-size: 12px; }
+.dtree-bar { height: 4px; border-radius: 3px; background: var(--grid); overflow: hidden; }
+.dtree-bar span { display: block; height: 100%; background: color-mix(in srgb, var(--red) 70%, var(--panel)); }
+.dtree-node.st-offset .dtree-bar span, .dtree-node.is-offsetting .dtree-bar span { background: var(--amber); }
+.dtree-hot { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dtree-meta { display: flex; flex-direction: column; gap: 1px; font-size: 12px; color: var(--muted); }
+.dtree-status { position: absolute; right: 8px; bottom: 6px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--muted); }
+.dtree-status.st-root_cause { color: var(--red); } .dtree-status.st-offset { color: var(--amber); } .dtree-status.st-driver { color: color-mix(in srgb, var(--red) 75%, var(--ink)); }
+.dtree-detail .dtree-status { position: static; }
+
+.dtree-detail { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); font-size: 13px; }
+.dtree-detail p { margin: 6px 0; line-height: 1.45; }
+.dtree-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dtree-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px 14px; margin: 8px 0; }
+.dtree-facts > div { display: flex; flex-direction: column; font-weight: 600; font-size: 13px; }
+.dtree-guidance { background: var(--accent-soft); border-radius: 8px; padding: 7px 10px; color: var(--ink); }
+.dtree-guidance .small, .dtree-facts .small { display: block; font-weight: 500; }
+.dtree-hot-line strong { font-weight: 650; }
+.dtree-refs { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.dtree-segs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px 18px; margin-top: 8px; }
+.dtree-seg-head { font-size: 11.5px; font-weight: 650; color: var(--ink-2); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .03em; }
+.dtree-seg-row { display: grid; grid-template-columns: minmax(80px, 1.3fr) 1fr 72px 38px; align-items: center; gap: 8px; font-size: 12.5px; padding: 2px 0; }
+.dtree-seg-row .dtree-seg-val { grid-column: 1 / -1; margin-top: -2px; }
+.dtree-seg-row .dtree-seg-val:empty { display: none; }
+.dtree-seg-row.is-other { color: var(--muted); }
+.dtree-seg-bar { height: 8px; background: var(--grid); border-radius: 4px; overflow: hidden; }
+.dtree-seg-bar span { display: block; height: 100%; border-radius: 4px; }
+.dtree-seg-bar .with { background: color-mix(in srgb, var(--red) 65%, var(--panel)); }
+.dtree-seg-bar .against { background: color-mix(in srgb, var(--green) 60%, var(--panel)); }
+.dtree-seg-num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.dtree-seg-share { text-align: right; font-size: 11.5px; }
+.dtree-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; align-items: center; }
+.dtree-legend .lg { display: inline-block; width: 18px; height: 0; border-top: 2.4px solid; vertical-align: middle; margin-right: 4px; }
+.lg-path { border-color: var(--red) !important; } .lg-offset { border-color: var(--amber) !important; }
+.lg-infl { border-top-style: dashed !important; border-color: var(--ink-2) !important; } .lg-faded { border-color: var(--line) !important; }
+.dtree-fs { display: flex; flex-direction: column; }
+.dtree-more { margin-top: 6px; }
+.dtree-more summary { cursor: pointer; }
+.dtree-fs-body { flex: 1; overflow: auto; padding: 4px 18px 16px; }
+
+/* admin: driver trees */
+.dtree-yaml { width: 100%; min-height: 360px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5;
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--bg); color: var(--ink); resize: vertical; tab-size: 2; }
+.dtree-problems { margin: 6px 0; padding-left: 18px; color: var(--red); font-size: 12.5px; }
+.origin-badge { font-size: 10.5px; border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; color: var(--muted); margin-left: 6px; }
+.dtree-node:not(.st-driver):not(.st-root_cause):not(.st-offset):not(.is-offsetting) .dtree-bar span { background: color-mix(in srgb, var(--muted) 55%, var(--panel)); }
+.dtree-card .chart-tools { align-items: center; gap: 4px; }
+.dtree-card .text-btn.on, .dtree-fs .text-btn.on { color: var(--ink); border-color: var(--muted); }

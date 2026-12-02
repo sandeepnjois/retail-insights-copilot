@@ -2,10 +2,11 @@
 
 Both go through the same OpenAI-compatible LLM gateway as everything else (models in .env):
   STT  POST {gateway}/audio/transcriptions   grok-stt-1-0
-  TTS  POST {gateway}/audio/speech           gpt-4o-mini-tts (voice "coral")
+  TTS  POST {gateway}/audio/speech           TTS_MODEL_ID / TTS_VOICE, styled by TTS_INSTRUCTIONS
+                                             (default gemini-3.8-flash-lite-tts, voice "Leda", WAV)
 
   POST /api/voice/transcribe           multipart audio (browser records 16 kHz mono WAV) -> {text, ...}
-  POST /api/voice/speak                {message_id, part} -> audio/mpeg for one part of the answer
+  POST /api/voice/speak                {message_id, part} -> audio (mp3 or wav) for one part of the answer
 
 TTS only speaks the caller's own assistant messages (no arbitrary text), as a "speakable script":
 citation ids, SOP reference brackets and markdown are removed, tables are summarised as "on screen",
@@ -28,8 +29,6 @@ router = APIRouter(prefix="/api/voice", tags=["voice"])
 MAX_AUDIO_BYTES = 12 * 1024 * 1024        # ~6 min of 16 kHz mono WAV; the UI stops at 2 min
 FIRST_PART_CHARS = 200                     # short first part = fast time-to-first-audio
 PART_CHARS = 700                           # later parts are fetched while the previous one plays
-TTS_INSTRUCTIONS = ("Speak like a clear, calm business analyst briefing a retail manager: professional, "
-                    "friendly, moderate pace, natural pauses between points.")
 
 
 def speakable(markdown: str) -> str:
@@ -152,9 +151,9 @@ async def speak(request: Request, body: SpeakRequest) -> Response:
     async with httpx.AsyncClient(timeout=90) as client:
         r = await client.post(f"{s.llm_base_url}/audio/speech", headers=_gateway_headers(),
                               json={"model": s.tts_model, "voice": s.tts_voice, "input": parts[body.part],
-                                    "instructions": TTS_INSTRUCTIONS, "response_format": "mp3"})
+                                    "instructions": s.tts_instructions, "response_format": s.tts_audio_format})
     if r.status_code != 200:
         raise HTTPException(502, "Speech synthesis failed. Please try again.")
-    return Response(r.content, media_type="audio/mpeg",
+    return Response(r.content, media_type="audio/wav" if s.tts_audio_format == "wav" else "audio/mpeg",
                     headers={"X-Voice-Parts": str(len(parts)), "Cache-Control": "private, max-age=3600",
                              "Access-Control-Expose-Headers": "X-Voice-Parts"})

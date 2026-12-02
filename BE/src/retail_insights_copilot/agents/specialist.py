@@ -70,7 +70,8 @@ MAX_ROWS_KEPT = 500          # rows kept with a citation (charts, CSV download)
 
 def _result_of(tool: str, data: dict) -> dict | None:
     """The tabular result behind a data citation, normalised to {columns, rows, truncated}."""
-    rows = (data.get("rows") if tool in ("run_sql", "query_tables", "run_verified_query", "run_model") else data.get("by_store") if tool == "run_kpi"
+    rows = (data.get("rows") if tool in ("run_sql", "query_tables", "run_verified_query", "run_model", "diagnose",
+                                         "drill_driver", "driver_trend") else data.get("by_store") if tool == "run_kpi"
             else data.get("weeks") if tool == "run_kpi_by_week" else None)
     if not rows:
         return None
@@ -296,8 +297,9 @@ class SpecialistExecutor(AgentExecutor):
                     data["source_id"] = source_ids[-1]
                     sql_text, row_count = data["citation"].get("sql"), data["citation"].get("row_count")
                 for r in data.get("results", []):
-                    if "citation" in r:
-                        r["source_id"] = collector.add(r["citation"], spec.key)
+                    if "citation" in r:      # extra results with their own rows (e.g. a diagnosis's evidence tables)
+                        r["source_id"] = collector.add(r["citation"], spec.key,
+                                                       _result_of("run_sql", r) if r.get("rows") else None)
                         source_ids.append(r["source_id"])
                 if "row_count" in data:
                     row_count = data["row_count"]

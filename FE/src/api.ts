@@ -1,5 +1,6 @@
 import type {
-  AccountRow, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, DiscoveredModel, GeneratedFile,
+  AccountRow, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
+  DriverTreeDetail, DriverTreeList, GeneratedFile, TreeValidation,
   KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
   ModelTestResult, NewAccount,
   Profile, QueryFields, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
@@ -186,6 +187,18 @@ export const adminApi = {
   testModel: (id: string, inputs: Record<string, unknown>, stores: string[]) =>
     req<ModelTestResult>(`/admin/models/${id}/test`, { method: 'POST', body: JSON.stringify({ inputs, stores }) }),
   deleteModel: (id: string) => req<void>(`/admin/models/${id}`, { method: 'DELETE' }),
+  // KPI driver trees: governed diagnosis blueprints walked by the Diagnostic Analyst
+  driverTrees: () => req<DriverTreeList>('/admin/driver-trees'),
+  driverTree: (id: string) => req<DriverTreeDetail>(`/admin/driver-trees/${id}`),
+  validateTree: (yaml: string) => req<TreeValidation>('/admin/driver-trees/validate', { method: 'POST', body: JSON.stringify({ yaml }) }),
+  saveTree: (id: string, yaml: string) =>
+    req<{ version: number }>(`/admin/driver-trees/${id}/definition`, { method: 'PUT', body: JSON.stringify({ yaml }) }),
+  setTreeEnabled: (id: string, enabled: boolean) =>
+    req<{ enabled: boolean }>(`/admin/driver-trees/${id}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) }),
+  setTreePersonas: (id: string, personas: string[]) =>
+    req<{ personas: string[] }>(`/admin/driver-trees/${id}/personas`, { method: 'PUT', body: JSON.stringify({ personas }) }),
+  testTree: (id: string, body: { focus_first_week: number; focus_last_week: number; baseline: string; stores: string[] }) =>
+    req<Diagnosis>(`/admin/driver-trees/${id}/test`, { method: 'POST', body: JSON.stringify(body) }),
 }
 
 /** Speech -> text: upload a recording, get the transcript. */
@@ -218,7 +231,7 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 }
 
 export type TurnEvent =
-  | 'turn.started' | 'agent.step' | 'chart' | 'file' | 'answer.delta' | 'answer.reset' | 'answer.completed' | 'turn.cancelled'
+  | 'turn.started' | 'agent.step' | 'chart' | 'diagnosis' | 'file' | 'answer.delta' | 'answer.reset' | 'answer.completed' | 'turn.cancelled'
   | 'suggestions' | 'conversation.title' | 'credits' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */

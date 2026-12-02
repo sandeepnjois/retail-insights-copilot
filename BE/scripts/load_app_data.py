@@ -14,6 +14,7 @@ Seed sources (single source of truth, nothing hard-coded here):
   data/security/app_roles.csv      application roles (e.g. platform_admin), incl. admin-only users
   data/kpis/kpi_catalog.yaml       KPI definitions, SQL templates, thresholds
   db/app/seed/models.yaml          predictive models to register on first load (endpoints + personas)
+  data/driver_trees/*.yaml         KPI driver trees (diagnosis blueprints); seed-owned ones follow the files
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ USERS_CSV = REPO_ROOT / "data" / "security" / "user_access.csv"
 ROLES_CSV = REPO_ROOT / "data" / "security" / "app_roles.csv"
 KPI_CATALOG = REPO_ROOT / "data" / "kpis" / "kpi_catalog.yaml"
 MODEL_SEED = BE_ROOT / "db" / "app" / "seed" / "models.yaml"
+TREE_DIR = REPO_ROOT / "data" / "driver_trees"
 
 Q3_START, Q3_END = date(2026, 8, 2), date(2026, 10, 31)
 DEMO_MODEL = "claude-sonnet-5-5"
@@ -279,6 +281,57 @@ def seed_models(conn: psycopg.Connection, tenant_id, persona_ids: dict) -> list[
         added.append(f["model_key"])
     conn.commit()
     return added
+
+
+# ------------------------------------------------------------------------------------
+# KPI driver trees (diagnosis blueprints). New files are added, enabled and granted to the personas they name;
+# a seed-owned tree follows its file (new version when it changes); a tree an admin edited is left alone.
+# ------------------------------------------------------------------------------------
+def seed_trees(conn: psycopg.Connection, tenant_id, persona_ids: dict) -> list[str]:
+    from retail_insights_copilot.diagnostics.repository import check_tree_sql
+    from retail_insights_copilot.diagnostics.tree import parse_tree, tree_definition
+
+    cur = conn.cursor(row_factory=dict_row)
+    cur.execute("""SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = 'tenant' AND c.relkind IN ('r', 'v')""")
+    tables = {r["relname"] for r in cur.fetchall()}
+    cur.execute("SELECT tree_id, tree_key, definition, origin FROM app.driver_trees WHERE tenant_id = %s", (tenant_id,))
+    have = {r["tree_key"]: r for r in cur.fetchall()}
+    changed = []
+    for path in sorted(TREE_DIR.glob("*.yaml")):
+        try:
+            tree = parse_tree(yaml.safe_load(path.read_text()))
+        except Exception as ex:  # noqa: BLE001 - one bad file must not stop the load
+            print(f"  ! driver tree {path.name} skipped: {ex}")
+            continue
+        if problems := check_tree_sql(tree, tables):
+            print(f"  ! driver tree {path.name} skipped: {problems[0]}")
+            continue
+        definition = tree_definition(tree)
+        row = have.get(tree.key)
+        if row is None:
+            cur.execute("""
+                INSERT INTO app.driver_trees (tenant_id, tree_key, name, description, kpi_codes, definition, version,
+                                              origin, enabled)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'seed', true) RETURNING tree_id""",
+                (tenant_id, tree.key, tree.name, tree.description, tree.kpis, Jsonb(definition), tree.version))
+            tid = cur.fetchone()["tree_id"]
+            for code in tree.personas:
+                if code in persona_ids:
+                    cur.execute("INSERT INTO app.driver_tree_personas (tree_id, persona_id) VALUES (%s, %s)",
+                                (tid, persona_ids[code]))
+            cur.execute("INSERT INTO app.driver_tree_events (tree_id, action, detail) VALUES (%s, 'seeded', %s)",
+                        (tid, Jsonb({"file": path.name, "personas": tree.personas})))
+            changed.append(f"{tree.key} (new)")
+        elif row["origin"] == "seed" and row["definition"] != definition:
+            cur.execute("""UPDATE app.driver_trees SET name = %s, description = %s, kpi_codes = %s, definition = %s,
+                                  version = version + 1 WHERE tree_id = %s""",
+                        (tree.name, tree.description, tree.kpis, Jsonb(definition), row["tree_id"]))
+            cur.execute("INSERT INTO app.driver_tree_events (tree_id, action, detail) VALUES (%s, 'reseeded', %s)",
+                        (row["tree_id"], Jsonb({"file": path.name})))
+            changed.append(f"{tree.key} (updated)")
+    conn.commit()
+    return changed
 
 
 # ------------------------------------------------------------------------------------
@@ -667,6 +720,8 @@ def main() -> int:
         print("Seeded tenant, personas, users, entitlements, KPI definitions and mappings")
         if added := seed_models(conn, ctx["tenant_id"], ctx["persona_ids"]):
             print(f"Registered predictive models: {', '.join(added)}")
+        if trees := seed_trees(conn, ctx["tenant_id"], ctx["persona_ids"]):
+            print(f"Driver trees: {', '.join(trees)}")
         if args.demo:
             demo(conn, ctx)
             print("Created demo conversations")

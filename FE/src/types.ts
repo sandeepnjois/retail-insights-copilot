@@ -4,7 +4,7 @@ export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; is_err
 export type CitationBlock = {
   type: 'citation'
   id?: string
-  kind?: 'sql' | 'kpi' | 'sop' | 'doc' | 'doc_sql' | 'model'
+  kind?: 'sql' | 'kpi' | 'sop' | 'doc' | 'doc_sql' | 'model' | 'diagnosis' | 'driver_segments'
   agent?: string
   title?: string
   cited?: boolean
@@ -37,6 +37,13 @@ export type CitationBlock = {
   assumptions?: string[]
   warnings?: string[]
   interval?: number | null
+  // a driver-tree diagnosis (Diagnostic Analyst): the walked tree, drawn as a diagram under the answer
+  tree?: Diagnosis
+  tree_key?: string
+  tree_version?: number
+  queries?: string[]
+  node_id?: string
+  dimension?: string
   // legacy demo-seed shape
   source?: string
   quote?: string
@@ -434,3 +441,65 @@ export type ModelTestResult = {
   summary: Record<string, unknown>; assumptions: string[]; warnings: string[]; interval: number | null
   truncated: boolean; duration_ms: number
 }
+
+// ---- KPI driver trees (diagnostics) ----------------------------------------------------------------------------
+export type DriverRelation = 'root' | 'multiplicative' | 'additive' | 'mix' | 'rate' | 'influence'
+export type DriverStatus = 'focus' | 'root_cause' | 'driver' | 'offset' | 'minor' | 'stable' | 'not_checked' | 'blueprint'
+export type DriverUnit = 'currency' | 'count' | 'percent' | 'decimal' | 'hours'
+export interface Hotspot { dimension: string; label: string; segment: string; share: number; within?: Hotspot }
+export interface SegmentItem {
+  segment: string; value?: number | null; baseline?: number | null; delta?: number | null; contribution: number
+  share?: number | null; share_of_movement?: number | null; weight?: number | null; baseline_weight?: number | null; other?: boolean
+}
+export interface Breakdown {
+  dimension: string; label: string; filters: string[][]; total_change: number; segment_count: number
+  best_share: number | null; items: SegmentItem[]
+}
+export interface DiagnosisNode {
+  id: string; parent: string | null; relation: DriverRelation; op: string; depth: number; label: string
+  description?: string; unit: DriverUnit; direction: 'higher_is_better' | 'lower_is_better'; kpi?: string | null
+  guidance?: string; sop_refs?: string[]; effect?: 'positive' | 'negative' | null; parent_unit?: DriverUnit
+  value?: number | null; baseline?: number | null; delta?: number | null; pct_change?: number | null
+  contribution?: number | null; share?: number | null; share_of_root?: number | null; corr?: number | null
+  material?: boolean; adverse?: boolean; status: DriverStatus; role?: 'explains' | 'offsetting'
+  hotspot?: Hotspot | null; segments?: Breakdown[]; segments_by?: string[]; residual?: number | null
+}
+export interface RootCause {
+  node_id: string; label: string; role: 'explains' | 'offsetting'; path: string[]; path_text: string
+  share_of_root: number | null; hotspot: Hotspot | null; confidence: 'high' | 'medium' | 'low'
+  evidence: 'identity' | 'influence'; sop_refs: string[]
+}
+export interface BaselineComparison {
+  baseline: 'previous' | 'rest' | 'peers'; label: string; value: number | null; baseline_value: number | null
+  delta: number | null; pct_change: number | null; material: boolean; direction: 'up' | 'down' | 'flat'; used: boolean
+}
+export interface Diagnosis {
+  tree: { key: string; name: string; version: number }
+  start_node: string
+  period: { focus: { weeks: number[]; stores: string[]; label: string }
+            baseline: { kind: string; weeks: number[][]; stores: string[]; label: string }; note: string }
+  plan: { value: number | null; actual: number | null; attainment_pct: number | null; gap: number | null } | null
+  headline: string
+  root_causes: RootCause[]
+  offsets: { node_id: string; label: string }[]
+  nodes: DiagnosisNode[]
+  comparisons?: BaselineComparison[]
+  baseline_scaled?: boolean
+}
+export interface DriverTreeRow {
+  tree_id: string; tree_key: string; name: string; description: string; kpi_codes: string[]; version: number
+  origin: 'seed' | 'admin'; enabled: boolean; personas: string[]; created_at: string; updated_at: string
+  runs?: number | null; answers?: number | null; errors?: number | null; avg_ms?: number | null
+  thumbs_up?: number | null; thumbs_down?: number | null; last_used_at?: string | null
+}
+export interface DriverTreeList { trees: DriverTreeRow[]; personas: { persona_code: string; display_name: string }[] }
+export interface DriverTreeDetail extends DriverTreeRow {
+  definition: Record<string, unknown>
+  yaml: string
+  outline: DiagnosisNode[]
+  events: { action: string; detail: Record<string, unknown>; created_at: string; actor: string | null }[]
+  recent_runs: { message_id: string | null; input: Record<string, unknown>; status: string; duration_ms: number | null
+                 created_at: string; username: string | null; persona_code: string | null; question: string | null
+                 feedback_rating: number | null }[]
+}
+export interface TreeValidation { ok: boolean; problems: string[]; outline: DiagnosisNode[]; tree_key: string | null }

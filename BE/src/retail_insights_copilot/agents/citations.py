@@ -12,6 +12,8 @@ import json
 
 
 def citation_key(c: dict) -> str:
+    if c.get("key"):                    # the tool gave the result its own identity (e.g. a driver-tree diagnosis)
+        return f"{c.get('kind')}:{c['key']}"
     if c.get("kind") == "sop":
         return f"sop:{c.get('sop_id')}:{c.get('section')}"
     if c.get("kind") == "doc":
@@ -52,6 +54,11 @@ def describe(c: dict) -> str:
         res = c.get("result") or {}
         cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""
         return f"[{c['id']}] {c.get('title')} - query over uploaded {', '.join(c.get('files', []))}{cols}"
+    if c.get("kind") == "diagnosis":
+        tree = c.get("tree") or {}
+        causes = "; ".join(x.get("label", "") for x in tree.get("root_causes", [])[:3]) or "none found"
+        return (f"[{c['id']}] {c.get('title')} - DRIVER-TREE DIAGNOSIS (tree {c.get('tree_key')} "
+                f"v{c.get('tree_version')}; root causes: {causes}); shown to the user as an interactive tree")
     if c.get("kind") == "model":
         res = c.get("result") or {}
         cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""

@@ -12,7 +12,7 @@ Storyline
 Layouts
 - title: cover (title, subtitle). section: a divider between parts. closing: last slide (title only, or with
   a bullets block of next steps).
-- content: up to 3 blocks. kpis go across the top; one chart or table below. Bullets + chart side by side
+- content: 1-3 blocks (a content slide is never just a title). kpis go across the top; one chart or table below. Bullets + chart side by side
   works well (bullets on the left).
 - two_column: first block on the left, the rest stacked on the right.
 

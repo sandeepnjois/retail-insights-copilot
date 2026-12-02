@@ -31,6 +31,7 @@ from retail_insights_copilot.accounts.router import router as auth_router
 from retail_insights_copilot.admin.repository import AdminRepository
 from retail_insights_copilot.admin.router import router as admin_router
 from retail_insights_copilot.api.voice import router as voice_router
+from retail_insights_copilot.api.voice_live import router as voice_live_router
 from retail_insights_copilot.chat.answer_cache import AnswerCache
 from retail_insights_copilot.chat.assist import vocabulary
 from retail_insights_copilot.chat.context_cache import ConversationContext
@@ -43,6 +44,8 @@ from retail_insights_copilot.db import open_pool
 from retail_insights_copilot.outputs.repository import OutputRepository
 from retail_insights_copilot.outputs.router import router as outputs_router
 from retail_insights_copilot.predictive.repository import ModelRegistry
+from retail_insights_copilot.diagnostics.repository import TreeRegistry
+from retail_insights_copilot.diagnostics.router import router as trees_router
 from retail_insights_copilot.predictive.router import router as models_router
 from retail_insights_copilot.prompts.session import SessionContextStore
 from retail_insights_copilot.security.scope import internal_headers
@@ -76,7 +79,9 @@ async def lifespan(app: FastAPI):
     app.state.answer_cache = AnswerCache(pool)
     app.state.outputs = OutputRepository(pool)
     app.state.models = ModelRegistry(pool)          # predictive models registered by admins (forecasts, what-ifs)
-    copilot = Copilot(directory, redis=redis, models=app.state.models.available_for_user)
+    app.state.trees = TreeRegistry(pool)            # KPI driver trees (diagnosis blueprints) managed by admins
+    copilot = Copilot(directory, redis=redis, models=app.state.models.available_for_user,
+                      trees=app.state.trees.available_for_user)
     app.state.chat = ChatService(repo, context, copilot, uploads, sessions, app.state.credits, app.state.answer_cache)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
@@ -102,9 +107,11 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http
                    allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Voice-Parts"])
 app.include_router(auth_router)
 app.include_router(voice_router)
+app.include_router(voice_live_router)
 app.include_router(admin_router)
 app.include_router(verified_router)
 app.include_router(models_router)
+app.include_router(trees_router)
 app.include_router(uploads_router)
 app.include_router(outputs_router)
 

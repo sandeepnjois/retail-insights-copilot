@@ -10,6 +10,7 @@ export default defineConfig({
     // `make share` serves the UI through a Cloudflare quick tunnel (*.trycloudflare.com). Vite rejects
     // unknown Host headers, so allow those, plus any SHARE_HOSTS=a.example.com,b.example.com (named tunnels).
     allowedHosts: ['.trycloudflare.com', ...(process.env.SHARE_HOSTS?.split(',').filter(Boolean) ?? [])],
-    proxy: { '/api': { target: `http://127.0.0.1:${process.env.API_PORT ?? 8010}`, changeOrigin: true } },
+    // ws: the live voice agent's WebSocket (/api/voice/live) goes through the same proxy
+    proxy: { '/api': { target: `http://127.0.0.1:${process.env.API_PORT ?? 8010}`, changeOrigin: true, ws: true } },
   },
 })

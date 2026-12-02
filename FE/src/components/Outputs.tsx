@@ -29,7 +29,8 @@ export function OutputCard({ file }: { file: GeneratedFile }) {
           <span className="output-title">{file.title}</span>
           {file.meta?.ai_generated && <span className="output-ai" title={file.meta.prompt}>AI-generated image</span>}
           <span className="muted small">{meta}</span>
-          <button type="button" className="output-dl" onClick={download}><DownloadIcon size={13} />Download</button>
+          <button type="button" className="output-dl icon-only" onClick={download} title="Download" aria-label={`Download ${file.filename}`}>
+            <DownloadIcon size={14} /></button>
         </figcaption>
         <Unverified f={file} />
         {error && <div className="error-text small">{error}</div>}
@@ -45,8 +46,8 @@ export function OutputCard({ file }: { file: GeneratedFile }) {
         <Unverified f={file} />
         {error && <span className="error-text small">{error}</span>}
       </span>
-      <button type="button" className="output-dl" onClick={download} aria-label={`Download ${file.filename}`}>
-        <DownloadIcon size={13} />Download
+      <button type="button" className="output-dl icon-only" onClick={download} title="Download" aria-label={`Download ${file.filename}`}>
+        <DownloadIcon size={14} />
       </button>
     </div>
   )
@@ -133,8 +134,9 @@ export function CreatedFiles({ query, onOpenChat, refreshKey, onCount }: {
                       : <span className="muted small">a deleted chat</span>}
                   </div>
                   <div className="lib-actions">
-                    <button type="button" onClick={() => downloadOutput(f).catch((e) => setError(e.message))}>
-                      <DownloadIcon size={13} />Download
+                    <button type="button" className="icon-only" title="Download" aria-label={`Download ${f.filename}`}
+                            onClick={() => downloadOutput(f).catch((e) => setError(e.message))}>
+                      <DownloadIcon size={14} />
                     </button>
                     {confirm === f.file_id ? (
                       <span className="lib-confirm">
@@ -143,7 +145,8 @@ export function CreatedFiles({ query, onOpenChat, refreshKey, onCount }: {
                         <button type="button" onClick={() => setConfirm(null)}>Cancel</button>
                       </span>
                     ) : (
-                      <button type="button" className="danger" onClick={() => setConfirm(f.file_id)}><TrashIcon size={13} />Delete</button>
+                      <button type="button" className="danger icon-only" title="Delete" aria-label={`Delete ${f.filename}`}
+                              onClick={() => setConfirm(f.file_id)}><TrashIcon size={14} /></button>
                     )}
                   </div>
                 </div>

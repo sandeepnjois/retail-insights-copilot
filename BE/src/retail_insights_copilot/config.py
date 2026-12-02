@@ -40,8 +40,26 @@ class Settings:
     embedding_model: str = os.getenv("EMBEDDING_MODEL_ID", "openai/text-embedding-3-small")
     embedding_dims: int = _int("EMBEDDING_DIMS", 1536)
     stt_model: str = os.getenv("STT_MODEL_ID", "grok-stt-1-0")          # speech -> text
-    tts_model: str = os.getenv("TTS_MODEL_ID", "gpt-4o-mini-tts")       # text -> speech
-    tts_voice: str = os.getenv("TTS_VOICE", "coral")
+    tts_model: str = os.getenv("TTS_MODEL_ID", "gemini-3.8-flash-lite-tts")   # text -> speech
+    tts_voice: str = os.getenv("TTS_VOICE", "Leda")
+    tts_instructions: str = os.getenv("TTS_INSTRUCTIONS", "Speak in a warm, business friendly tone")
+    # mp3 | wav. Empty = per model: Gemini speech models only return wav / pcm, others mp3 (smaller)
+    tts_format: str = os.getenv("TTS_FORMAT", "")
+
+    # Voice mode (the gateway's OpenAI-compatible realtime WebSocket): the model transcribes what the user says,
+    # which is sent to the chat as their message, and reads the chat's answers aloud. One fixed voice.
+    voice_agent_model: str = os.getenv("VOICE_AGENT_MODEL", "grok-voice-3-0")       # empty = live voice off
+    voice_agent_voice: str = os.getenv("VOICE_AGENT_VOICE", "Liora")
+    voice_agent_usd_per_minute: float = float(os.getenv("VOICE_AGENT_USD_PER_MINUTE", "0.08"))   # connected time
+    voice_agent_max_minutes: int = _int("VOICE_AGENT_MAX_MINUTES", 15)
+
+    @property
+    def realtime_url(self) -> str:
+        return self.llm_base_url.rstrip("/").replace("https://", "wss://", 1).replace("http://", "ws://", 1) + "/realtime"
+
+    @property
+    def tts_audio_format(self) -> str:
+        return self.tts_format or ("wav" if self.tts_model.startswith("gemini") else "mp3")
 
     # Service-to-service trust (API -> A2A agents -> MCP servers)
     internal_token: str = os.getenv("INTERNAL_SERVICE_TOKEN", "")
@@ -126,6 +144,11 @@ class Settings:
     # The reference model host (BE/model_host) started with the backend for local use; 0 = don't start it
     model_host_port: int = _int("MODEL_HOST_PORT", 8201)
 
+    # KPI driver trees (diagnosis blueprints): registered in app.driver_trees, walked by the Diagnostic Analyst agent
+    # through the diagnostics MCP server for why-questions.
+    mcp_diagnostics_port: int = _int("MCP_DIAGNOSTICS_PORT", 8106)
+    a2a_diagnostic_port: int = _int("A2A_DIAGNOSTIC_ANALYST_PORT", 9107)
+
     @property
     def mcp_tenant_url(self) -> str:
         return f"http://127.0.0.1:{self.mcp_tenant_port}/mcp"
@@ -147,13 +170,18 @@ class Settings:
         return f"http://127.0.0.1:{self.mcp_models_port}/mcp"
 
     @property
+    def mcp_diagnostics_url(self) -> str:
+        return f"http://127.0.0.1:{self.mcp_diagnostics_port}/mcp"
+
+    @property
     def a2a_agent_urls(self) -> dict[str, str]:
         return {"data_analyst": f"http://127.0.0.1:{self.a2a_data_port}",
                 "sop_advisor": f"http://127.0.0.1:{self.a2a_sop_port}",
                 "document_analyst": f"http://127.0.0.1:{self.a2a_doc_port}",
                 "viz_designer": f"http://127.0.0.1:{self.a2a_viz_port}",
                 "report_builder": f"http://127.0.0.1:{self.a2a_report_port}",
-                "scenario_analyst": f"http://127.0.0.1:{self.a2a_scenario_port}"}
+                "scenario_analyst": f"http://127.0.0.1:{self.a2a_scenario_port}",
+                "diagnostic_analyst": f"http://127.0.0.1:{self.a2a_diagnostic_port}"}
 
     def pg_conninfo(self, role: str = "admin", app: str = "retail-insights-copilot") -> str:
         from psycopg.conninfo import make_conninfo

@@ -1,0 +1,217 @@
+# =====================================================================================================================
+# Driver tree: net sales
+# ---------------------------------------------------------------------------------------------------------------------
+# How a store or district leader explains a sales move: traffic x conversion x average transaction value, then the
+# operational levers behind each one. Written from the variance-attribution rules in SOP-DM-001 4.1 and the
+# conversion diagnostics in SOP-SM-002 5.3.
+#
+#   Net sales  (sum)                              = Traffic x Conversion x ATV
+#   ├── Foot traffic                              outside the store's control (weather, events, mall traffic)
+#   ├── Conversion rate                           ~ out-of-stock rate (−), floor coverage (+)
+#   └── Average transaction value                 = Units per transaction x Average net price per unit
+#       ├── Units per transaction                 add-on selling
+#       └── Average net price per unit            ~ discount rate (−), return rate (−), average list price (+, mix)
+#
+# Measures are additive SQL aggregates (SUM / COUNT) over a source; ratios are ratio-of-sums.
+# =====================================================================================================================
+key: net_sales
+name: Net sales driver tree
+description: >-
+  Why net sales moved, versus earlier weeks, the rest of the quarter or peer stores: traffic x conversion x average
+  transaction value, then in-stock, floor coverage, add-on selling, discounting, returns and price mix, by category,
+  vendor, product, day and store.
+version: 1
+kpis: [SM_01, DM_01, SM_02, SM_03, SM_04]
+personas: [store_manager, district_manager]
+questions:
+  - Why were sales down in weeks 29 to 32?
+  - Why did S101 miss plan in September?
+  - What drove the drop in conversion in August?
+  - Why is S104 selling less than the other stores?
+baseline: rest
+policy:
+  min_share: 0.25
+  max_branches: 2
+  max_depth: 5
+  hotspot_share: 0.5
+
+sources:
+  store_day:
+    label: Store daily flash (POS, door counters, time and attendance)
+    from: fact_store_daily
+    week: fiscal_week
+    store: store_id
+    dimensions:
+      day_type: {label: Weekday or weekend, expr: "CASE WHEN day_of_week IN ('Saturday', 'Sunday') THEN 'Weekend' ELSE 'Weekday' END"}
+      day_of_week: {label: Day of week, expr: day_of_week}
+      store: {label: Store, expr: store_id}
+  item_week:
+    label: Item sales by week
+    from: fact_sales_weekly s JOIN dim_product p ON p.sku = s.sku
+    week: s.fiscal_week
+    store: s.store_id
+    dimensions:
+      category: {label: Category, expr: p.category}
+      subcategory: {label: Subcategory, expr: p.subcategory}
+      brand: {label: Brand, expr: p.brand}
+      vendor: {label: Vendor, expr: p.vendor_name}
+      product: {label: Product, expr: p.product_name}
+      store: {label: Store, expr: s.store_id}
+  inventory_week:
+    label: Store inventory by item and week
+    from: fact_inventory_weekly i JOIN dim_product p ON p.sku = i.sku
+    week: i.fiscal_week
+    store: i.store_id
+    dimensions:
+      category: {label: Category, expr: p.category}
+      vendor: {label: Vendor, expr: p.vendor_name}
+      product: {label: Product, expr: p.product_name}
+      store: {label: Store, expr: i.store_id}
+  plan_week:
+    label: Weekly financial plan
+    from: fact_sales_plan
+    week: fiscal_week
+    store: store_id
+
+root:
+  id: net_sales
+  label: Net sales
+  unit: currency
+  direction: higher_is_better
+  kpi: SM_01
+  source: item_week
+  value: {sum: SUM(s.net_sales)}
+  plan: {source: plan_week, sum: SUM(net_sales_plan)}
+  segments: [category, store]
+  sop_refs: [SOP-DM-001]
+  guidance: >-
+    Net sales = traffic x conversion x ATV. Find which of the three moved, then go one level down. Traffic down with
+    conversion holding is external (weather, events, mall traffic): note it, no store action. Conversion down points
+    to in-stock and floor coverage first. ATV down with UPT down is add-on selling; ATV down with UPT flat is mix or
+    discounting (check the promo calendar). A miss against plan with steady drivers means the plan stepped up.
+  decomposition: multiplicative
+  children:
+    - id: traffic
+      label: Foot traffic
+      unit: count
+      direction: higher_is_better
+      source: store_day
+      value: {sum: SUM(foot_traffic)}
+      segments: [day_type, day_of_week, store]
+      material: {pct: 3}
+      guidance: >-
+        Visitors counted at the door. Mostly outside the store's control (weather, local events, mall traffic,
+        marketing); a dip on specific days points to an event or closure.
+
+    - id: conversion
+      label: Conversion rate
+      unit: percent
+      direction: higher_is_better
+      kpi: SM_02
+      source: store_day
+      value: {num: SUM(transaction_count), den: SUM(foot_traffic), scale: 100}
+      segments: [day_type, day_of_week, store]
+      material: {abs: 0.5}
+      sop_refs: [SOP-SM-002]
+      guidance: >-
+        Share of visitors who buy. With traffic steady, a drop means shoppers came in and did not find what they
+        wanted or were not helped: check out-of-stocks first, then floor coverage against the traffic curve. Traffic
+        up with conversion down suggests under-coverage at peak or promo browsers.
+      drivers:
+        - id: oos_rate
+          label: Out-of-stock rate
+          unit: percent
+          direction: lower_is_better
+          effect: negative
+          kpi: SM_04
+          source: inventory_week
+          value: {num: SUM(i.days_out_of_stock), den: COUNT(*) * 7, scale: 100}
+          segments: [category, vendor, product]
+          material: {abs: 1.0}
+          sop_refs: [SOP-SM-001]
+          guidance: >-
+            Share of item-days with nothing sellable on the floor. Concentrated in one vendor means a supply problem
+            (vendor or DC delay: SOP-SM-001 5.4); spread across categories means replenishment or on-shelf execution.
+        - id: coverage
+          label: Labor hours per 100 visitors
+          unit: decimal
+          direction: higher_is_better
+          effect: positive
+          source: store_day
+          value: {num: SUM(actual_labor_hours), den: SUM(foot_traffic), scale: 100}
+          segments: [day_type, day_of_week]
+          material: {pct: 5}
+          sop_refs: [SOP-SM-002]
+          guidance: >-
+            Floor coverage relative to demand. Lower coverage on the days conversion fell means the schedule is not
+            following the traffic curve (SOP-SM-002 4.2).
+
+    - id: atv
+      label: Average transaction value
+      unit: currency
+      direction: higher_is_better
+      kpi: SM_03
+      source: store_day
+      value: {num: SUM(net_sales), den: SUM(transaction_count)}
+      segments: [day_type, store]
+      material: {pct: 2}
+      guidance: >-
+        Basket size in dollars = units per transaction x average net price per unit. Read UPT and price together:
+        UPT down is add-on selling; price down with UPT flat is mix or discounting.
+      decomposition: multiplicative
+      children:
+        - id: upt
+          label: Units per transaction
+          unit: decimal
+          direction: higher_is_better
+          source: store_day
+          value: {num: SUM(units_sold), den: SUM(transaction_count)}
+          segments: [day_type, store]
+          material: {pct: 2}
+          sop_refs: [SOP-SM-002]
+          guidance: Add-on selling ("Greet-Ask-Fit-Add", SOP-SM-002 5.2). Promo-driven single-item baskets also lower it.
+        - id: aur
+          label: Average net price per unit
+          unit: currency
+          direction: higher_is_better
+          source: store_day
+          value: {num: SUM(net_sales), den: SUM(units_sold)}
+          segments: [store]
+          material: {pct: 2}
+          guidance: >-
+            Net dollars per unit sold. Lower with steady list prices means deeper discounting or more returns; a
+            shift to cheaper items shows as a lower average list price.
+          drivers:
+            - id: discount_rate
+              label: Discount rate
+              unit: percent
+              direction: lower_is_better
+              effect: negative
+              source: item_week
+              value: {num: SUM(s.discount_amount), den: SUM(s.gross_sales), scale: 100}
+              segments: [category, product]
+              material: {abs: 1.0}
+              sop_refs: [SOP-DM-002]
+              guidance: >-
+                All discounts (promotion, price match, service recovery, loyalty) as a share of sales at list price.
+                Outside the promo calendar, a rise is unplanned markdowns: the controllable part (SOP-DM-002 5.3).
+            - id: return_rate
+              label: Return rate
+              unit: percent
+              direction: lower_is_better
+              effect: negative
+              source: item_week
+              value: {num: SUM(s.return_amount), den: SUM(s.gross_sales), scale: 100}
+              segments: [category, product]
+              material: {abs: 0.75}
+              guidance: Refunds as a share of sales at list price. A rise in one category points to product or fit issues.
+            - id: avg_list_price
+              label: Average list price per unit sold
+              unit: currency
+              direction: higher_is_better
+              effect: positive
+              source: item_week
+              value: {num: SUM(s.gross_sales), den: SUM(s.units_sold)}
+              segments: [category]
+              material: {pct: 3}
+              guidance: Price mix. Lower means the mix moved to cheaper items or categories (seasonal shifts, clearance).

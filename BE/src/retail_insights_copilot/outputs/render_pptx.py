@@ -47,6 +47,9 @@ class PptxRenderer:
             self.prs.slide_width, self.prs.slide_height = Inches(W), Inches(H)
         layouts = self.prs.slide_layouts
         self.blank = next((lay for lay in layouts if lay.name.lower() == "blank"), layouts[len(layouts) - 1])
+        if not b.pptx_template:     # the default template's other layouts carry media Keynote can't import
+            for lay in [lay for lay in layouts if lay is not self.blank]:
+                layouts.remove(lay)
         self.n = 0
 
     # -- primitives -----------------------------------------------------------------------------

@@ -22,18 +22,20 @@ FE (React 19 + Vite, :5173)
           data_analyst :9101   sop_advisor :9102   viz_designer :9103   document_analyst :9104
           report_builder :9105 (orchestrator tool `create_output`)
           scenario_analyst :9106 (only offered when the persona has an enabled model)
+          diagnostic_analyst :9107 (why-questions; only offered when the persona has an enabled driver tree)
         → MCP servers:  tenant_data :8101 (governed KPIs + guarded SQL, Postgres RLS)
                         sop_knowledge :8102 (pgvector + full-text over SOPs)
                         user_docs :8103 (uploaded files: search, read, DuckDB SQL over sheets)
                         outputs :8104 (documents, decks, spreadsheets, infographics, images)
                         models :8105 (registered predictive models) ──HTTP──► model endpoints (hosted elsewhere;
                                                                             reference host BE/model_host :8201)
+                        diagnostics :8106 (KPI driver trees: the deterministic walk, under RLS)
 ```
 - Infrastructure (docker compose): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow on 127.0.0.1:5050
   and RustFS (S3-compatible, not MinIO) on :9000.
 - The LLM is reached through an OpenAI-compatible gateway (llmgateway.io). `LLM_MODEL_ID` in `.env` picks the
   model.
-- SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `file` (`{file}`), `answer.completed`
+- SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `answer.completed`
   (or `turn.cancelled` when the user presses Stop: `POST /api/conversations/{id}/stop`; the partial answer is saved as
   status `cancelled` and A2A agents get `tasks/cancel`),
   `suggestions` (an empty list when follow-ups are skipped) and `done`.
@@ -70,6 +72,22 @@ FE (React 19 + Vite, :5173)
   The `models` MCP server reads the registry on every call. Contract: [docs/model-contract.md](../docs/model-contract.md).
   `BE/model_host/` is a separate reference host (never imports the app; a test enforces it), seeded from
   `db/app/seed/models.yaml`.
+- **Driver trees (diagnostics).** Why-questions go to the Diagnostic Analyst, which walks a governed tree
+  (`data/driver_trees/*.yaml` → `app.driver_trees`, migration 015; schema `diagnostics/tree.py`). The walk is
+  deterministic (`diagnostics/engine.py`: LMDI for multiplicative nodes, mix/rate for ratios, segment drills with
+  hotspots, root causes with confidence); the engine only gets a tree and a `run(sql)` callable, so tests run it on
+  DuckDB over the CSVs. The result is one `kind: diagnosis` citation carrying the whole walk in `tree` (drawn by
+  `FE/src/components/Diagnosis.tsx` + lazy `DriverTreeCanvas.tsx`, React Flow), plus `driver_segments` evidence
+  tables. A diagnosis is never a data card or a chart; the Redis window keeps its node table, not the tree.
+  Seeded trees follow their file on `make db-app` until an admin edits one (origin `admin`). Admin: Driver trees tab,
+  `/api/admin/driver-trees` (validate = schema + SQL guard + LIMIT 0 dry run).
+- **Voice.** Read-aloud: `/api/voice/speak` (TTS_MODEL_ID default `gemini-3.8-flash-lite-tts`, voice Leda, WAV; style
+  from `TTS_INSTRUCTIONS`). Voice mode: WebSocket `/api/voice/live` (`api/voice_live.py`) relays the browser's mic to the
+  gateway's realtime API (`VOICE_AGENT_MODEL`, default `grok-voice-3-0`), used only to transcribe and to read text.
+  The browser posts each transcript through ChatView's normal `send()` and feeds the streaming answer to a
+  `SpeechFeed` (`FE/src/liveVoice.ts`), which sends each finished sentence back to be read verbatim. Calls are logged
+  in `app.voice_sessions`, charged as ledger kind `voice`. Prompt: registry `voice_agent` (reading instructions).
+  The Vite proxy needs `ws: true` for it.
 - **Accounts.** Cookie sessions (`accounts/`), profiles (store vs district persona) and daily credits. Usage
   is priced via `LLM_PRICING`.
 - **Tracing.** One MLflow trace per turn, with explicit spans across the API, agents and MCP servers
@@ -86,6 +104,7 @@ FE (React 19 + Vite, :5173)
 | `.../prompts/` | registry client, templates, use-case profile, session context |
 | `.../outputs/` | generated files: document model, checks, renderers, repository, `/api/outputs` router |
 | `.../predictive/` | model registry: protocol adapters, contract checks, repository, admin router |
+| `.../diagnostics/` | driver trees: definition schema, the walk, registry, admin router (`data/driver_trees/` holds the trees) |
 | `BE/model_host/` | reference model host (3 models, `ric-model/v1`); stands in for externally hosted models |
 | `.../accounts/`, `admin/`, `verified/`, `uploads/`, `security/` | sign-in and credits, governance API, verified SQL, user files, service auth and SQL guard |
 | `.../llm.py`, `observability.py` | LLM client (incl. `repair_tool_names`), tracing |
@@ -101,6 +120,7 @@ make status | make stop | make chat Q="..." USER_=laura.mitchell
 make prompts          # register prompts (never overwrites UI edits)
 make prompts-update   # repo templates → new MLflow versions where they differ (alias unchanged)
 cd BE && uv run python scripts/register_prompts.py --update --promote   # …and move @production to them
+cd BE && uv run python scripts/register_prompts.py --update --promote --only diagnostic_analyst   # just one prompt
 make eval ARGS="--conversations CV03,CV13"
 cd FE && npm run build && npm run lint   # tsc + vite build; lint is oxlint (no ESLint config)
 ```
@@ -128,9 +148,17 @@ Seeded users: `daniel.okafor` (store manager, S101), `laura.mitchell` (district 
   `uv run python -m uvicorn retail_insights_copilot.api.main:app --port 8019`. It uses the running agents.
   Changes in agent or MCP code need a backend restart.
 - The FE has no ESLint config; use oxlint (`npm run lint`).
-- Tests: `cd BE && uv run pytest` (outputs renderers and checks, predictive models and contract run without services).
+- Tests: `cd BE && uv run pytest` (outputs renderers and checks, predictive models and contract, and the driver-tree
+  engine on DuckDB run without services).
+- The FE's DataTable owns the `dt-` CSS prefix; the driver-tree diagram uses `dtree-`.
 - `register_prompts.py --update --promote` promotes EVERY template that differs from MLflow, not just the one you
-  changed. To publish one prompt, register the new version and move only its alias.
+  changed. To publish one prompt, add `--only <name> [<name> ...]`.
 - A `usecase.yaml` change reaches users only after their session context is rebuilt: Admin → flush session
   contexts (or sign in again).
+- Gemini speech models only return WAV / PCM (`response_format: mp3` is a 400).
+- Grok realtime (via the gateway) ignores `create_response: false` and replies after every utterance; the relay
+  cancels untagged responses. It also ignores a `response.create` that adds no new conversation item, so each read
+  is a `<read>` item + `response.create` with `metadata`. Keep the voice stateless (delete items) or it embellishes.
+- Test voice mode from a script with a WebSocket client against :8019 (session cookie + `Origin: http://localhost:5173`,
+  24 kHz PCM16 frames as `{type: audio}`, then `{type: speak, text}`); the browser audio path needs a real mic.
 - Quick Look (`qlmanage`) hangs on PPTX slides with native charts; inspect decks with python-pptx instead.

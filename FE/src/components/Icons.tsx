@@ -44,3 +44,9 @@ export const FilesIcon = ({ size = 17, className }: P) =>
   svg(size, className, <><path d="M4 7.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9.5a2 2 0 0 0-2-2h-6.2L9.9 5.3A1.5 1.5 0 0 0 8.7 4.8H6A2 2 0 0 0 4 6.8z" /><path d="M8 13h8M8 16.5h5" /></>)
 export const TrashIcon = ({ size = 15, className }: P) =>
   svg(size, className, <><path d="M4.5 7h15" /><path d="M9.5 7V5h5v2" /><path d="M6.5 7l1 12.5h9l1-12.5" /></>)
+export const WaveIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" />)
+export const MicOffIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <><path d="M9 9v2.5a3 3 0 0 0 5.1 2.1M15 10.5V6.5a3 3 0 0 0-5.7-1.3" /><path d="M5.5 11a6.5 6.5 0 0 0 10.8 4.9M18.3 13a6.5 6.5 0 0 0 .2-2" /><path d="M12 17.5V21" /><path d="M4 4l16 16" /></>)
+export const PhoneOffIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <><path d="M3.5 14.5c4.7-4.2 12.3-4.2 17 0l-1.8 2.4a1 1 0 0 1-1.3.3l-2.6-1.4a1 1 0 0 1-.5-1v-1.6a11 11 0 0 0-4.6 0v1.6a1 1 0 0 1-.5 1l-2.6 1.4a1 1 0 0 1-1.3-.3z" /></>)

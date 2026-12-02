@@ -162,3 +162,16 @@ def test_kpi_tiles_hold_a_number_not_a_name(studio):
     g = InfographicSpec(title="Q3", kpis=[Kpi(label="Top store", value="East Crossroads", source_id="D1")])
     with pytest.raises(SpecRejected, match="one number"):
         studio.infographic(g)
+
+
+def test_title_only_content_slides_and_data_free_decks_are_rejected(studio):
+    deck = DeckSpec(title="x", slides=[Slide(layout="title", title="Q3"), Slide(title="Sales were below plan"),
+                                       Slide(layout="section", title="Next")])
+    with pytest.raises(SpecRejected) as e:
+        studio.deck(deck)
+    assert "slides [2]" in str(e.value) and "none of the conversation's data" in str(e.value)
+
+
+def test_decks_carry_only_the_blank_layout(studio):
+    f = studio.deck(DeckSpec(title="x", slides=[Slide(title="t", blocks=[Block(type="table", source_id="D1")])]))
+    assert [lay.name for lay in Presentation(io.BytesIO(f.data)).slide_layouts] == ["Blank"]

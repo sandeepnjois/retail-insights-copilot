@@ -902,8 +902,11 @@ Agent traces tags those turns **⚡ answer cache**. `chat_cli.py --cache use|ref
 
 ## Evaluation
 
-`make eval` runs the regression suite: 146 questions in 38 multi-turn conversations, asked as the three
-users. Each answer is graded against the answer key and the run is logged to MLflow with three headline
+`make eval` runs the regression suite: 298 questions in 140 multi-turn conversations across 45 scenarios (data,
+SOPs, diagnoses, forecasts and what-ifs, generated files, uploads, security, robustness), asked as the three users
+and rated Very easy to Very difficult. The set is a folder of CSVs, [eval/golden_set/](eval/golden_set/)
+(questions, scenarios, difficulty levels, users, reference); its Very easy rows carry the exact expected answer, re-checked against the data by `make eval-check`. Each answer is
+graded against the set and the run is logged to MLflow with three headline
 metrics: `accuracy` (0-100), `latency_p50_s` and `cost_per_question_usd`. Each run gets its own MLflow
 experiment (`retail-insights-copilot-eval/<run name>`) holding the run and its chat-turn traces, so the app
 experiment keeps real usage only. The traces carry the eval assessments, and `failures.md` shows what went wrong for each failing question and at which stage. See

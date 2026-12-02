@@ -119,7 +119,7 @@ FE (React 19 + Vite, :5173)
 | `BE/db/tenant`, `BE/db/app` | SQL migrations (tenant data + RLS; app schema) |
 | `BE/scripts/` | loaders, `run_backend.py`, `register_prompts.py`, `chat_cli.py` |
 | `FE/src/components/` | chat UI: `ChatView`, `MessageItem`, `Chart`, `DataTable`, `Sources`, `CiteChip`, `Outputs` (file cards, library tab), `WorkingIndicator`, `admin/` (incl. `ModelsTab`) |
-| `eval/` | question set + answer key, `run_regression.py`, `judge.py` (`make eval`) |
+| `eval/` | eval set `golden_set/*.csv` (questions, scenarios, difficulty, users, reference; Very easy rows carry exact outputs, `make eval-check`), `eval_set.py`, `fixtures/`, `run_regression.py`, `judge.py` (`make eval`) |
 
 ## Commands
 ```bash

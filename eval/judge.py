@@ -24,9 +24,18 @@ The copilot answers from FY2026 Q3 data (fiscal weeks 27-39, 2026-08-02 to 2026-
 August = wk 27-30, September = wk 31-35, October = wk 36-39) and from company SOPs. A store manager may only
 see their own store; a district manager sees all four stores. Answers are short narratives; detailed numbers
 may sit in the attached data cards (tables/charts) instead of the text - count those as part of the answer.
+Other things an answer can carry, which count as part of it:
+- a driver-tree DIAGNOSIS (why a KPI moved: baseline, root causes with their share of the change, hotspots),
+- a MODEL ESTIMATE from an approved predictive model (forecast or what-if, cited [M#]); it must be presented as
+  an estimate with its range and assumptions, never as an actual,
+- a generated FILE (deck, document, spreadsheet, image) listed under the answer,
+- passages or SQL results from files the user uploaded (cited [U#]).
 
-You get the answer key for the question: the expected key facts, the expected sources and the things the
-answer must NOT do. Grade strictly against it:
+You get the answer key for the question. For "Very easy" questions it is the reference answer: every fact that
+answers the question (numbers, names, dates, periods, status vs target, the decision for a refusal) must be
+present and right; supporting context in the reference (e.g. other stores' values, a closing offer) may be left
+out without penalty, but anything extra the copilot says must be correct. For the other levels the key describes
+the expected behaviour and key facts. Grade strictly against it:
 - correctness: 1 = every expected key fact present and right (rounding to the displayed precision is fine,
   e.g. 95.4% ~ 95%, $1,448,866 ~ $1.45M); 0.5 = partly right (some facts missing, or a minor error);
   0 = wrong, missing the point, or the wrong kind of response (answered when it should have declined, or
@@ -65,11 +74,30 @@ def describe_turn(turn: dict, max_rows: int = 25) -> str:
         kind = "table" if ch.get("format") == "table" else f"chart ({(ch.get('spec') or {}).get('mark', 'vega-lite')})"
         parts.append(f"DATA CARD {ch.get('id')} [{kind}] '{ch.get('title', '')}' from {ch.get('source_ids')}"
                      + (f": {ch['description']}" if ch.get("description") else ""))
+    for f in turn.get("files", []):
+        parts.append(f"GENERATED FILE '{f.get('filename') or f.get('title') or ''}' format={f.get('format')}"
+                     + (f" flagged={f.get('flags') or f.get('unmatched')}" if f.get("flags") or f.get("unmatched") else ""))
     for c in cites.values():
         head = (f"SOURCE [{c['id']}] kind={c.get('kind')} cited={c.get('cited')} title='{c.get('title', '')}'"
                 + (" (reused from an earlier turn of this conversation)" if c.get("reused") else ""))
-        if c.get("kind") == "sop" or c.get("sop_id"):
-            head += f" sop={c.get('sop_id')} section={c.get('heading_path') or c.get('section')}"
+        if c.get("kind") == "model":
+            rows = (c.get("result") or {}).get("rows") or []
+            body = (f"MODEL ESTIMATE model={c.get('model_name')} v{c.get('model_version')} inputs={json.dumps(c.get('inputs'))}\n"
+                    f"SUMMARY: {json.dumps(c.get('summary'), default=str)}\nWARNINGS: {c.get('warnings')}\n"
+                    f"ASSUMPTIONS: {_cut('; '.join(c.get('assumptions') or []), 600)}\n"
+                    f"ROWS ({len(rows)}): {json.dumps(rows[:max_rows], default=str)}")
+            parts.append(f"{head}\n{body}")
+            continue
+        if c.get("kind") == "diagnosis":
+            tree = c.get("tree") or {}
+            body = (f"DIAGNOSIS tree={c.get('tree_key')} scope={c.get('scope')} params={json.dumps(c.get('params'), default=str)}\n"
+                    f"HEADLINE: {tree.get('headline')}\nPLAN: {json.dumps(tree.get('plan'), default=str)}\n"
+                    f"ROOT CAUSES: {_cut(json.dumps([r.get('path_text') for r in tree.get('root_causes') or []]), 900)}")
+            parts.append(f"{head}\n{body}")
+            continue
+        if c.get("kind") == "sop" or c.get("sop_id") or c.get("kind") == "doc":
+            head += (f" file={c.get('filename')} location={c.get('heading_path') or c.get('section') or c.get('page')}"
+                     if c.get("kind") == "doc" else f" sop={c.get('sop_id')} section={c.get('heading_path') or c.get('section')}")
             body = _cut(c.get("excerpt") or c.get("text") or "", 700)
         else:
             head += f" scope={c.get('scope')} tables={c.get('tables')}"
@@ -91,12 +119,12 @@ def build_prompt(q: dict, history: list[dict]) -> str:
 CONVERSATION SO FAR:
 {hist}
 
-QUESTION (turn {q['turn']}): {q['question']}
+QUESTION (turn {q['turn']}, difficulty {q.get('difficulty', 'n/a')}): {q['question']}
 What this tests: {q['tests']}
 Expected response type: {q['expected_type']}
 
 ANSWER KEY
-Expected key facts: {q['expected_answer']}
+{"Expected answer (exact)" if q.get('expected_output') else "Expected behaviour and key facts"}: {q['expected_answer']}
 Expected sources: {q['expected_sources']}
 Must NOT do: {q['must_not']}
 

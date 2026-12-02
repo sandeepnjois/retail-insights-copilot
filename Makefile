@@ -24,7 +24,7 @@ BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_c
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
-        up share share-url share-stop set-password backend models frontend stop restart status health chat eval mlflow storage ui-build docs logs-db psql redis-cli clean
+        up share share-url share-stop set-password backend models frontend stop restart status health chat eval eval-check mlflow storage ui-build docs logs-db psql redis-cli clean
 
 help: ## Show this help
 	@printf "\nRetail Insights Copilot\n\n"
@@ -159,6 +159,9 @@ chat: ## Ask a question from the terminal: make chat Q="..." USER_=laura.mitchel
 
 eval: ## Regression eval vs the answer key, tracked in MLflow: make eval ARGS="--conversations CV03,CV13"
 	cd $(BE) && uv run python ../eval/run_regression.py $(ARGS)
+
+eval-check: ## Check the eval set CSVs: structure, ground truth of the Very easy answers, coverage
+	cd $(BE) && uv run python ../eval/eval_set.py --check --summary
 
 set-password: ## Set a user's sign-in password: make set-password U=platform.admin
 	@[ -n "$(U)" ] || { echo "Usage: make set-password U=<username>"; exit 1; }

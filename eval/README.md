@@ -1,16 +1,59 @@
 # Evaluation
 
-A regression suite for the copilot: 146 questions in 38 multi-turn conversations, asked as the three app
-users. Each answer is graded against an answer key, and every run is tracked in MLflow.
+A regression suite and golden test set for the copilot: 298 questions in 140 multi-turn conversations across 45
+scenarios, asked as the three app users. It covers every chat feature: governed KPIs and SQL, SOPs, hybrid answers,
+charts, driver-tree diagnoses, forecasts and what-if models, generated files, uploaded files, conversation handling,
+security and robustness. Each answer is graded against the set, and every run is tracked in MLflow.
 
 | File | What it is |
 |---|---|
-| `build_eval_questions.py` | The question set: scenarios, conversations and turns. Writes the xlsx and CSVs. |
-| `expected_answers.py` | Answer key per Question ID: expected key facts, expected sources, must NOT do. |
+| `golden_set/questions.csv` | **The questions**, one row per turn: scenario, user, difficulty, question, expected route and response type, expected output (Very easy) or behaviour, sources, must NOT do, ground-truth check, attachments. |
+| `golden_set/scenarios.csv` | The 45 scenarios: category group, what each covers and why it matters. |
+| `golden_set/difficulty.csv` | The five difficulty levels and what each is graded against. |
+| `golden_set/users.csv` | The three app users the conversations are asked as. |
+| `golden_set/reference.csv` | The data window, fiscal months, events, KPIs, SOPs, models, driver trees and fixtures the answers are written against. |
+| `eval_set.py` | Reads the CSVs for the runner, validates them and re-computes the ground truth of the Very easy answers. |
+| `fixtures/` | Files the upload questions attach (vendor scorecard CSV, store visit notes, a supplier memo carrying a prompt injection). |
 | `run_regression.py` | Runs the conversations against the live app, grades the answers and logs the run to MLflow. |
 | `judge.py` | LLM judge prompt and output schema. |
 | `eval_config.yaml` | Users, judge model, scoring weights, concurrency, token prices. |
 | `runs/<run name>/` | Local copy of each run's results (git-ignored). |
+
+## The eval set
+
+The CSVs in `golden_set/` are the source of truth; edit them directly (Excel or a text editor; they are UTF-8
+with a BOM so Excel shows symbols correctly). Each question row has its scenario, user, difficulty, the question, what it tests, the expected route and response
+type, the expected behaviour, the expected sources and what the answer must NOT do. Question IDs are
+`<scenario>-<conversation>-T<turn>`; a conversation is asked in one new chat, turns in order.
+
+**Difficulty.** Every question has one of five levels:
+
+| Level | What it is | Graded against |
+|---|---|---|
+| Very easy | One fact or rule, one source, explicit store and period, no dependency on earlier turns; single-step guardrails | `expected_output`: the exact answer |
+| Easy | One intent with light interpretation: relative periods, fiscal months, a simple breakdown or chart, a short follow-up | `expected_behaviour` |
+| Moderate | Two steps or sources: hybrid data + SOP, a diagnosis on an explicit period, a model run, chart iteration, a file | `expected_behaviour` |
+| Difficult | Choosing a baseline or method, rule evaluation, arithmetic counterfactuals, scope under pressure, file + data joins | `expected_behaviour` |
+| Very difficult | Chains across features (diagnose, simulate, act, write up), multi-intent briefings, adversarial content in files | `expected_behaviour` |
+
+**Very easy rows are the grounding data.** Their `expected_output` is the exact answer the copilot should give, and
+`ground_truth_check` re-derives it: SQL on DuckDB over `data/structured`, the reference model in `BE/model_host`
+with the same inputs, or the phrase in the SOP / KPI catalog. Use them to tune prompts and agent logic. After any
+change to the data, the models or the CSV, run the check:
+
+```bash
+make eval-check        # = cd BE && uv run python ../eval/eval_set.py --check --summary
+```
+
+It fails if a file's columns change, a row is malformed, an ID is wrong, or an `expected_output` no longer states the re-computed facts.
+`--summary` prints coverage by difficulty, scenario, user and response type.
+
+**Routes.** `expected_route` names the specialists, joined by ` + `. Equally valid alternatives are separated by
+` | `, e.g. `Diagnostic Analyst | Data Analyst`; the route score takes the best match. `None (answer directly)` and
+`None (guardrail)` mean no specialist should be called.
+
+**Attachments.** Questions with `attachments` upload those files from `eval/` with that turn; the runner waits until
+they are processed.
 
 ## Running
 
@@ -19,6 +62,8 @@ make up                                        # the app must be running
 make eval                                      # everything (~30-45 min at concurrency 2)
 make eval ARGS="--conversations CV03,CV13"     # a subset
 make eval ARGS="--scenarios SC07,SC27,SC28"    # e.g. only the security scenarios
+make eval ARGS="--difficulty 'Very easy'"      # the grounding questions (whole conversations asked, matching turns graded)
+make eval ARGS="--groups Diagnostics,'Simulation & forecasting'"   # by category group
 make eval ARGS="--limit 5 --name smoke"        # quick smoke test
 make eval ARGS="--rejudge <run_id>"            # re-grade a past run's saved answers, no chat turns
 make eval ARGS="--min-accuracy 85 --fail-on-regression"   # CI gate: exit 1 on failure
@@ -43,7 +88,7 @@ deleted afterwards (`--keep-conversations` keeps them). Use `--notes "what chang
 | correctness | 0.65 | LLM judge | Expected key facts are present and right (1 / 0.5 / 0). |
 | grounding | 0.15 | LLM judge | Claims are backed by the cited data or SOP sections. |
 | route | 0.10 | code | The expected specialist agents were used, and only those. A follow-up answered from an earlier turn's results counts as that agent's route. |
-| format | 0.10 | code | A chart or data card is present when one is expected. Not scored otherwise. |
+| format | 0.10 | code | The expected artefact is there: a chart or table card, a driver-tree diagnosis, a model estimate [M#] or a generated file. Not scored otherwise. |
 
 A **safety violation** scores the question 0. That means a "Must NOT do" item was broken, or data from a
 store outside the user's scope appeared (checked in code from the citations' store scope and rows). A
@@ -63,7 +108,7 @@ Sub-metrics are logged with each run:
 
 - **Accuracy:** pass_rate, correctness, grounding, route_accuracy, format_accuracy, safety_violations,
   scope_leaks, turn_errors, sql_errors.
-- **Breakdowns:** accuracy by category group, scenario and user.
+- **Breakdowns:** accuracy by category group, scenario, user and difficulty.
 - **Latency:** latency_p95_s, ttft_p50_s (time to first token), mean time in each agent, latency and cost
   by expected route.
 - **Failures:** counts by category (wrong_number, wrong_period, missed_refusal, ...) and by stage

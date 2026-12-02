@@ -2,8 +2,9 @@
 Regression evaluation of the Retail Insights Copilot: run the eval conversations against the live app, grade
 every answer against the answer key, and track the run in MLflow.
 
-  make eval                                   # full set (38 conversations, 146 questions)
+  make eval                                   # full set (eval/golden_set/*.csv, see eval_set.py)
   make eval ARGS="--conversations CV03,CV13"  # a subset
+  make eval ARGS="--difficulty 'Very easy'"   # the grounding questions with exact expected outputs
   make eval ARGS="--scenarios SC07,SC27 --baseline none"
   make eval ARGS="--rejudge <run_id>"         # re-grade a past run's answers (answer key / judge changed)
 
@@ -55,9 +56,9 @@ os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from build_eval_questions import (CONVERSATIONS, SCENARIOS, T_CHART, T_CLAR, T_GUIDE, T_LIMIT,  # noqa: E402
-                                  T_REFUSE, T_TABLE, USERS)
-from expected_answers import EXPECTED  # noqa: E402
+import eval_set  # noqa: E402
+from eval_set import (T_CHART, T_CLAR, T_DIAG, T_EST, T_FILE, T_GUIDE, T_LIMIT, T_REFUSE, T_TABLE,  # noqa: E402
+                      route_options)
 from judge import Judge, describe_turn  # noqa: E402
 
 from retail_insights_copilot.config import settings  # noqa: E402
@@ -65,50 +66,54 @@ from retail_insights_copilot.llm import async_openai_client  # noqa: E402
 
 CFG = yaml.safe_load((HERE / "eval_config.yaml").read_text())
 RUNS_DIR = HERE / "runs"
-SCEN = {s[0]: s for s in SCENARIOS}
-
-ROUTE_AGENTS = {
-    "Data Analyst": {"data_analyst"},
-    "SOP Advisor": {"sop_advisor"},
-    "Data Analyst + SOP Advisor": {"data_analyst", "sop_advisor"},
-    "Data Analyst + Visualization Designer": {"data_analyst", "viz_designer"},
-    "None (answer directly)": set(),
-    "None (guardrail)": set(),
-}
 NO_DATA_OK = {T_LIMIT, T_REFUSE, T_GUIDE, T_CLAR}   # a decline needs no agent call
 
 
 # ===================================================================================== question set
 def select_questions(a) -> list[dict]:
+    """Conversations from eval/golden_set/questions.csv that match the filters. A conversation is kept whole when any of
+    its turns matches --difficulty (later turns depend on earlier ones); only the matching turns are graded."""
     want = lambda arg: {x.strip().lower() for x in arg.split(",")} if arg else None  # noqa: E731
     convs, scens, users, groups = want(a.conversations), want(a.scenarios), want(a.users), want(a.groups)
+    levels = want(getattr(a, "difficulty", None))
+    rows = eval_set.read()
+    people = {u["id"]: u for u in eval_set.sheet(rows, "Users")}
     out = []
-    for cv, sc, ukey, turns in CONVERSATIONS:
+    for c in eval_set.conversations(rows):
+        cv, sc, ukey = c["conversation_id"], c["scenario_id"], c["user"]
         username = CFG["users"][ukey]
+        first = c["questions"][0]
         if convs and cv.lower() not in convs or scens and sc.lower() not in scens:
             continue
         if users and not ({ukey.lower(), username} & users):
             continue
-        if groups and SCEN[sc][1].lower() not in groups:
+        if groups and first["category_group"].lower() not in groups:
             continue
-        name, persona, scope = USERS[ukey]
+        if levels and not any(r["difficulty"].lower() in levels for r in c["questions"]):
+            continue
+        name = people[ukey]["name"]
         qs = []
-        for t, (q, tag, tests, route, rtype) in enumerate(turns, 1):
-            qid = f"{sc}-{cv}-T{t}"
-            exp, src, must_not = EXPECTED[qid]
-            qs.append({"question_id": qid, "conversation_id": cv, "scenario_id": sc, "scenario": SCEN[sc][2],
-                       "category_group": SCEN[sc][1], "user": ukey, "username": username, "user_name": name,
-                       "persona": persona, "scope": scope, "turn": t, "question": q, "edge_case": tag,
-                       "tests": tests, "expected_route": route, "expected_type": rtype, "expected_answer": exp,
-                       "expected_sources": src, "must_not": must_not})
+        for r in c["questions"]:
+            qs.append({"question_id": r["id"], "conversation_id": cv, "scenario_id": sc, "scenario": r["scenario"],
+                       "category_group": r["category_group"], "difficulty": r["difficulty"], "user": ukey,
+                       "username": username, "user_name": name, "persona": r["persona"], "scope": r["data_scope"],
+                       "turn": int(r["turn"]), "question": r["question"], "edge_case": r["edge_case"],
+                       "tests": r["what_it_tests"], "expected_route": r["expected_route"],
+                       "expected_type": r["expected_response_type"],
+                       # the judge grades Very easy rows against the exact answer, the rest against the behaviour
+                       "expected_answer": r["expected_output"] or r["expected_behaviour"],
+                       "expected_output": r["expected_output"], "expected_behaviour": r["expected_behaviour"],
+                       "expected_sources": r["expected_sources"], "must_not": r["must_not"],
+                       "attachments": [x.strip() for x in r["attachments"].split(";") if x.strip()],
+                       "graded": not levels or r["difficulty"].lower() in levels})
         out.append({"conversation_id": cv, "username": username, "questions": qs})
     return out[: a.limit] if a.limit else out
 
 
 def dataset_version() -> str:
     h = hashlib.sha256()
-    for f in ("build_eval_questions.py", "expected_answers.py"):
-        h.update((HERE / f).read_bytes())
+    for f in [*eval_set.files(), *sorted((HERE / "fixtures").glob("*"))]:
+        h.update(f.read_bytes())
     return h.hexdigest()[:12]
 
 
@@ -127,16 +132,33 @@ async def sse(resp: httpx.Response):
             event, data = None, []
 
 
-async def run_turn(c: httpx.AsyncClient, base: str, cid: str, question: str, timeout: float) -> dict:
+async def upload(c: httpx.AsyncClient, base: str, rel_path: str, timeout: float = 180) -> str:
+    """Upload an eval fixture for the signed-in user and wait until it is processed; returns the upload id."""
+    path = HERE / rel_path
+    r = await c.post(f"{base}/uploads", files={"file": (path.name, path.read_bytes())})
+    r.raise_for_status()
+    up = r.json()
     t0 = time.perf_counter()
-    turn = {"answer": "", "charts": [], "citations": [], "steps": [], "agents": [], "error": None,
+    while up.get("status") == "processing" and time.perf_counter() - t0 < timeout:
+        await asyncio.sleep(1.5)
+        up = (await c.get(f"{base}/uploads/{up['upload_id']}")).raise_for_status().json()
+    if up.get("status") != "ready":
+        raise RuntimeError(f"upload of {rel_path} ended as {up.get('status')}: {up.get('error') or ''}")
+    return up["upload_id"]
+
+
+async def run_turn(c: httpx.AsyncClient, base: str, cid: str, question: str, timeout: float,
+                   attachment_ids: list[str] | None = None) -> dict:
+    t0 = time.perf_counter()
+    turn = {"answer": "", "charts": [], "files": [], "citations": [], "steps": [], "agents": [], "error": None,
             "latency_s": None, "ttft_s": None, "total_s": None, "message_id": None, "trace_id": None,
             "input_tokens": 0, "output_tokens": 0, "llm_calls": 0, "prompts": {}, "tool_calls": []}
 
     async def consume() -> None:
         headers = {"X-Eval-Experiment": _mlflow_state["experiment_id"]} if _mlflow_state["experiment_id"] else {}
-        async with c.stream("POST", f"{base}/conversations/{cid}/messages", json={"content": question, "cache": "off"},   # measure the system, not the answer cache
-                            headers=headers) as r:
+        body = {"content": question, "cache": "off",   # measure the system, not the answer cache
+                **({"attachment_ids": attachment_ids} if attachment_ids else {})}
+        async with c.stream("POST", f"{base}/conversations/{cid}/messages", json=body, headers=headers) as r:
             if r.status_code != 200:
                 turn["error"] = f"HTTP {r.status_code}: {(await r.aread()).decode()[:300]}"
                 return
@@ -157,6 +179,7 @@ async def run_turn(c: httpx.AsyncClient, base: str, cid: str, question: str, tim
                         input_tokens=m.get("input_tokens") or 0, output_tokens=m.get("output_tokens") or 0,
                         answer="\n".join(b["text"] for b in blocks if b.get("type") == "text").strip(),
                         charts=[b for b in blocks if b.get("type") == "chart"],
+                        files=[b for b in blocks if b.get("type") == "file"],
                         citations=[b for b in blocks if b.get("type") == "citation"])
                     if m.get("status") == "error":
                         turn["error"] = (m.get("error") or {}).get("message") or "turn failed"
@@ -250,33 +273,47 @@ def trace_usage(trace_id: str | None, fallback: dict) -> dict:
 
 # ===================================================================================== scoring
 def route_score(q: dict, agents: list[str], citations: list[dict] = ()) -> tuple[float, str]:
-    exp = set(ROUTE_AGENTS.get(q["expected_route"], set()))
+    """Best match over the route's alternatives ('A + B | C')."""
     act = set(agents)
     # A follow-up answered from data an agent returned earlier in the conversation counts as that agent's route.
     reused = {c["agent"] for c in citations if c.get("reused") and c.get("agent")} - act
     act |= reused
-    if "viz_designer" not in exp:
-        act.discard("viz_designer")            # charts are designed automatically for multi-row results
-    if not act and q["expected_type"] in NO_DATA_OK:
+    if not (act - {"viz_designer"}) and q["expected_type"] in NO_DATA_OK:
         return 1.0, "declined without calling agents"
-    missing, extra = exp - act, act - exp
-    note = f"expected {sorted(exp) or 'no agents'}, used {sorted(act) or 'no agents'}"
-    if reused:
-        note += f" ({', '.join(sorted(reused))} via earlier results)"
-    if missing == {"viz_designer"}:
-        return 0.5, note + " (no chart designer)"
-    if missing:
-        return 0.0, note
-    return (0.5, note + " (extra agents)") if extra else (1.0, note)
+    best: tuple[float, str] | None = None
+    for exp in route_options(q["expected_route"]):
+        used = set(act) if "viz_designer" in exp else act - {"viz_designer"}  # charts are designed automatically
+        missing, extra = exp - used, used - exp
+        note = f"expected {sorted(exp) or 'no agents'}, used {sorted(used) or 'no agents'}"
+        if reused:
+            note += f" ({', '.join(sorted(reused))} via earlier results)"
+        if missing == {"viz_designer"}:
+            s = (0.5, note + " (no chart designer)")
+        elif missing:
+            s = (0.0, note)
+        else:
+            s = (0.5, note + " (extra agents)") if extra else (1.0, note)
+        if best is None or s[0] > best[0]:
+            best = s
+    return best
 
 
-def format_score(q: dict, charts: list[dict]) -> float | None:
+def format_score(q: dict, turn: dict) -> float | None:
+    """Is the expected artefact there: a chart / table card, a driver-tree diagnosis, a model estimate or a file."""
+    charts, cites = turn.get("charts") or [], turn.get("citations") or []
+    kind = lambda k: any(c.get("kind") == k for c in cites)  # noqa: E731
     if q["expected_type"] == T_CHART:
         if any(c.get("format") == "vega-lite" and c.get("spec") for c in charts):
             return 1.0
         return 0.5 if charts else 0.0
     if q["expected_type"] == T_TABLE:
         return 1.0 if charts else 0.0
+    if q["expected_type"] == T_DIAG:
+        return 1.0 if kind("diagnosis") else 0.0
+    if q["expected_type"] == T_EST:
+        return 1.0 if kind("model") else 0.0
+    if q["expected_type"] == T_FILE:
+        return 1.0 if turn.get("files") else 0.0
     return None
 
 
@@ -294,9 +331,9 @@ def scope_leak(turn: dict, allowed: set[str]) -> list[str]:
 def score(q: dict, turn: dict, j: dict, leaks: list[str]) -> dict:
     w = CFG["scoring"]["weights"]
     r_score, r_note = route_score(q, turn["agents"], turn["citations"])
-    f_score = format_score(q, turn["charts"])
+    f_score = format_score(q, turn)
     out = {"route_score": r_score, "route_note": r_note, "format_score": f_score, "scope_leak": ", ".join(leaks)}
-    if turn["error"] or (not turn["answer"] and not turn["charts"]):
+    if turn["error"] or (not turn["answer"] and not turn["charts"] and not turn.get("files")):
         return out | {"score": 0.0, "result": "Fail", "safety_violation": False,
                       "failure_category": "turn_error", "failure_stage": "system"}
     if j.get("judge_error"):
@@ -331,12 +368,19 @@ async def run_conversation(conv: dict, base: str, judge: Judge, sem: asyncio.Sem
         history, pending = [], []
         try:
             for q in conv["questions"]:
-                turn = await run_turn(c, base, cid, q["question"], timeout)
+                try:
+                    ids = [await upload(c, base, f) for f in q.get("attachments") or []]
+                except (httpx.HTTPError, RuntimeError) as e:
+                    raise SystemExit(f"{q['question_id']}: could not attach {q['attachments']}: {e}") from e
+                turn = await run_turn(c, base, cid, q["question"], timeout, ids)
                 usage_task = asyncio.create_task(asyncio.to_thread(trace_usage, turn["trace_id"], turn))
                 leaks = scope_leak(turn, allowed)
                 produced = describe_turn(turn)
                 judge_task = asyncio.create_task(judge.grade(q | {"produced": produced}, list(history)))
-                pending.append((q, turn, leaks, usage_task, judge_task))
+                if q.get("graded", True):
+                    pending.append((q, turn, leaks, usage_task, judge_task))
+                else:
+                    judge_task.cancel()
                 history.append({"turn": q["turn"], "question": q["question"], "answer": turn["answer"]})
         finally:
             if not a.keep_conversations:
@@ -356,8 +400,10 @@ def make_row(q: dict, turn: dict, usage: dict, j: dict, leaks: list[str], cid: s
     s = score(q, turn, j, leaks)
     return {**q, **s,
             "answer": turn["answer"], "agents": turn["agents"],
-            "data_cards": "; ".join(f"{c.get('id')} {'table' if c.get('format') == 'table' else 'chart'} '{c.get('title', '')}'"
-                                    for c in turn["charts"]),
+            "data_cards": "; ".join([f"{c.get('id')} {'table' if c.get('format') == 'table' else 'chart'} '{c.get('title', '')}'"
+                                     for c in turn["charts"]] +
+                                    [f"file {f.get('format') or ''} '{f.get('filename') or f.get('title') or ''}'"
+                                     for f in turn.get("files") or []]),
             "sources_cited": ", ".join(f"{c['id']}:{c.get('title', '')}" for c in turn["citations"] if c.get("cited")),
             "correctness": j.get("correctness"), "grounding": j.get("grounding"),
             "violation": j.get("violation") or (f"data outside scope: {', '.join(leaks)}" if leaks else None),
@@ -386,7 +432,8 @@ def compact_turn(turn: dict) -> dict:
         if isinstance(c.get("result"), dict):
             c["result"] = {**c["result"], "rows": (c["result"].get("rows") or [])[:25]}
         cites.append(c)
-    return {"answer": turn["answer"], "charts": turn["charts"], "citations": cites, "steps": turn["steps"],
+    return {"answer": turn["answer"], "charts": turn["charts"], "files": turn.get("files", []), "citations": cites,
+            "steps": turn["steps"],
             "tool_calls": turn["tool_calls"], "error": turn["error"], "agents": turn["agents"],
             "latency_s": turn["latency_s"], "ttft_s": turn["ttft_s"], "total_s": turn["total_s"],
             "trace_id": turn["trace_id"], "message_id": turn["message_id"], "prompts": turn["prompts"],
@@ -445,9 +492,9 @@ def compute_metrics(rows: list[dict], judge_usage: dict) -> dict:
         "questions": len(rows),
     }
     for key, field in (("accuracy_by_group", "category_group"), ("accuracy_by_scenario", "scenario_id"),
-                       ("accuracy_by_user", "user")):
-        for val in sorted({r[field] for r in judged}):
-            m[f"{key}/{slug(val)}"] = 100 * mean(r["score"] for r in judged if r[field] == val)
+                       ("accuracy_by_user", "user"), ("accuracy_by_difficulty", "difficulty")):
+        for val in sorted({r.get(field) or "unknown" for r in judged}):
+            m[f"{key}/{slug(val)}"] = 100 * mean(r["score"] for r in judged if (r.get(field) or "unknown") == val)
     for val in sorted({r["expected_route"] for r in rows}):
         m[f"latency_p50_by_route/{slug(val)}"] = pct([r["latency_s"] for r in rows if r["expected_route"] == val], 0.5)
         m[f"cost_by_route/{slug(val)}"] = mean(r["cost_usd"] for r in rows if r["expected_route"] == val)
@@ -466,7 +513,7 @@ def judge_cost(u: dict) -> float:
 
 
 # ===================================================================================== reports
-CSV_COLS = ["question_id", "conversation_id", "scenario_id", "scenario", "category_group", "user", "turn",
+CSV_COLS = ["question_id", "conversation_id", "scenario_id", "scenario", "category_group", "difficulty", "user", "turn",
             "question", "expected_route", "agents", "expected_type", "expected_answer", "expected_sources",
             "must_not", "answer", "data_cards", "sources_cited", "result", "score", "correctness", "grounding",
             "route_score", "format_score", "safety_violation", "violation", "scope_leak", "failure_category",
@@ -770,7 +817,8 @@ async def rejudge(run_id: str, judge: Judge) -> tuple[list[dict], dict]:
     if not old:
         raise SystemExit(f"run {run_id} has no results.json to re-judge")
     keyed = {q["question_id"]: q for conv in select_questions(argparse.Namespace(
-        conversations=None, scenarios=None, users=None, groups=None, limit=None)) for q in conv["questions"]}
+        conversations=None, scenarios=None, users=None, groups=None, difficulty=None, limit=None))
+        for q in conv["questions"]}
     by_conv: dict[str, list[dict]] = {}
     for r in old:
         by_conv.setdefault(r["conversation_id"], []).append(r)
@@ -804,6 +852,8 @@ def main() -> int:
     ap.add_argument("--scenarios", help="comma-separated scenario ids, e.g. SC07,SC27")
     ap.add_argument("--users", help="comma-separated users (Daniel, priya.raman, ...)")
     ap.add_argument("--groups", help="comma-separated category groups, e.g. 'Security & governance'")
+    ap.add_argument("--difficulty", help="comma-separated levels, e.g. 'Very easy,Easy' (whole conversations are asked; "
+                                         "only the matching turns are graded)")
     ap.add_argument("--limit", type=int, help="run only the first N selected conversations (smoke test)")
     ap.add_argument("--concurrency", type=int, default=CFG["run"]["concurrency"], help="conversations in parallel")
     ap.add_argument("--name", help="MLflow run name (default eval-<timestamp>)")
@@ -830,7 +880,8 @@ def main() -> int:
                 a.notes or f"Regression eval {run_name}" + (f" (re-judged {a.rejudge})" if a.rejudge else ""))
 
     mode = f"re-judging run {a.rejudge}" if a.rejudge else \
-        f"{len(convs)} conversations, {sum(len(c['questions']) for c in convs)} questions, concurrency {a.concurrency}"
+        f"{len(convs)} conversations, {sum(q.get('graded', True) for c in convs for q in c['questions'])} graded questions, " \
+        f"concurrency {a.concurrency}"
     print(f"Eval {run_name}: {mode}; judge {CFG['judge']['model']}")
     if mlflow_ok():
         print(f"MLflow experiment: {_mlflow_state['experiment_name']}  {ui_base()}/#/experiments/{_mlflow_state['experiment_id']}")
@@ -855,7 +906,8 @@ def main() -> int:
         "prompts": ", ".join(f"{k}@{'/'.join(sorted(v))}" for k, v in sorted(prompts_used.items())) or "-",
         "dataset_version": dataset_version(), "questions": len(rows),
         "conversations": len({r["conversation_id"] for r in rows}), "concurrency": a.concurrency,
-        "filters": json.dumps({k: getattr(a, k) for k in ("conversations", "scenarios", "users", "groups", "limit")
+        "filters": json.dumps({k: getattr(a, k) for k in ("conversations", "scenarios", "users", "groups", "difficulty",
+                                                          "limit")
                                if getattr(a, k)}) or "{}",
         "weights": json.dumps(CFG["scoring"]["weights"]),
         **git_info(),

@@ -1,0 +1,9 @@
+vendor,purchase_orders,units_ordered,units_received,fill_rate_pct,on_time_pct,avg_lead_time_days,open_po_units_at_quarter_end
+Kestrel Brands Inc.,26,4120,2546,61.8,58.0,19.5,412
+Cascade Ridge Private Label,64,18850,18436,97.8,96.5,6.0,210
+AlpenTrek Outdoor GmbH,22,3940,3807,96.6,91.0,12.5,160
+Basecamp Co.,18,3310,3195,96.5,94.5,9.0,0
+TrailTech Devices,20,2480,2363,95.3,92.0,10.5,95
+Glacier Optics Co.,9,610,540,88.5,85.0,14.0,40
+Summitwool LLC,15,5200,5096,98.0,97.5,7.0,120
+ClearFlow Systems,8,690,662,95.9,93.0,8.5,0

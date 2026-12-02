@@ -3,10 +3,15 @@
 Each specialist becomes one LangGraph tool for the orchestrator (ask_data_analyst, ...). While a
 specialist works, its A2A status updates arrive over SSE and are relayed to the user's browser
 as live "agent steps".
+
+Stop: when the user stops a turn, the orchestrator's call is cancelled. Closing the stream alone would leave the
+agent running (A2A tasks outlive their stream), so `ask` sends `tasks/cancel` for its task and collects the tool
+calls the agent had already made (for the audit) before the cancellation continues.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -14,7 +19,7 @@ from dataclasses import dataclass, field
 import httpx
 from a2a.client import A2ACardResolver, ClientConfig, create_client
 from a2a.helpers import get_data_parts, get_message_text, get_text_parts, new_text_message
-from a2a.types import AgentCard, Role, SendMessageRequest, TaskState
+from a2a.types import AgentCard, CancelTaskRequest, Role, SendMessageRequest, TaskState
 from google.protobuf.json_format import MessageToDict
 
 from retail_insights_copilot.config import settings
@@ -53,16 +58,42 @@ class RemoteAgent:
     def tool_name(self) -> str:
         return f"ask_{self.key}"
 
-    async def ask(self, question: str, metadata: dict, emit: Emit, parent_step: str) -> AgentReply:
+    async def ask(self, question: str, metadata: dict, emit: Emit, parent_step: str,
+                  interrupted: list[dict] | None = None) -> AgentReply:
+        """Send the request and stream the agent's progress. If this call is cancelled (the user stopped the
+        turn), the agent's task is cancelled too and the tool calls it had made are added to `interrupted`."""
+        call: dict = {}                      # per call: this agent object is shared by concurrent turns
+        try:
+            return await self._ask(question, metadata, emit, parent_step, call)
+        except asyncio.CancelledError:
+            if call.get("task_id"):
+                trace = await self.stop(call["task_id"])
+                if interrupted is not None:
+                    interrupted.extend(trace)
+            raise
+
+    async def stop(self, task_id: str, timeout: float = 3) -> list[dict]:
+        """Cancel the agent's task (A2A tasks/cancel). Returns the tool calls the agent reported having made."""
+        try:
+            task = await asyncio.wait_for(self.client.cancel_task(CancelTaskRequest(id=task_id)), timeout)
+        except Exception as e:  # noqa: BLE001 - it may have just finished; stopping must not fail
+            log.info("cancel of %s task %s: %s", self.key, task_id, e)
+            return []
+        meta = MessageToDict(task.status.message.metadata) if task.status.HasField("message") else {}
+        log.info("cancelled %s task %s", self.key, task_id)
+        return [t for t in unfloat(meta.get("tool_trace") or []) if isinstance(t, dict)]
+
+    async def _ask(self, question: str, metadata: dict, emit: Emit, parent_step: str, call: dict) -> AgentReply:
         msg = new_text_message(question, role=Role.ROLE_USER)
         msg.metadata.update(metadata)
         task_id, state, texts, data, status_text = "", "unknown", [], {}, ""
         async for event in self.client.send_message(SendMessageRequest(message=msg)):
             if event.HasField("task"):
-                task_id = event.task.id
+                task_id = call["task_id"] = event.task.id
                 state = TaskState.Name(event.task.status.state)
             elif event.HasField("status_update"):
                 su = event.status_update
+                call.setdefault("task_id", su.task_id)
                 state = TaskState.Name(su.status.state)
                 status_text = get_message_text(su.status.message) if su.status.HasField("message") else ""
                 meta = MessageToDict(su.status.message.metadata) if su.status.HasField("message") else {}

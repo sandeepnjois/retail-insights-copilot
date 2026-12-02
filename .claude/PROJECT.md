@@ -33,7 +33,9 @@ FE (React 19 + Vite, :5173)
   and RustFS (S3-compatible, not MinIO) on :9000.
 - The LLM is reached through an OpenAI-compatible gateway (llmgateway.io). `LLM_MODEL_ID` in `.env` picks the
   model.
-- SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `file` (`{file}`), `answer.completed`,
+- SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `file` (`{file}`), `answer.completed`
+  (or `turn.cancelled` when the user presses Stop: `POST /api/conversations/{id}/stop`; the partial answer is saved as
+  status `cancelled` and A2A agents get `tasks/cancel`),
   `suggestions` (an empty list when follow-ups are skipped) and `done`.
 
 ## Key concepts

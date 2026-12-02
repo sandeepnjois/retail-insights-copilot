@@ -30,7 +30,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 
 | Area | Shipped |
 |---|---|
-| Chat | Persona-aware chat (store and district managers), streaming answers, history as a message tree (edit/regenerate), pinned and recent sessions, a Redis context window |
+| Chat | Persona-aware chat (store and district managers), streaming answers, Stop (cancels the agents, keeps and audits what was done), history as a message tree (edit/regenerate), pinned and recent sessions, a Redis context window |
 | Agents | A LangGraph orchestrator delegates over **A2A** to specialist agents: Data Analyst, SOP Advisor, Document Analyst, Visualization Designer and Report Builder. Each uses **MCP** tools |
 | Data | Governed KPIs (`app.kpi_definitions`), guarded LLM-written SQL (sqlglot guard, read-only role, Postgres row-level security by store) |
 | Knowledge | SOP retrieval (pgvector + full-text, RRF) with section citations |

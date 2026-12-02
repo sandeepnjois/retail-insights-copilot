@@ -310,8 +310,8 @@ class NewMessage(BaseModel):
 async def send_message(request: Request, user: User, conversation_id: str, body: NewMessage,
                        x_eval_experiment: Annotated[str | None, Header()] = None) -> StreamingResponse:
     """Send a message and stream the turn as Server-Sent Events:
-    turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed, suggestions?,
-    conversation.title?, error?, done.
+    turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed | turn.cancelled (Stop),
+    suggestions?, conversation.title?, error?, done.
     X-Eval-Experiment: an eval run's MLflow experiment id - the turn's trace goes there instead of the app
     experiment (ignored unless the experiment is tagged eval_type=regression). Eval turns never use the answer
     cache, so they measure the system, not the cache."""
@@ -325,6 +325,17 @@ async def send_message(request: Request, user: User, conversation_id: str, body:
         raise HTTPException(e.status, e.detail) from e
     return StreamingResponse(stream, media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
+
+
+@app.post("/api/conversations/{conversation_id}/stop", status_code=202)
+async def stop_turn(request: Request, user: User, conversation_id: str) -> dict:
+    """Stop the reply being generated in this conversation. The turn's SSE stream then ends with `turn.cancelled`
+    (the partial answer, saved with status `cancelled`) and `done`. 409 when nothing is being generated."""
+    try:
+        await request.app.state.chat.stop_turn(user, conversation_id)
+    except TurnRejected as e:
+        raise HTTPException(e.status, e.detail) from e
+    return {"stopping": True}
 
 
 @app.get("/api/conversations/{conversation_id}/context")

@@ -97,9 +97,14 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
       <div className="avatar" aria-hidden>◆</div>
       <div className="assistant-body">
         {live ? <LiveActivity steps={live.steps} running={live.running} />
-              : <HistoryActivity blocks={message.content} messageId={message.message_id} />}
+              : <HistoryActivity blocks={message.content} messageId={message.message_id} stopped={message.status === 'cancelled'} />}
         {!live && !!message.metadata?.cache && <CachedNote cache={message.metadata.cache as CacheMeta} onRefresh={onRefresh} />}
         <div ref={textRef}>{text ? <Markdown text={text} onCite={cite} sources={citations} /> : null}</div>
+        {!live && message.status === 'cancelled' && (
+          <div className="stopped-note" role="note"><StopIcon size={11} />
+            {text ? 'You stopped this answer, so it is incomplete.' : 'You stopped this answer before it was written.'}
+            {citations.length > 0 && ' The sources found so far are below.'}</div>
+        )}
         {live?.running && text && <span className="caret" />}
         {charts.map((c) => <Chart key={c.id} chart={c} sources={citations.filter((s) => c.source_ids?.includes(s.id ?? ''))} />)}
         <OutputCards files={files} />

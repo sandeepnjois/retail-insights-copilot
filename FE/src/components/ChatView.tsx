@@ -20,6 +20,7 @@ interface LiveTurn {
   startedAt: number
   draft: string
   running: boolean
+  stopping: boolean                        // Stop pressed; waiting for the server to save what was done
   error: string | null
   context: { source: string; messages: number } | null
 }
@@ -59,6 +60,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   const stickToBottom = useRef(true)
   const keepOffset = useRef<number | null>(null)
   const justCreated = useRef<string | null>(null)
+  const runningCid = useRef<string | null>(null)     // the conversation whose turn is streaming (for Stop)
 
   // Load the newest page when switching conversations (skip for a chat we just created)
   useEffect(() => {
@@ -205,7 +207,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
       content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
     setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], files: [], startedAt: Date.now(), draft: '',
-              running: true, error: null, context: null })
+              running: true, stopping: false, error: null, context: null })
 
     let cid = conversationId
     let userMsg = temp                     // replaced by the persisted message on turn.started
@@ -217,6 +219,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
         onCreated(c)
       }
       const id = cid
+      runningCid.current = id
       await streamTurn(id, text, (event, data) => {
         switch (event) {
           case 'turn.started':
@@ -257,6 +260,10 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
               onFilesChanged?.()
             }
             break
+          case 'turn.cancelled':          // stopped: the partial answer was saved; it replaces the live view
+            setMessages((m) => [...m, userMsg, data.message])
+            setLive(null)
+            break
           case 'suggestions':
             setSuggesting(false)
             ;(data.questions as string[]).forEach((q) => completer.learn(q))
@@ -286,6 +293,27 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
       if (e instanceof ApiError && e.status === 402) api.credits().then((c) => onCredits?.(c)).catch(() => {})
       setLive((l) => l && { ...l, running: false, error: msg })
       if (e instanceof ApiError && attachmentIds.length) setPending(keep)     // rejected: keep the files for a retry
+    } finally {
+      runningCid.current = null
+    }
+  }
+
+  // Stop: the server cancels the agents and saves what was done; the stream then ends with `turn.cancelled`.
+  const stop = async () => {
+    const id = runningCid.current
+    if (!live?.running || live.stopping || !id) return
+    setLive((l) => l && { ...l, stopping: true })
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        await api.stopTurn(id)
+        return
+      } catch (e) {
+        // 409 right after sending: the turn hasn't started on the server yet, so try again shortly
+        if (e instanceof ApiError && e.status === 409 && attempt < 3) { await new Promise((r) => setTimeout(r, 400)); continue }
+        setLive((l) => l && { ...l, stopping: false })
+        if (!(e instanceof ApiError && e.status === 409)) setNotice(`Couldn't stop the answer: ${(e as Error).message}`)
+        return
+      }
     }
   }
 
@@ -336,9 +364,9 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                                content: [], status: 'streaming', created_at: '' }}
                     live={{ steps: live.steps, running: live.running, draft: live.draft, charts: live.charts,
                             sources: live.sources, files: live.files }} />}
-              {live.running && !live.error && (
-                <WorkingIndicator steps={live.steps} writing={!!live.draft} startedAt={live.startedAt} />
-              )}
+              {live.running && !live.error && (live.stopping
+                ? <div className="working stopping muted small" role="status"><span className="spinner" /> Stopping… saving what was done so far</div>
+                : <WorkingIndicator steps={live.steps} writing={!!live.draft} startedAt={live.startedAt} />)}
             </>
           )}
           {notice && <div className="error-text center">{notice}</div>}
@@ -347,9 +375,10 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
 
       <div className="composer-wrap">
         <Composer onSend={send} disabled={!!live?.running} attachments={pending}
+                  onStop={live?.running && !live.error ? stop : undefined} stopping={!!live?.stopping}
                   locked={me.credits.exhausted ? `You've used today's credits. They refill at ${refillTime(me.credits)}.` : null} onAttach={addFiles} onRemoveAttachment={removePending}
                   completer={completer} fill={fill}
-                  placeholder={live?.running ? 'Working on your answer…'
+                  placeholder={live?.running ? 'Working on your answer… (Esc to stop)'
                     : pending.length ? 'Ask about the attached files…' : 'Ask about sales, stock, labor, the SOPs, or attach files…'} />
         <div className="disclaimer muted small">Answers are generated from your stores' data, SOPs and the files you attach. Check the sources.</div>
       </div>

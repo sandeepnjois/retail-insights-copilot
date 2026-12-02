@@ -14,6 +14,13 @@ The registry prompt versions every agent used are saved as metadata.prompts and 
 
 The turn runs as a background task feeding a queue; the SSE response only *observes* it. If the
 browser disconnects mid-answer the turn still completes and is saved (as ChatGPT and Claude do).
+
+Stop: POST /api/conversations/{id}/stop cancels the answering part of the turn (waiting for files, the orchestrator
+and its agents; A2A agents get `tasks/cancel`). It works on whichever API worker receives it: the worker running the
+turn cancels it directly, others set a short-lived Redis flag that the turn watches. A stopped turn is saved as
+status `cancelled` with the text streamed so far, the sources and charts that had arrived, the tool-call audit of
+everything that ran, and the tokens used (charged). The SSE stream ends with `turn.cancelled`. Once the answer is
+saved (title and suggestions still running), there is nothing left to stop.
 """
 
 from __future__ import annotations
@@ -29,10 +36,10 @@ from retail_insights_copilot import observability as obs
 from retail_insights_copilot.accounts.credits import CreditService
 from retail_insights_copilot.chat.answer_cache import AnswerCache, CacheHit, Probe, cache_meta
 from retail_insights_copilot.chat.assist import follow_ups
-from retail_insights_copilot.chat.context_cache import ConversationContext, message_sources
+from retail_insights_copilot.chat.context_cache import ConversationContext, message_sources, stopped_text
 from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.config import settings
-from retail_insights_copilot.copilot.orchestrator import Copilot
+from retail_insights_copilot.copilot.orchestrator import Copilot, TurnCancelled, TurnResult, finish_partial
 from retail_insights_copilot.llm import async_openai_client
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import SessionContextStore, prompt_vars
@@ -40,6 +47,7 @@ from retail_insights_copilot.uploads.repository import UploadRepository
 
 log = logging.getLogger("chat")
 HEARTBEAT_SECONDS = 15
+STOP_POLL_SECONDS = 0.5                # how often a running turn checks for a stop sent to another API worker
 ATTACHMENT_WAIT_SECONDS = 120          # a file sent while still processing: wait this long for it
 
 
@@ -67,6 +75,7 @@ class ChatService:
         self.repo, self.context, self.copilot, self.uploads = repo, context, copilot, uploads
         self.sessions, self.credits, self.cache = sessions, credits, cache
         self._tasks: set[asyncio.Task] = set()
+        self._answering: dict[str, asyncio.Task] = {}     # conversation id -> the cancellable part of its turn
 
     def _metered(self, user: dict) -> bool:
         """Charge and limit this caller? Not for unmetered script sessions (chat_cli, eval runs)."""
@@ -106,6 +115,7 @@ class ChatService:
         lock = await self.context.acquire(conversation_id)
         if not lock:
             raise TurnRejected(409, "A reply is already being generated in this conversation.")
+        await self.context.clear_stop(conversation_id)      # a stop meant for an earlier turn
 
         queue: asyncio.Queue = asyncio.Queue()
 
@@ -117,6 +127,28 @@ class ChatService:
         self._tasks.add(task)
         task.add_done_callback(lambda t: (self._tasks.discard(t), queue.put_nowait(None)))
         return self._stream(queue)
+
+    async def stop_turn(self, user: dict, conversation_id: str) -> None:
+        """Stop the turn being generated in this conversation (Stop button)."""
+        if not await self.repo.get_conversation(conversation_id, user["user_id"]):
+            raise TurnRejected(404, "Conversation not found.")
+        if task := self._answering.get(conversation_id):      # running here
+            task.cancel()
+            return
+        if not await self.context.running(conversation_id):
+            raise TurnRejected(409, "Nothing is being generated in this conversation.")
+        await self.context.request_stop(conversation_id)      # running on another worker, or about to start
+
+    async def _watch_stop(self, cid: str, work: asyncio.Task) -> None:
+        """Cancel `work` when a stop for this conversation arrives through Redis (from another API worker)."""
+        while not work.done():
+            try:
+                if await self.context.take_stop(cid):
+                    work.cancel()
+                    return
+            except Exception as e:  # noqa: BLE001 - Redis hiccup: keep watching
+                log.warning("stop watch failed for %s: %s", cid, e)
+            await asyncio.sleep(STOP_POLL_SECONDS)
 
     async def _stream(self, queue: asyncio.Queue) -> AsyncIterator[str]:
         yield ": connected\n\n"
@@ -198,18 +230,48 @@ class ChatService:
                 await self._serve_cached(user, conv, text, assistant, hit, emit, lock, root, t0)
                 return
 
-            await self._wait_ready(attachments, emit)
-            session, session_source = await self.sessions.get(user, persona)
-            root.set_attributes({"session_context": session_source})
-            documents = [d for d in await self.uploads.for_conversation(cid, user["user_id"])
-                         if d["status"] in ("ready", "processing")]
-            if documents:
-                root.set_attributes({"documents": ",".join(d["filename"] for d in documents)})
-            result = await self.copilot.run(
-                session=session, history=window.messages, question=text,
-                user={"user_id": user["user_id"], "persona": persona, "display_name": user["display_name"],
-                      "stores": [s["store_id"] for s in user["stores"]]},
-                conversation_id=cid, message_id=assistant["message_id"], emit=emit, documents=documents)
+            streamed: list[str] = []            # the answer text the user has seen so far (kept if they stop)
+
+            async def emit_live(event: str, data: dict) -> None:
+                if event == "answer.delta":
+                    streamed.append(data.get("text", ""))
+                elif event == "answer.reset":
+                    streamed.clear()
+                await emit(event, data)
+
+            async def answer() -> tuple[dict, list[dict], TurnResult]:
+                await self._wait_ready(attachments, emit_live)
+                session, session_source = await self.sessions.get(user, persona)
+                root.set_attributes({"session_context": session_source})
+                documents = [d for d in await self.uploads.for_conversation(cid, user["user_id"])
+                             if d["status"] in ("ready", "processing")]
+                if documents:
+                    root.set_attributes({"documents": ",".join(d["filename"] for d in documents)})
+                result = await self.copilot.run(
+                    session=session, history=window.messages, question=text,
+                    user={"user_id": user["user_id"], "persona": persona, "display_name": user["display_name"],
+                          "stores": [s["store_id"] for s in user["stores"]]},
+                    conversation_id=cid, message_id=assistant["message_id"], emit=emit_live, documents=documents)
+                return session, documents, result
+
+            work = asyncio.create_task(answer())
+            self._answering[cid] = work
+            watch = asyncio.create_task(self._watch_stop(cid, work))
+            try:
+                session, documents, result = await work
+            except (TurnCancelled, asyncio.CancelledError) as e:
+                if asyncio.current_task().cancelling():        # the server is shutting down, not a Stop
+                    raise
+                await self._save_stopped(user, cid, assistant, "".join(streamed),
+                                         e.partial if isinstance(e, TurnCancelled) else None, emit, root, t0)
+                if not conv.get("title"):       # a stopped first turn is titled from the question (no LLM call)
+                    t = clean_title(text) or text[:60]
+                    await self.repo.set_title(cid, t)
+                    await emit("conversation.title", {"conversation_id": cid, "title": t})
+                return
+            finally:
+                self._answering.pop(cid, None)
+                watch.cancel()
 
             content = [*result.blocks, {"type": "text", "text": result.answer}, *result.charts,
                        *({"type": "file", **f} for f in result.files),
@@ -306,6 +368,44 @@ class ChatService:
         finally:
             await self.context.release(cid, lock)
             await emit("done", {"conversation_id": cid})
+
+    async def _save_stopped(self, user: dict, cid: str, assistant: dict, streamed: str, partial: TurnResult | None,
+                            emit, root, t0: float) -> None:
+        """Save a turn the user stopped: what they saw, what ran (audit) and what it cost."""
+        text = finish_partial(streamed, partial)
+        ms = int((time.perf_counter() - t0) * 1000)
+        blocks, citations = (partial.blocks, partial.citations) if partial else ([], [])
+        charts, files = (partial.charts, partial.files) if partial else ([], [])
+        tool_calls, usage = (partial.tool_calls, partial.usage) if partial else ([], {})
+        content = [*blocks, *([{"type": "text", "text": text}] if text else []), *charts,
+                   *({"type": "file", **f} for f in files), *({"type": "citation", **c} for c in citations)]
+        agents = sorted({t["agent_name"] for t in tool_calls if t.get("agent_name") not in (None, "copilot")})
+        final = await self.repo.complete_message(
+            assistant["message_id"], content, status="cancelled", model=partial.model if partial else settings().llm_model,
+            stop_reason="cancelled", usage=usage, latency_ms=ms,
+            metadata={"agents": agents, "llm_calls": usage.get("llm_calls", 0), "citations": len(citations),
+                      "charts": len(charts), "stopped": {"by": "user", "after_ms": ms, "answer_chars": len(text)},
+                      **({"files": len(files)} if files else {}),
+                      **({"prompts": {p["name"]: p["version"] for p in partial.prompts}} if partial else {})})
+        if tool_calls:
+            await self.repo.insert_tool_calls(assistant["message_id"], tool_calls)
+        if self._metered(user) and partial:        # tokens already used are charged, as for any turn
+            await self.credits.charge(user["user_id"], "chat_turn", partial.model, usage.get("input_tokens", 0),
+                                      usage.get("output_tokens", 0), assistant["message_id"])
+            if partial.extra_cost_usd:
+                await self.credits.charge_usd(user["user_id"], "image", settings().image_model,
+                                              partial.extra_cost_usd, assistant["message_id"])
+        await self.context.append(cid, {"id": final["message_id"], "role": "assistant", "text": stopped_text(text),
+                                        **({"sources": src} if (src := message_sources(citations)) else {})},
+                                  final["message_id"])
+        root.set_attributes({"stopped_by_user": True, "stopped_after_ms": ms, "tool_calls": len(tool_calls)})
+        root.set_outputs({"answer": text, "stop_reason": "cancelled", "agents": agents,
+                          "sources": [c["id"] for c in citations], "usage": usage})
+        obs.tag_trace(response_preview=text[:300], tags={"stopped": "true"})
+        log.info("turn stopped by the user in %s after %d ms (%d tool calls)", cid, ms, len(tool_calls))
+        await emit("turn.cancelled", {"message": final})
+        if self._metered(user):
+            await emit("credits", (await self.credits.balance(user["user_id"])).to_dict())
 
     # -- answer cache --------------------------------------------------------------------------------
     async def _probe(self, user: dict, persona: str, text: str, root) -> Probe | None:

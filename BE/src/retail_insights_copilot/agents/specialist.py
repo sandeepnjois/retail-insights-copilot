@@ -20,10 +20,15 @@ use-case profile, so nothing about the use case is written in agent code.
 
 There is no fixed workflow: the graph is just "think -> maybe call tools -> think", and the
 model chooses which MCP tools to call, in what order, and when it has enough to answer.
+
+Stop: A2A `tasks/cancel` (sent when the user stops the turn) calls `cancel`, which reports the task as canceled
+with the tool calls made so far (so the orchestrator can audit data that was already read); the SDK then cancels the
+running `execute`, which closes the MCP session and the LLM stream.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -144,6 +149,7 @@ def _summarise_for_llm(data: dict) -> dict:
 class SpecialistExecutor(AgentExecutor):
     def __init__(self, spec: Specialist):
         self.spec = spec
+        self._live: dict[str, list[dict]] = {}     # task id -> tool calls so far (reported if the task is cancelled)
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         task = context.current_task
@@ -160,28 +166,41 @@ class SpecialistExecutor(AgentExecutor):
                                 attributes={"agent": self.spec.key, "a2a.task_id": task.id,
                                             "user.persona": user.get("persona"),
                                             "user.stores": ",".join(user.get("stores", []))}) as sp:
+            trace: list[dict] = []
+            self._live[task.id] = trace
             try:
-                answer, payload = await self._run(question, meta, updater, task.id)
+                answer, payload = await self._run(question, meta, updater, task.id, trace)
                 sp.set_outputs({"findings": answer, "sources": [c["id"] for c in payload["citations"]],
                                 "tool_calls": len(payload["tool_trace"]), "usage": payload["usage"]})
                 await updater.add_artifact([new_text_part(answer), new_data_part(payload)], name="findings")
                 await updater.complete()
+            except asyncio.CancelledError:
+                log.info("%s: task %s stopped by the user after %d tool call(s)", self.spec.key, task.id, len(trace))
+                sp.set_attributes({"cancelled": True, "tool_calls": len(trace)})
+                raise
             except Exception as e:  # noqa: BLE001 - report failure as a task state, the caller decides
                 log.exception("%s failed", self.spec.key)
                 obs.fail(sp, e)
                 await updater.failed(updater.new_agent_message(
                     [new_text_part(f"{self.spec.name} could not complete the request: {e}")],
                     metadata={"event": "failed", "error": str(e)[:500]}))
+            finally:
+                self._live.pop(task.id, None)
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
-        raise NotImplementedError
+        """The user stopped the turn. Report the task canceled, with the tool calls made so far; the request handler
+        then cancels the running `execute`."""
+        trace = json.loads(json.dumps(self._live.get(context.task_id, []), default=str))
+        updater = TaskUpdater(event_queue, context.task_id, context.context_id)
+        await updater.cancel(updater.new_agent_message(
+            [new_text_part(f"{self.spec.name} stopped")], metadata={"event": "cancelled", "tool_trace": trace}))
 
-    async def _run(self, question: str, meta: dict, updater: TaskUpdater, task_id: str) -> tuple[str, dict]:
+    async def _run(self, question: str, meta: dict, updater: TaskUpdater, task_id: str,
+                   trace: list[dict]) -> tuple[str, dict]:
         user = meta.get("user") or {}
         if not user.get("user_id") or not user.get("persona"):
             raise PermissionError("missing user context")
         collector = CitationCollector(self.spec.citation_prefix, int(meta.get("citation_start", 1)))
-        trace: list[dict] = []
         files: list[dict] = []       # files a tool created (outputs MCP server): returned to the orchestrator
         headers = internal_headers(user["user_id"], user["persona"], meta.get("conversation_id", ""),
                                    meta.get("message_id", ""))

@@ -976,3 +976,10 @@ tr.is-off td:last-child { opacity: 1; }
 .model-pick-row { display: flex; gap: 8px; align-items: flex-start; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; }
 .model-pick-row.is-off { opacity: 0.55; }
 .model-pick-row input { margin-top: 3px; }
+
+/* Stop: the send button while an answer is generated, and the note on a stopped answer */
+.send.stop { background: var(--ink); color: var(--panel); }
+.send.stop:hover:not(:disabled) { filter: brightness(1.15); }
+.working.stopping { display: flex; align-items: center; gap: 8px; padding: 6px 0 6px 44px; }
+.stopped-note { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.check.is-stopped { color: var(--muted); font-size: 10px; }

@@ -6,6 +6,7 @@ import { TurnDrawer } from './TurnDrawer'
 
 function StatusCell({ t }: { t: TurnRow }) {
   if (t.status === 'error') return <span className="status status-bad">● failed</span>
+  if (t.status === 'cancelled') return <span className="status status-warn" title="The user pressed Stop">■ stopped</span>
   if (t.status !== 'complete') return <span className="status">{t.status}</span>
   if (t.tool_errors > 0) return <span className="status status-warn">▲ {t.tool_errors} tool error{t.tool_errors > 1 ? 's' : ''}</span>
   return <span className="status status-ok">✓ ok</span>

@@ -19,6 +19,11 @@ Keys (all expire together):
                         was built from (see message_sources), so a follow-up can be answered from them.
   conv:{id}:meta  HASH  leaf, persona, built_at, source
   conv:{id}:lock  STR   holder id of an in-flight turn (short TTL)
+  conv:{id}:stop  STR   the user asked to stop the in-flight turn (short TTL; the API process running the turn
+                        watches it, so Stop works whichever API worker receives it)
+
+A stopped answer (status `cancelled`) stays in the window with STOPPED_NOTE appended, so the next question knows
+the earlier one was not fully answered.
 
 The system prompt is not part of the window: it is rendered on every turn from the prompt registry
 and the user's session context (prompts/session.py).
@@ -49,6 +54,7 @@ class ContextWindow:
     leaf: str
 
 
+STOPPED_NOTE = "[The user stopped this answer before it was finished.]"
 SOURCES_PER_MESSAGE = 8
 ROWS_PER_SOURCE = 100
 
@@ -74,8 +80,13 @@ def message_sources(citations) -> list[dict]:
     return out[:SOURCES_PER_MESSAGE]
 
 
-def window_entry(message_id: str, role: str, content: list[dict]) -> dict:
-    entry = {"id": message_id, "role": role, "text": message_text(content)}
+def stopped_text(text: str) -> str:
+    return f"{text}\n\n{STOPPED_NOTE}" if text else STOPPED_NOTE
+
+
+def window_entry(message_id: str, role: str, content: list[dict], status: str = "complete") -> dict:
+    text = message_text(content)
+    entry = {"id": message_id, "role": role, "text": stopped_text(text) if status == "cancelled" else text}
     if role == "assistant" and (sources := message_sources(content)):
         entry["sources"] = sources
     return entry
@@ -116,8 +127,8 @@ class ConversationContext:
                 WHERE c.conversation_id = %s""", (conversation_id,))).fetchone()
         if not rows:
             raise LookupError(f"conversation {conversation_id} has no thread ending at {leaf}")
-        window = [window_entry(r["id"], r["role"], r["content"])
-                  for r in rows[1:] if r["status"] == "complete" and r["role"] in ("user", "assistant")]
+        window = [window_entry(r["id"], r["role"], r["content"], r["status"])
+                  for r in rows[1:] if r["status"] in ("complete", "cancelled") and r["role"] in ("user", "assistant")]
         window = [w for w in window if w["text"]][-self.n:]
         ctx_k, meta_k, _ = self._keys(conversation_id)
         async with self.redis.pipeline(transaction=True) as p:
@@ -156,6 +167,25 @@ class ConversationContext:
 
     async def release(self, conversation_id: str, token: str) -> None:
         await self.redis.eval(RELEASE_LOCK, 1, self._keys(conversation_id)[2], token)
+
+    async def running(self, conversation_id: str) -> bool:
+        """Is a turn in flight in this conversation (on any API worker)?"""
+        return bool(await self.redis.exists(self._keys(conversation_id)[2]))
+
+    # -- stop ----------------------------------------------------------------------------
+    @staticmethod
+    def _stop_key(cid: str) -> str:
+        return f"conv:{cid}:stop"
+
+    async def request_stop(self, conversation_id: str, seconds: int = 60) -> None:
+        await self.redis.set(self._stop_key(conversation_id), "1", ex=seconds)
+
+    async def take_stop(self, conversation_id: str) -> bool:
+        """True once if a stop was requested (the flag is consumed)."""
+        return bool(await self.redis.getdel(self._stop_key(conversation_id)))
+
+    async def clear_stop(self, conversation_id: str) -> None:
+        await self.redis.delete(self._stop_key(conversation_id))
 
     async def inspect(self, conversation_id: str) -> dict:
         ctx_k, meta_k, _ = self._keys(conversation_id)

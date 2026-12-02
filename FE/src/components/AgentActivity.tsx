@@ -68,7 +68,7 @@ export function LiveActivity({ steps, running }: { steps: Step[]; running: boole
 }
 
 /** History view: which agents answered (from tool_use blocks); full audit trail on demand. */
-export function HistoryActivity({ blocks, messageId }: { blocks: Block[]; messageId: string }) {
+export function HistoryActivity({ blocks, messageId, stopped = false }: { blocks: Block[]; messageId: string; stopped?: boolean }) {
   const [open, setOpen] = useState(false)
   const [trace, setTrace] = useState<ToolCallAudit[] | null>(null)
   const uses = blocks.filter((b) => b.type === 'tool_use') as Extract<Block, { type: 'tool_use' }>[]
@@ -81,8 +81,8 @@ export function HistoryActivity({ blocks, messageId }: { blocks: Block[]; messag
   return (
     <div className="activity">
       <button type="button" className="activity-head" onClick={toggle}>
-        <span className="check">✓</span>
-        <span>Worked with {agents.map((a) => AGENT_NAMES[a] ?? a.replace(/_/g, ' ')).join(' + ')}</span>
+        <span className={stopped ? 'check is-stopped' : 'check'}>{stopped ? '■' : '✓'}</span>
+        <span>{stopped ? 'Stopped while working with' : 'Worked with'} {agents.map((a) => AGENT_NAMES[a] ?? a.replace(/_/g, ' ')).join(' + ')}</span>
         <span className="chev">{open ? '▾' : '▸'}</span>
       </button>
       {open && (

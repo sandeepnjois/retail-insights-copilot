@@ -232,6 +232,22 @@ The chat model works like Claude and ChatGPT:
                                                                                          reference host :8201)
 ```
 
+**Stop.** While an answer is being generated, the send button becomes **Stop** (or press Esc). The turn runs in the
+background on the server (closing the browser doesn't stop it), so Stop is an explicit request,
+`POST /api/conversations/{id}/stop`:
+- The orchestrator is cancelled where it is: the streaming LLM call is closed, charts still being designed are
+  dropped, and every specialist agent still working gets an A2A `tasks/cancel`. The agent stops and reports the tool
+  calls it had already made.
+- What the user saw is kept: the message is saved with status `cancelled`, with the text streamed so far, the
+  sources and charts that had arrived (citations without a source are removed), and a "You stopped this answer"
+  note. The next question sees it as an unfinished answer.
+- What ran is recorded and charged: the tool-call audit includes every call made before the stop (data that was
+  read stays audited), and the tokens already used are charged. The trace is tagged `stopped`, and the admin trace
+  list shows the turn as "■ stopped".
+- It works on any API worker. The worker running the turn cancels it directly; another worker sets a short-lived
+  Redis flag that the turn checks twice a second. Once the answer is saved (title and suggestions may still be
+  running) there is nothing left to stop, and the endpoint answers 409. `make chat` stops on Ctrl-C.
+
 **No fixed workflow.** Every agent is the same small LangGraph loop (`agent ⇄ tools`). The LLM picks
 the tools, the order and when to stop. The orchestrator's tools are the two A2A agents, discovered from
 their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are MCP tools:

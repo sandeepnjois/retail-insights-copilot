@@ -91,7 +91,10 @@ class VizExecutor(AgentExecutor):
                                                                metadata={"event": "failed"}))
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
-        raise NotImplementedError
+        """The user stopped the turn: report the task canceled (the request handler then cancels `execute`)."""
+        updater = TaskUpdater(event_queue, context.task_id, context.context_id)
+        await updater.cancel(updater.new_agent_message([new_text_part("Chart design stopped")],
+                                                       metadata={"event": "cancelled"}))
 
     async def _run(self, request: str, sources: list[dict], meta: dict, updater: TaskUpdater, task_id: str):
         if not sources:

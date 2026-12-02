@@ -107,6 +107,41 @@ class TurnResult:
     extra_cost_usd: float = 0.0                          # priced per call, not per token (generated images)
 
 
+class TurnCancelled(Exception):
+    """The user stopped the turn. `partial` holds what was done so far: the sources and charts that arrived, files
+    created, the tool-call audit (data was accessed, so it must be recorded) and the tokens used."""
+
+    def __init__(self, partial: TurnResult):
+        super().__init__("turn stopped by the user")
+        self.partial = partial
+
+
+def finish_partial(text: str, partial: TurnResult | None) -> str:
+    """The streamed text of a stopped answer, made consistent with what was collected: chart configs stripped,
+    citation ids without a source removed (their agent never finished), the rest renumbered, `cited` flags set."""
+    text = split_cite_groups(strip_chart_config(text or ""))
+    if partial is None:
+        return _CITE.sub("", text).strip()
+    known = {c["id"] for c in partial.citations}
+    text = _CITE.sub(lambda m: m.group(0) if m.group(1) in known else "", text).strip()
+    cited = set(_CITE.findall(text))          # earlier sources travel with the answer only when it cites them
+    partial.citations[:] = [c for c in partial.citations if not c.get("reused") or c["id"] in cited]
+    text = renumber_citations(text, partial.citations, partial.charts, partial.tool_calls)
+    used = set(_CITE.findall(text))
+    for c in partial.citations:
+        c["cited"] = c["id"] in used
+    return text
+
+
+def stopped_calls(agent_key: str, tool_name: str, step: str, inp: dict, interrupted: list[dict], t0: float,
+                  stores: list[str]) -> list[dict]:
+    """Audit rows for a delegation the user stopped: the tool calls the agent had already made (reported by the
+    agent when it was cancelled) and the delegation itself."""
+    return [*({**t, "data_scope": stores} for t in interrupted),
+            {"tool_use_id": step, "tool_name": tool_name, "agent_name": "copilot", "input": inp, "status": "error",
+             "error_message": "Stopped by the user", "duration_ms": int((time.perf_counter() - t0) * 1000)}]
+
+
 _CHART_KEYS = re.compile(r'"(chart_type|datasets|encoding|mark|\$schema|labels|backgroundColor|scales|layer)"')
 _CHART_TALK = re.compile(
     r"(?i)[^.\n|]*?(?:\b(?:I(?:'ll| will| am going to)|Let me|Here is|Here's)\b[^.\n|]{0,80}\b(?:chart|graph|visual|plot)"
@@ -339,6 +374,7 @@ class Copilot:
                     start = counters.get(p, 1)
                     counters[p] = start + 100
                 t0 = time.perf_counter()
+                interrupted: list[dict] = []
                 try:
                     with obs.span(agent.tool_name, "TOOL", inputs={"request": request},
                                   attributes={"a2a.agent": agent.card.name, "a2a.citation_start": start}) as sp:
@@ -346,13 +382,19 @@ class Copilot:
                             "user": user, "conversation_id": conversation_id, "message_id": message_id,
                             "citation_start": start, "today": today,
                             "prompt_vars": prompt_vars(session, agent.key, today=today),
-                            "trace_context": obs.propagation_headers()}, emit, step), timeout=240)
+                            "trace_context": obs.propagation_headers()}, emit, step, interrupted), timeout=240)
                         sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
                         sp.set_outputs({"state": reply.state, "findings": reply.text,
                                         "sources": [c["id"] for c in reply.data.get("citations", [])],
                                         "usage": reply.data.get("usage")})
                         if reply.state != "completed":
                             sp.set_status("ERROR")
+                except asyncio.CancelledError:
+                    tool_calls.extend(stopped_calls(agent.key, agent.tool_name, step, {"request": request}, interrupted,
+                                                    t0, user.get("stores", [])))
+                    await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "error",
+                                              "target": agent.key, "label": f"{agent.card.name} stopped"})
+                    raise
                 except Exception as e:  # noqa: BLE001 - the orchestrator must still answer
                     log.exception("agent %s failed", agent.key)
                     await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "error",
@@ -500,16 +542,23 @@ class Copilot:
                 await self.redis.set(STAGE_KEY.format(message_id=message_id), json.dumps(staged, default=str), ex=3600)
             t0 = time.perf_counter()
             req = request + (f"\nRequested format(s): {', '.join(formats)}" if formats else "")
+            interrupted: list[dict] = []
             try:
                 with obs.span(agent.tool_name, "TOOL", inputs={"request": request, "formats": formats},
                               attributes={"a2a.agent": agent.card.name}) as sp:
                     reply = await asyncio.wait_for(agent.ask(req, {
                         "user": user, "conversation_id": conversation_id, "message_id": message_id, "today": today,
                         "prompt_vars": prompt_vars(session, agent.key, today=today),
-                        "trace_context": obs.propagation_headers()}, emit, step), timeout=420)
+                        "trace_context": obs.propagation_headers()}, emit, step, interrupted), timeout=420)
                     sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
                     sp.set_outputs({"state": reply.state, "result": reply.text,
                                     "files": [f.get("filename") for f in reply.data.get("files", [])]})
+            except asyncio.CancelledError:
+                tool_calls.extend(stopped_calls(agent.key, "create_output", step, {"request": request, "formats": formats},
+                                                interrupted, t0, user.get("stores", [])))
+                await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "error",
+                                          "target": agent.key, "label": f"{agent.card.name} stopped"})
+                raise
             except Exception as e:  # noqa: BLE001 - the orchestrator must still answer
                 log.exception("report builder failed")
                 await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "status": "error",
@@ -613,81 +662,91 @@ class Copilot:
             msgs.append(HumanMessage(h["text"]) if h["role"] == "user" else AIMessage(h["text"]))
         msgs.append(HumanMessage(question))
 
-        final: AIMessage | None = None
-        stop_reason = "end_turn"
-        streamed = False
         try:
-            async for mode, chunk in graph.astream({"messages": msgs}, {"recursion_limit": 14},
-                                                   stream_mode=["messages", "updates"]):
-                if mode == "messages":
-                    piece, meta = chunk
-                    if (meta.get("langgraph_node") == "copilot" and isinstance(piece, AIMessageChunk)
-                            and not piece.tool_call_chunks and _text(piece.content)):
-                        streamed = True
-                        await emit("answer.delta", {"text": _text(piece.content)})
+            final: AIMessage | None = None
+            stop_reason = "end_turn"
+            streamed = False
+            try:
+                async for mode, chunk in graph.astream({"messages": msgs}, {"recursion_limit": 14},
+                                                       stream_mode=["messages", "updates"]):
+                    if mode == "messages":
+                        piece, meta = chunk
+                        if (meta.get("langgraph_node") == "copilot" and isinstance(piece, AIMessageChunk)
+                                and not piece.tool_call_chunks and _text(piece.content)):
+                            streamed = True
+                            await emit("answer.delta", {"text": _text(piece.content)})
+                        continue
+                    for node, update in chunk.items():
+                        for m in (update or {}).get("messages", []):
+                            if isinstance(m, AIMessage):
+                                if m.usage_metadata:
+                                    usage["input_tokens"] += m.usage_metadata.get("input_tokens", 0)
+                                    usage["output_tokens"] += m.usage_metadata.get("output_tokens", 0)
+                                    usage["llm_calls"] += 1
+                                for tc in m.tool_calls:
+                                    blocks.append({"type": "tool_use", "id": tc["id"], "name": tc["name"],
+                                                   "input": tc["args"]})
+                                if not m.tool_calls:
+                                    final = m
+                            elif isinstance(m, ToolMessage):
+                                blocks.append({"type": "tool_result", "tool_use_id": m.tool_call_id,
+                                               "is_error": m.status == "error",
+                                               "content": [{"type": "text", "text": _text(m.content)[:4000]}]})
+                            if streamed and isinstance(m, AIMessage) and m.tool_calls:
+                                await emit("answer.reset", {})   # text before a tool call was a preamble
+                                streamed = False
+            except GraphRecursionError:
+                stop_reason = "max_steps"
+                final = await self._wrap_up(model, msgs, blocks, emit, variables, prompts)
+
+            if viz_jobs:   # charts are designed in parallel with the answer; collect them before closing the turn
+                await asyncio.wait(viz_jobs, timeout=120)
+            answer = _text(final.content).strip() if final else ""
+            if not answer:
+                stop_reason = "fallback"
+                final = await self._wrap_up(model, msgs, blocks, emit, variables, prompts)
+                answer = _text(final.content).strip() or "I couldn't produce an answer this time. Please try again."
+
+            answer = split_cite_groups(strip_chart_config(answer))
+            if prior:   # earlier sources travel with this answer only when it cites them (or charts them)
+                reused = set(_CITE.findall(answer)) | charted_prior
+                citations.extend(c for c in prior if c["id"] in reused)
+            # Data cards: the designed charts, then a table for each result the answer cites (in citation order), up
+            # to MAX_DATA_CARDS. Results the answer doesn't cite, and earlier results already shown in the chat, get
+            # no card: they stay one click away in the sources list.
+            covered = {sid for ch in charts for sid in ch.get("source_ids", [])}
+            by_id = {c["id"]: c for c in citations}
+            for sid in dict.fromkeys(_CITE.findall(answer)):
+                c = by_id.get(sid)
+                if len(charts) >= MAX_DATA_CARDS:
+                    break
+                if not c or c.get("reused") or sid in covered or len((c.get("result") or {}).get("rows") or []) < 2:
                     continue
-                for node, update in chunk.items():
-                    for m in (update or {}).get("messages", []):
-                        if isinstance(m, AIMessage):
-                            if m.usage_metadata:
-                                usage["input_tokens"] += m.usage_metadata.get("input_tokens", 0)
-                                usage["output_tokens"] += m.usage_metadata.get("output_tokens", 0)
-                                usage["llm_calls"] += 1
-                            for tc in m.tool_calls:
-                                blocks.append({"type": "tool_use", "id": tc["id"], "name": tc["name"],
-                                               "input": tc["args"]})
-                            if not m.tool_calls:
-                                final = m
-                        elif isinstance(m, ToolMessage):
-                            blocks.append({"type": "tool_result", "tool_use_id": m.tool_call_id,
-                                           "is_error": m.status == "error",
-                                           "content": [{"type": "text", "text": _text(m.content)[:4000]}]})
-                        if streamed and isinstance(m, AIMessage) and m.tool_calls:
-                            await emit("answer.reset", {})   # text before a tool call was a preamble
-                            streamed = False
-        except GraphRecursionError:
-            stop_reason = "max_steps"
-            final = await self._wrap_up(model, msgs, blocks, emit, variables, prompts)
-
-        if viz_jobs:   # charts are designed in parallel with the answer; collect them before closing the turn
-            await asyncio.wait(viz_jobs, timeout=120)
-        answer = _text(final.content).strip() if final else ""
-        if not answer:
-            stop_reason = "fallback"
-            final = await self._wrap_up(model, msgs, blocks, emit, variables, prompts)
-            answer = _text(final.content).strip() or "I couldn't produce an answer this time. Please try again."
-
-        answer = split_cite_groups(strip_chart_config(answer))
-        if prior:   # earlier sources travel with this answer only when it cites them (or charts them)
-            reused = set(_CITE.findall(answer)) | charted_prior
-            citations.extend(c for c in prior if c["id"] in reused)
-        # Data cards: the designed charts, then a table for each result the answer cites (in citation order), up
-        # to MAX_DATA_CARDS. Results the answer doesn't cite, and earlier results already shown in the chat, get
-        # no card: they stay one click away in the sources list.
-        covered = {sid for ch in charts for sid in ch.get("source_ids", [])}
-        by_id = {c["id"]: c for c in citations}
-        for sid in dict.fromkeys(_CITE.findall(answer)):
-            c = by_id.get(sid)
-            if len(charts) >= MAX_DATA_CARDS:
-                break
-            if not c or c.get("reused") or sid in covered or len((c.get("result") or {}).get("rows") or []) < 2:
-                continue
-            block = {"type": "chart", "id": f"C{len(charts) + 1}", "format": "table", "spec": None,
-                     "title": c.get("title") or c["id"], "description": "", "source_ids": [c["id"]],
-                     "default_view": "table"}
-            charts.append(block)
-            await emit("chart", {"chart": block, "sources": [c]})
-        answer = renumber_citations(answer, citations, charts, tool_calls)
-        used = set(_CITE.findall(answer))
-        for c in citations:
-            c["cited"] = c["id"] in used
-        prompts = list({(p["name"], p["version"]): p for p in prompts}.values())
-        obs.link_prompts([p for p in prompts if p not in own_prompts], trace=True)   # the agents' prompts
-        if self.redis is not None and report_agent:
-            await self.redis.delete(STAGE_KEY.format(message_id=message_id))
-        return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
-                          usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model, prompts=prompts,
-                          files=files, extra_cost_usd=round(extra_cost["usd"], 6))
+                block = {"type": "chart", "id": f"C{len(charts) + 1}", "format": "table", "spec": None,
+                         "title": c.get("title") or c["id"], "description": "", "source_ids": [c["id"]],
+                         "default_view": "table"}
+                charts.append(block)
+                await emit("chart", {"chart": block, "sources": [c]})
+            answer = renumber_citations(answer, citations, charts, tool_calls)
+            used = set(_CITE.findall(answer))
+            for c in citations:
+                c["cited"] = c["id"] in used
+            prompts = list({(p["name"], p["version"]): p for p in prompts}.values())
+            obs.link_prompts([p for p in prompts if p not in own_prompts], trace=True)   # the agents' prompts
+            if self.redis is not None and report_agent:
+                await self.redis.delete(STAGE_KEY.format(message_id=message_id))
+            return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
+                              usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model, prompts=prompts,
+                              files=files, extra_cost_usd=round(extra_cost["usd"], 6))
+        except asyncio.CancelledError:
+            # The user pressed Stop: stop the charts still being designed and hand back what was done so far.
+            for j in viz_jobs:
+                j.cancel()
+            prompts = list({(p["name"], p["version"]): p for p in prompts}.values())
+            raise TurnCancelled(TurnResult(
+                answer="", blocks=blocks, citations=[*citations, *prior], tool_calls=tool_calls, usage=usage,
+                charts=charts, stop_reason="cancelled", model=s.llm_model, prompts=prompts, files=files,
+                extra_cost_usd=round(extra_cost["usd"], 6))) from None
 
     async def _wrap_up(self, model, msgs, blocks, emit, variables: dict, prompts: list[dict]) -> AIMessage:
         """Guarantee an answer: summarise whatever the agents returned, without further tool use."""

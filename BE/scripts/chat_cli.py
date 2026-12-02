@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
+import threading
 import sys
 import time
 
@@ -41,6 +43,8 @@ def main() -> int:
     ap.add_argument("--user", default="daniel.okafor")
     ap.add_argument("--conversation")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--stop-after", type=float, metavar="SECONDS",
+                    help="press Stop after this many seconds (Ctrl-C also stops the answer; a second Ctrl-C quits)")
     ap.add_argument("--cache", choices=["use", "refresh", "off"], default="use",
                     help="answer cache for a chat's first question: use (default), refresh (answer anew), off")
     a = ap.parse_args()
@@ -52,6 +56,16 @@ def main() -> int:
     with httpx.Client(timeout=httpx.Timeout(300, connect=5), cookies=cookies) as c:
         cid = a.conversation or c.post(f"{base}/conversations", json={}).raise_for_status().json()["conversation_id"]
         print(f"{DIM}conversation {cid}  user {a.user}{RST}\n{BOLD}You:{RST} {a.message}\n")
+
+        def stop(*_) -> None:          # the Stop button: the turn ends with `turn.cancelled`, the stream with `done`
+            if threading.current_thread() is threading.main_thread():
+                signal.signal(signal.SIGINT, signal.default_int_handler)   # a second Ctrl-C quits
+            r = httpx.post(f"{base}/conversations/{cid}/stop", cookies=cookies, timeout=10)
+            print(f"\n{DIM}stop requested: HTTP {r.status_code} {r.text[:120]}{RST}")
+
+        signal.signal(signal.SIGINT, stop)
+        if a.stop_after:
+            threading.Timer(a.stop_after, stop).start()
         t0, answer, final = time.time(), "", None
         with c.stream("POST", f"{base}/conversations/{cid}/messages", json={"content": a.message, "cache": a.cache}) as r:
             if r.status_code != 200:
@@ -87,6 +101,10 @@ def main() -> int:
                     if cache := (final.get("metadata") or {}).get("cache"):
                         print(f"\n{DIM}answer cache: reused the answer from {cache['cached_at'][:16]} "
                               f"(similarity {cache['similarity']}){RST}")
+                elif ev == "turn.cancelled":
+                    final = d["message"]
+                    print(f"\n{BOLD}(stopped){RST} {DIM}saved as {final['status']} after "
+                          f"{(final.get('metadata') or {}).get('stopped', {}).get('after_ms')} ms{RST}")
                 elif ev == "conversation.title":
                     print(f"\n{DIM}title: {d['title']}{RST}", end="")
                 elif ev == "error":

@@ -67,6 +67,8 @@ export const api = {
   renameConversation: (id: string, title: string) =>
     req(`/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
   deleteConversation: (id: string) => req<void>(`/conversations/${id}`, { method: 'DELETE' }),
+  // Stop the reply being generated: the turn's stream then ends with `turn.cancelled` (the partial answer, saved)
+  stopTurn: (id: string) => req<{ stopping: boolean }>(`/conversations/${id}/stop`, { method: 'POST', body: '{}' }),
   messages: (id: string, before?: number | null, limit = 20) =>
     req<{ items: Message[]; has_more: boolean; next_before: number | null }>(
       `/conversations/${id}/messages?limit=${limit}${before != null ? `&before=${before}` : ''}`),
@@ -216,7 +218,7 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 }
 
 export type TurnEvent =
-  | 'turn.started' | 'agent.step' | 'chart' | 'file' | 'answer.delta' | 'answer.reset' | 'answer.completed'
+  | 'turn.started' | 'agent.step' | 'chart' | 'file' | 'answer.delta' | 'answer.reset' | 'answer.completed' | 'turn.cancelled'
   | 'suggestions' | 'conversation.title' | 'credits' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */

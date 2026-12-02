@@ -4,13 +4,15 @@ import type { Completer } from '../complete'
 import { ACCEPT, describeSize, formatBytes, kindOf, pendingState, type PendingFile } from '../files'
 import { Recorder, recording, speaker } from '../voice'
 import { FileChip } from './FileChip'
-import { CheckIcon, CloseIcon, MicIcon, PaperclipIcon } from './Icons'
+import { CheckIcon, CloseIcon, MicIcon, PaperclipIcon, StopIcon } from './Icons'
 
 const MAX_SECONDS = 120
 
-export function Composer({ onSend, disabled, locked, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill }: {
+export function Composer({ onSend, disabled, locked, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill, onStop, stopping }: {
   onSend: (text: string) => void
   disabled: boolean
+  onStop?: () => void                      // an answer is being generated: the send button becomes Stop (also Esc)
+  stopping?: boolean
   locked?: string | null            // e.g. out of credits: nothing can be sent; shown as the placeholder
   placeholder: string
   attachments?: PendingFile[]
@@ -194,6 +196,7 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
               return
             }
             if (ghost && e.key === 'Escape') { setDismissed(text); return }
+            if (e.key === 'Escape' && onStop) { e.preventDefault(); onStop(); return }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               send()
@@ -232,10 +235,17 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
           <button type="button" className="icon-btn voice-btn" onClick={startRecording}
                   disabled={mode === 'transcribing' || speaking || !!locked}
                   title={speaking ? 'Stop read-aloud to dictate' : 'Dictate'} aria-label="Dictate a message"><MicIcon /></button>
-          <button type="submit" className="send" disabled={disabled || !!locked || uploading || !text.trim() || mode !== 'type'}
-                  aria-label="Send" title={uploading ? 'Waiting for the upload to finish' : undefined}>
-            {disabled ? <span className="spinner light" /> : '↑'}
-          </button>
+          {onStop ? (
+            <button type="button" className="send stop" onClick={onStop} disabled={stopping}
+                    aria-label={stopping ? 'Stopping' : 'Stop generating'} title={stopping ? 'Stopping…' : 'Stop (Esc)'}>
+              {stopping ? <span className="spinner light" /> : <StopIcon size={14} />}
+            </button>
+          ) : (
+            <button type="submit" className="send" disabled={disabled || !!locked || uploading || !text.trim() || mode !== 'type'}
+                    aria-label="Send" title={uploading ? 'Waiting for the upload to finish' : undefined}>
+              {disabled ? <span className="spinner light" /> : '↑'}
+            </button>
+          )}
         </>
       )}
     </form>

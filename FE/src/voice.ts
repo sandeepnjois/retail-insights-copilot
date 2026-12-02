@@ -5,6 +5,7 @@
  *   Speaker   - one shared player: reads an answer aloud part by part, prefetching the next part
  *               while the current one plays. Starting another answer stops the previous one.
  */
+import { settingsStore } from './settings'
 import { speakText } from './api'
 
 const WORKLET = `class Tap extends AudioWorkletProcessor {
@@ -230,6 +231,7 @@ class Speaker {
     const clip = ++this.clipId
     const url = URL.createObjectURL(blob)
     this.audio.src = url
+    this.audio.defaultPlaybackRate = this.audio.playbackRate = settingsStore.value.tts_speed || 1   // Settings > Voice
     await this.audio.play()
     this.emit('playing')
     const words = s.words.slice(w0)

@@ -165,6 +165,7 @@ export interface Credits {
 export interface Whoami {
   username: string; display_name: string; email: string; roles: string[]; has_persona: boolean
   acting: { profile: string; profile_name: string; persona_code: string; persona_name: string } | null
+  default_profile?: string | null      // Settings > Start-up: opened after sign-in instead of the picker
 }
 
 /** A profile tile: a seeded persona user people can try (in their own private workspace). */

@@ -72,6 +72,14 @@ FE (React 19 + Vite, :5173)
   The `models` MCP server reads the registry on every call. Contract: [docs/model-contract.md](../docs/model-contract.md).
   `BE/model_host/` is a separate reference host (never imports the app; a test enforces it), seeded from
   `db/app/seed/models.yaml`.
+- **Settings.** `app.user_preferences` (migrations 001 + 016) via `accounts/preferences.py`; API `GET`/`PUT
+  /api/me/settings` (`accounts/settings_router.py`); FE `settings.ts` (store, applies `data-theme/density/font/size`
+  on `<html>`) + `components/SettingsPanel.tsx`. Personal settings live on the ACCOUNT row (follow the person into
+  every workspace); `focus_scope` (default focus: one item of the data scope) on the WORKSPACE row. Prompts get `{{user_preferences}}` (end of
+  `orchestrator.md`); the default focus is applied in code by `with_focus` in the orchestrator (`scope_wide_terms` in
+  usecase.yaml). `fingerprint()` of answer-shaping settings is appended to the answer-cache `scope_key`. Voice
+  endpoints read the voice / language; dark mode is `useDarkMode()` (follows the setting). Saving clears the person's
+  session contexts.
 - **Driver trees (diagnostics).** Why-questions go to the Diagnostic Analyst, which walks a governed tree
   (`data/driver_trees/*.yaml` → `app.driver_trees`, migration 015; schema `diagnostics/tree.py`). The walk is
   deterministic (`diagnostics/engine.py`: LMDI for multiplicative nodes, mix/rate for ratios, segment drills with

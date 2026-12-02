@@ -148,7 +148,8 @@ class AccountRepository:
             a = await (await conn.execute("""
                 SELECT u.username, u.display_name, u.email,
                        COALESCE((SELECT array_agg(role) FROM app.user_roles r WHERE r.user_id = u.user_id), '{}') AS roles,
-                       EXISTS (SELECT 1 FROM app.user_personas up WHERE up.user_id = u.user_id) AS has_persona
+                       EXISTS (SELECT 1 FROM app.user_personas up WHERE up.user_id = u.user_id) AS has_persona,
+                       (SELECT default_profile FROM app.user_preferences pf WHERE pf.user_id = u.user_id) AS default_profile
                 FROM app.users u WHERE u.user_id = %s""", (s["account_user_id"],))).fetchone()
             acting = None
             if s["username"] != s["account_username"]:

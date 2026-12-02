@@ -27,6 +27,7 @@ from datetime import date
 from psycopg_pool import AsyncConnectionPool
 from redis.asyncio import Redis
 
+from retail_insights_copilot.accounts.preferences import PreferenceRepository, focus_of, prompt_text, scope_items
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.prompts.usecase import UseCase, usecase
 
@@ -69,6 +70,7 @@ class SessionContextStore:
                 JOIN app.personas pp ON pp.persona_id = uk.persona_id
                 WHERE uk.user_id = %s AND pp.persona_code = %s AND uk.kpi_role = 'primary'
                 ORDER BY uk.display_order""", (user["user_id"], persona))).fetchall()
+            prefs = await PreferenceRepository(self.pool).get(user["user_id"])
             catalog = await (await conn.execute("""
                 SELECT kpi_code, kpi_name FROM app.kpi_definitions WHERE tenant_id = %s AND is_active
                 ORDER BY kpi_code""", (user["tenant_id"],))).fetchall()
@@ -88,10 +90,14 @@ class SessionContextStore:
             "kpi_list": "; ".join(f"{k['kpi_code']} {k['kpi_name']}" for k in kpis) or "-",
             "kpi_catalog": "\n".join(f"- {k['kpi_code']} {k['kpi_name']}" for k in catalog) or "(none)",
             "knowledge_list": ", ".join(p["knowledge_refs"] or []) or "none",
+            # the user's settings (accounts/preferences.py): answer style, number format, focus, custom instructions
+            "user_preferences": prompt_text(prefs, scope_items(stores), shared.get("scope_unit") or "items"),
         }
         return {"user_id": user["user_id"], "username": user.get("username"), "persona": persona,
                 "built_at": int(time.time()), "usecase": uc.path.name, "vars": variables,
-                "agents": uc.all_agent_vars(), "starter_questions": list(p["starter_questions"] or [])}
+                "agents": uc.all_agent_vars(), "starter_questions": list(p["starter_questions"] or []),
+                # Settings > default focus: applied by the orchestrator to questions that name no part of the scope
+                "focus": focus_of(prefs, scope_items(stores)), "scope_items": scope_items(stores)}
 
     async def warm(self, user: dict, persona: str) -> dict:
         """Sign-in: (re)build the context and store it with a fresh TTL."""

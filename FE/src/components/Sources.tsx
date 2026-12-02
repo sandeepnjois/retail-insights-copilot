@@ -5,6 +5,7 @@ import { AGENT_NAMES } from './AgentActivity'
 import { DataTable } from './DataTable'
 import { DownloadIcon, TableIcon } from './Icons'
 import { SqlBlock } from './Sql'
+import { useSettings } from '../settings'
 
 /** Where the answer came from: tenant tables / governed KPIs (D#), SOP sections (S#), the user's files (U#) and model estimates (M#). */
 export function Sources({ citations, open, setOpen, highlight }: {
@@ -16,6 +17,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
   const refs = useRef<Record<string, HTMLLIElement | null>>({})
   const [preview, setPreview] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
+  const { show_sql: showSql } = useSettings()          // Settings > Answers > show the queries
   useEffect(() => {
     if (open && highlight) refs.current[highlight]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [open, highlight])
@@ -119,7 +121,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
                       {c.row_count != null && <span className="muted small">{c.row_count} rows</span>}
                       {c.scope?.length ? <span className="muted small">scope {c.scope.join(', ')}</span> : null}
                     </div>
-                    {c.sql && <details><summary>{c.kind === 'diagnosis' ? `Driver-tree queries · governed, ${c.queries?.length ?? 1} run (first shown)` : c.kind === 'driver_segments' ? 'Driver-tree query · governed' : c.kind === 'kpi' ? 'Governed KPI SQL' : c.verified ? `Verified query SQL · ${c.verified.name}` : c.kind === 'doc_sql' ? 'Generated SQL (DuckDB, over your file)' : 'Generated SQL'}</summary><SqlBlock sql={c.sql} /></details>}
+                    {c.sql && <details open={showSql}><summary>{c.kind === 'diagnosis' ? `Driver-tree queries · governed, ${c.queries?.length ?? 1} run (first shown)` : c.kind === 'driver_segments' ? 'Driver-tree query · governed' : c.kind === 'kpi' ? 'Governed KPI SQL' : c.verified ? `Verified query SQL · ${c.verified.name}` : c.kind === 'doc_sql' ? 'Generated SQL (DuckDB, over your file)' : 'Generated SQL'}</summary><SqlBlock sql={c.sql} /></details>}
                     {resultActions(c, id)}
                   </>
                 )}

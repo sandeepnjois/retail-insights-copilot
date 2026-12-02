@@ -436,6 +436,28 @@ cost the gateway reports for each image (`IMAGE_PRICE_USD` when it reports none)
 - The sidebar shows what's left and when it refills, updated after every answer (`credits` SSE event,
   `GET /api/me/credits`).
 
+## Settings and personalisation
+
+The ⚙ button in the sidebar opens **Settings**. Changes apply at once and save automatically.
+
+| Section | Setting | Where it acts |
+|---|---|---|
+| Appearance | Theme (system / light / dark), density (comfortable / compact), font (Inter / system / serif), text size of the conversation | The browser (`data-*` attributes on `<html>`, read by `index.css`; charts and the driver-tree diagram follow the theme). Kept in localStorage too, so the theme is right before the first request |
+| Answers | Answer length (concise / balanced / detailed), numbers (12,345 or 12.3k), default focus (one item of the user's data scope, when it has several), custom instructions (up to 1,500 characters), show the queries | The orchestrator prompt as `{{user_preferences}}` (from the session context). The default focus is applied in code: a question that names no part of the user's scope (no id, name or attribute of its items) and none of `scope_wide_terms` (use-case profile) is passed to the model with a note that it is about the default focus; the saved message is unchanged and the trace shows the note. Labels use the profile's `scope_unit`, so nothing is specific to a use case. "Show the queries" opens the SQL in Sources |
+| Voice | Dictation language, read-aloud voice (`TTS_VOICES`), reading speed, read answers aloud automatically, live-voice voice (`VOICE_AGENT_VOICES`) | `/api/voice/transcribe` and `/api/voice/speak` read the user's choice; the speed is the browser's playback rate; the live voice call uses the chosen voice |
+| Start-up | Open this profile (accounts that work in several profiles) | After sign-in the app opens that profile instead of the role tiles (once per page load; Switch role still shows them) |
+
+- **Whose settings:** a person's settings live on their account, so they follow them into every profile they use;
+  the default focus is per role (workspace), because each role has its own data scope. Table `app.user_preferences`
+  (migration 016), code in [accounts/preferences.py](BE/src/retail_insights_copilot/accounts/preferences.py),
+  API `GET` / `PUT /api/me/settings` (voices, default focus and profile are checked against what the user may pick).
+- **Safe by construction:** settings change how answers are written, never what data a user can see or how sources
+  are cited; custom instructions are framed that way in the prompt. Saving drops the person's session contexts, so
+  the next question uses the new settings.
+- **Answer cache:** settings that change an answer's text (answer length, numbers, default focus, custom
+  instructions) are part of the cache key; users on the defaults share one cache, and appearance or voice settings
+  never split it.
+
 ## Prompts and use-case context
 
 The agent prompts are **generic**. Nothing about a client, an industry or a persona is written into them.

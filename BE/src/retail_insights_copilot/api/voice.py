@@ -86,16 +86,18 @@ async def _require_credit(request: Request, user: dict) -> None:
 @router.post("/transcribe")
 async def transcribe(request: Request, audio: UploadFile) -> dict:
     """Speech -> text for the composer (the user reviews the text before sending)."""
-    await _require_credit(request, await request.app.state.current_user(request))
+    user = await request.app.state.current_user(request)
+    await _require_credit(request, user)
     data = await audio.read()
     if not data:
         raise HTTPException(422, "Empty recording.")
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "Recording is too long.")
     s = settings()
+    lang = (await request.app.state.preferences.get(user["user_id"])).stt_language
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(f"{s.llm_base_url}/audio/transcriptions", headers=_gateway_headers(),
-                              data={"model": s.stt_model},
+                              data={"model": s.stt_model, **({"language": lang} if lang != "auto" else {})},
                               files={"file": (audio.filename or "speech.wav", data, audio.content_type or "audio/wav")})
     if r.status_code != 200:
         raise HTTPException(502, "Transcription failed. Please try again.")
@@ -148,9 +150,10 @@ async def speak(request: Request, body: SpeakRequest) -> Response:
     if body.part >= len(parts):
         raise HTTPException(416, "No such part.")
     s = settings()
+    voice = (await request.app.state.preferences.get(user["user_id"])).tts_voice or s.tts_voice   # Settings > Voice
     async with httpx.AsyncClient(timeout=90) as client:
         r = await client.post(f"{s.llm_base_url}/audio/speech", headers=_gateway_headers(),
-                              json={"model": s.tts_model, "voice": s.tts_voice, "input": parts[body.part],
+                              json={"model": s.tts_model, "voice": voice, "input": parts[body.part],
                                     "instructions": s.tts_instructions, "response_format": s.tts_audio_format})
     if r.status_code != 200:
         raise HTTPException(502, "Speech synthesis failed. Please try again.")

@@ -9,6 +9,7 @@ import { refillTime } from './Credits'
 import { AssistantMessage, UserMessage } from './MessageItem'
 import { VoiceFloater } from './VoiceFloater'
 import { SpeechFeed, type LiveVoiceCall } from '../liveVoice'
+import { useSettings } from '../settings'
 import { Welcome } from './Welcome'
 import { WorkingIndicator } from './WorkingIndicator'
 
@@ -66,6 +67,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   const runningCid = useRef<string | null>(null)     // the conversation whose turn is streaming (for Stop)
   // Voice mode: what the user says is sent like typed text; every answer is read aloud while the call is on
   const [voiceOpen, setVoiceOpen] = useState(false)
+  const prefs = useSettings()
+  const [justDone, setJustDone] = useState<string | null>(null)   // auto read-aloud: the answer that just completed
   const voiceCall = useRef<LiveVoiceCall | null>(null)
   const heard = useRef<string | null>(null)           // the latest thing said, waiting for the current turn to end
   const [heardTick, setHeardTick] = useState(0)
@@ -273,6 +276,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
           case 'answer.completed':
             voice.finish(draft || textOf(data.message as Message))
             setMessages((m) => [...m, userMsg, data.message])
+            setJustDone((data.message as Message).message_id)
             setLive(null)
             setSuggesting(true)
             if (attachmentIds.length) {
@@ -391,7 +395,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                                   ? (m.metadata?.suggestions as string[] | undefined) ?? [] : undefined}
                                 suggesting={!live && i === messages.length - 1 && suggesting}
                                 onFollowUp={(q) => setFill((f) => ({ text: q, n: (f?.n ?? 0) + 1 }))}
-                                onRefresh={!live && i === messages.length - 1 && m.metadata?.cache ? () => refresh(i) : undefined} />)}
+                                onRefresh={!live && i === messages.length - 1 && m.metadata?.cache ? () => refresh(i) : undefined}
+                                autoRead={prefs.auto_read_aloud && !voiceOpen && m.message_id === justDone} />)}
           {live && (
             <>
               <UserMessage message={live.user} />

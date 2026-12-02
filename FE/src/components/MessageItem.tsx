@@ -34,11 +34,18 @@ export function UserMessage({ message }: { message: Message }) {
 }
 
 /** Read-aloud toggle for one answer (one shared player across the app). */
-function ReadAloud({ messageId, root }: { messageId: string; root: RefObject<HTMLDivElement | null> }) {
+function ReadAloud({ messageId, root, auto }: { messageId: string; root: RefObject<HTMLDivElement | null>; auto?: boolean }) {
   const [state, setState] = useState<'idle' | 'loading' | 'playing'>('idle')
   const [dictating, setDictating] = useState(recording.active)       // mic in use -> no read-aloud
   useEffect(() => speaker.subscribe((id, s) => setState(id === messageId ? s : 'idle')), [messageId])
   useEffect(() => recording.subscribe(setDictating), [])
+  // Settings > Voice > read answers aloud automatically: start once, when this answer has just completed
+  const started = useRef(false)
+  useEffect(() => {
+    if (!auto || started.current || recording.active || !root.current) return
+    started.current = true
+    speaker.play(messageId, root.current).catch(() => {})
+  }, [auto, messageId, root])
   const active = state !== 'idle'
   return (
     <>
@@ -66,13 +73,14 @@ function CachedNote({ cache, onRefresh }: { cache: CacheMeta; onRefresh?: () => 
   )
 }
 
-export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp, onRefresh }: {
+export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp, onRefresh, autoRead }: {
   message: Message
   live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[]; sources: CitationBlock[]; files: FileBlock[] }
   followUps?: string[]                     // "ask next": only on the latest answer
   suggesting?: boolean
   onFollowUp?: (question: string) => void
   onRefresh?: () => void                   // a cached answer: answer anew (only on the latest answer)
+  autoRead?: boolean                       // Settings: read this answer aloud now (it has just completed)
 }) {
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [highlight, setHighlight] = useState<string | null>(null)
@@ -124,7 +132,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
                 {copied ? <CheckIcon /> : <CopyIcon />}
                 {copied && <span className="copied-tip" role="status">Copied!</span>}
               </button>
-              {message.status === 'complete' && <ReadAloud messageId={message.message_id} root={textRef} />}
+              {message.status === 'complete' && <ReadAloud messageId={message.message_id} root={textRef} auto={autoRead} />}
               <button type="button" className={`icon-btn ${rating === 1 ? 'on' : ''}`} title="Good response"
                       aria-label="Good response" onClick={() => rate(1)}><ThumbUpIcon /></button>
               <button type="button" className={`icon-btn ${rating === -1 ? 'on' : ''}`} title="Bad response"

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CreditsMeter } from './Credits'
 import type { Conversation, Me } from '../types'
-import { BackIcon, FilesIcon, HelpIcon, PaperclipIcon, PinIcon, PlusIcon, SidebarIcon } from './Icons'
+import { BackIcon, FilesIcon, HelpIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, SidebarIcon } from './Icons'
 
 function group(c: Conversation): string {
   const t = new Date(c.last_message_at ?? c.created_at)
@@ -136,6 +136,7 @@ export function Sidebar(props: {
   onAdmin?: () => void               // admins: back to the governance screen
   onHelp: () => void
   onFiles: () => void
+  onSettings: () => void
   collapsed: boolean
   onToggleCollapse: () => void
 }) {
@@ -178,6 +179,11 @@ export function Sidebar(props: {
       <HelpIcon />
     </button>
   )
+  const settings = (
+    <button type="button" className="icon-btn" onClick={props.onSettings} title="Settings" aria-label="Settings">
+      <SettingsIcon />
+    </button>
+  )
   const files = (
     <button type="button" className="icon-btn" onClick={props.onFiles} title="Your files" aria-label="Your files">
       <FilesIcon />
@@ -197,6 +203,7 @@ export function Sidebar(props: {
           <div className="rail-spacer" />
           {files}
           {help}
+          {settings}
           {avatar}
         </div>
       </aside>
@@ -246,6 +253,7 @@ export function Sidebar(props: {
         </div>
         {files}
         {help}
+        {settings}
       </div>
 
       {confirm && (

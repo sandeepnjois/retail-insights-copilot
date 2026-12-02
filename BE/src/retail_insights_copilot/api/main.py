@@ -45,6 +45,8 @@ from retail_insights_copilot.outputs.repository import OutputRepository
 from retail_insights_copilot.outputs.router import router as outputs_router
 from retail_insights_copilot.predictive.repository import ModelRegistry
 from retail_insights_copilot.diagnostics.repository import TreeRegistry
+from retail_insights_copilot.accounts.preferences import PreferenceRepository, fingerprint
+from retail_insights_copilot.accounts.settings_router import router as settings_router
 from retail_insights_copilot.diagnostics.router import router as trees_router
 from retail_insights_copilot.predictive.router import router as models_router
 from retail_insights_copilot.prompts.session import SessionContextStore
@@ -80,6 +82,7 @@ async def lifespan(app: FastAPI):
     app.state.outputs = OutputRepository(pool)
     app.state.models = ModelRegistry(pool)          # predictive models registered by admins (forecasts, what-ifs)
     app.state.trees = TreeRegistry(pool)            # KPI driver trees (diagnosis blueprints) managed by admins
+    app.state.preferences = PreferenceRepository(pool)   # user settings: prompts, voice, answer cache, UI
     copilot = Copilot(directory, redis=redis, models=app.state.models.available_for_user,
                       trees=app.state.trees.available_for_user)
     app.state.chat = ChatService(repo, context, copilot, uploads, sessions, app.state.credits, app.state.answer_cache)
@@ -112,6 +115,7 @@ app.include_router(admin_router)
 app.include_router(verified_router)
 app.include_router(models_router)
 app.include_router(trees_router)
+app.include_router(settings_router)
 app.include_router(uploads_router)
 app.include_router(outputs_router)
 
@@ -127,6 +131,8 @@ async def current_user(request: Request) -> dict:
     if not user:
         raise HTTPException(401, "Please sign in.")
     user["metered"] = session["metered"]          # False only for local scripts (chat_cli, eval runs)
+    # what in the user's settings changes an answer's text: part of the answer-cache key (empty = defaults)
+    user["prefs_fingerprint"] = fingerprint(await request.app.state.preferences.get(user["user_id"]))
     return user
 
 

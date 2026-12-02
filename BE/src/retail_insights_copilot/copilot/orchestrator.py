@@ -48,6 +48,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import BaseModel, Field
 
 from retail_insights_copilot import observability as obs
+from retail_insights_copilot.accounts.preferences import with_focus
 from retail_insights_copilot.agents.citations import citation_key, describe
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
@@ -690,7 +691,14 @@ class Copilot:
         msgs: list[BaseMessage] = [SystemMessage(system)]
         for h in history:
             msgs.append(HumanMessage(h["text"]) if h["role"] == "user" else AIMessage(h["text"]))
-        msgs.append(HumanMessage(question))
+        # Settings > default focus: a question that names no part of the user's scope is about that item (the saved
+        # message is unchanged)
+        shared = session.get("vars") or {}
+        asked = with_focus(question, session.get("focus"), session.get("scope_items") or [],
+                           shared.get("scope_wide_terms", ""), shared.get("scope_unit") or "items")
+        if asked != question:
+            obs.annotate({"settings.focus": session["focus"]["id"]})
+        msgs.append(HumanMessage(asked))
 
         try:
             final: AIMessage | None = None

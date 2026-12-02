@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, authApi, UNAUTHORIZED } from './api'
 import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
@@ -6,7 +6,9 @@ import { HelpPanel } from './components/HelpPanel'
 import { LibraryPanel } from './components/LibraryPanel'
 import { ProfilePicker } from './components/ProfilePicker'
 import { SignIn } from './components/SignIn'
+import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
+import { settingsStore } from './settings'
 import type { Conversation, Me, Upload, Whoami } from './types'
 
 const byRecency = (a: Conversation, b: Conversation) =>
@@ -30,6 +32,8 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ric.sidebar') === 'collapsed')
   const [helpOpen, setHelpOpen] = useState(false)
   const [filesOpen, setFilesOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const autoProfile = useRef(false)                       // the default profile opens once per page load
   const [pick, setPick] = useState<{ upload: Upload; n: number } | null>(null)   // library -> composer
   const [filesVersion, setFilesVersion] = useState(0)                           // refresh the library
   const toggleSidebar = () => setCollapsed((c) => {
@@ -58,6 +62,11 @@ export default function App() {
     } finally { setLoadingConvs(false) }
   }, [cursor])
 
+  // The signed-in person's settings (theme, answers, voice) follow them to any screen
+  useEffect(() => {
+    if (who) settingsStore.load().catch(() => { /* keep the last known settings */ })
+  }, [who?.username])     // eslint-disable-line react-hooks/exhaustive-deps
+
   // Admins choose between the governance screen and trying the copilot like everyone else.
   const [adminView, setAdminView] = useState<'admin' | 'chat' | null>(null)
   const isAdmin = !!who?.roles.includes('platform_admin')
@@ -66,6 +75,13 @@ export default function App() {
   // A chat needs a persona: the profile the account is using, or a seeded user's own
   const chatting = !!who && !showAdmin && (!!who.acting || who.has_persona)
   const user = chatting ? `${who!.username}|${who!.acting?.profile ?? ''}` : ''     // changes on every role switch
+
+  // Settings > Start-up: open the default profile instead of the role tiles (once; "switch role" shows the tiles)
+  useEffect(() => {
+    if (!who || who.acting || who.has_persona || showAdmin || !who.default_profile || autoProfile.current) return
+    autoProfile.current = true
+    authApi.useProfile(who.default_profile).then(setWho).catch(() => { /* the picker stays */ })
+  }, [who, showAdmin])
 
   // (Re)load identity + sessions whenever the account starts or switches a role
   useEffect(() => {
@@ -80,9 +96,11 @@ export default function App() {
   const signOut = () => {
     authApi.logout().catch(() => { /* the cookie is cleared or expires anyway */ })
     setWho(null); setMe(null); setActiveId(null); setRecent([]); setPinned([]); setAdminView(null)
+    settingsStore.reset(); autoProfile.current = false
   }
   // Back to the role tiles (the account keeps every workspace and its chats)
   const switchRole = () => {
+    autoProfile.current = true
     setMe(null); setActiveId(null); setRecent([]); setPinned([])
     authApi.useProfile(null).then(setWho).catch((e) => setError(e.message))
   }
@@ -111,6 +129,7 @@ export default function App() {
         onAdmin={isAdmin ? () => { setAdminView('admin'); setActiveId(null) } : undefined}
         onHelp={() => setHelpOpen(true)}
         onFiles={() => setFilesOpen(true)}
+        onSettings={() => setSettingsOpen(true)}
         collapsed={collapsed}
         onToggleCollapse={toggleSidebar}
         onPin={async (c) => {
@@ -148,6 +167,7 @@ export default function App() {
         onCredits={(credits) => setMe((m) => m && { ...m, credits })}
       />
       {helpOpen && <HelpPanel me={me} onClose={() => setHelpOpen(false)} />}
+      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
       {filesOpen && (
         <LibraryPanel refreshKey={filesVersion} onClose={() => setFilesOpen(false)}
                       onUse={(u) => { setPick((p) => ({ upload: u, n: (p?.n ?? 0) + 1 })); setFilesOpen(false) }}

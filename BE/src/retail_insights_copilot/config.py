@@ -43,6 +43,8 @@ class Settings:
     tts_model: str = os.getenv("TTS_MODEL_ID", "gemini-3.8-flash-lite-tts")   # text -> speech
     tts_voice: str = os.getenv("TTS_VOICE", "Leda")
     tts_instructions: str = os.getenv("TTS_INSTRUCTIONS", "Speak in a warm, business friendly tone")
+    # Read-aloud voices a user may pick in Settings (TTS_VOICE stays the default)
+    tts_voices: str = os.getenv("TTS_VOICES", "Leda,Kore,Aoede,Zephyr,Puck,Charon,Fenrir,Orus")
     # mp3 | wav. Empty = per model: Gemini speech models only return wav / pcm, others mp3 (smaller)
     tts_format: str = os.getenv("TTS_FORMAT", "")
 
@@ -50,6 +52,7 @@ class Settings:
     # which is sent to the chat as their message, and reads the chat's answers aloud. One fixed voice.
     voice_agent_model: str = os.getenv("VOICE_AGENT_MODEL", "grok-voice-3-0")       # empty = live voice off
     voice_agent_voice: str = os.getenv("VOICE_AGENT_VOICE", "Liora")
+    voice_agent_voices: str = os.getenv("VOICE_AGENT_VOICES", "Liora,Ara,Altair,Atlas,Aurora,Carina,Castor,Celeste,Cosmo")    # pickable in Settings
     voice_agent_usd_per_minute: float = float(os.getenv("VOICE_AGENT_USD_PER_MINUTE", "0.08"))   # connected time
     voice_agent_max_minutes: int = _int("VOICE_AGENT_MAX_MINUTES", 15)
 

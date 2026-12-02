@@ -88,8 +88,11 @@ def entities(question: str, terms: list[str]) -> list[str]:
 
 
 def scope_key(user: dict, persona: str) -> str:
+    """Who may share an answer: same tenant, persona and data scope, and the same answer-shaping settings (answer
+    style, number format, default focus, custom instructions; users on the defaults share one cache)."""
     stores = sorted(s["store_id"] if isinstance(s, dict) else str(s) for s in user.get("stores") or [])
-    return f"{user['tenant_id']}|{persona}|{','.join(stores)}"
+    key = f"{user['tenant_id']}|{persona}|{','.join(stores)}"
+    return f"{key}|{user['prefs_fingerprint']}" if user.get("prefs_fingerprint") else key
 
 
 def _vector(v: list[float]) -> str:

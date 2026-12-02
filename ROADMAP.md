@@ -43,6 +43,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Generated outputs | "Make a deck of this", "export that to Excel", "write this up as a PDF": the Report Builder turns a conversation into DOCX, PDF, Markdown, PPTX (native charts, speaker notes), XLSX, CSV, infographics and AI images, checked against the data the user saw, branded from the profile, kept in the file library (theme 5) |
 | Driver-tree diagnosis | "Why were sales down in weeks 29-32?": a Diagnostic Analyst walks the organisation's governed KPI driver trees (net sales, margin, labor, shrink) the same way every time: attribution of the change to each driver, the segments where it sits, root causes with confidence, shown as an interactive tree; admins manage the trees (theme 2) |
 | What-if & forecasts | "What if we cut weekday labor hours by 10%?", "what will sales be next month?": predictive models hosted outside the copilot are registered by admins (endpoint, personas, on/off, health, test runs) and run by a Scenario Analyst agent over a `models` MCP server; estimates are cited as `[M#]` with their range and caveats (theme 1) |
+| Settings | A Settings panel: theme, density, font and text size; answer length, number format, a default focus, custom instructions and showing the queries; dictation language, read-aloud voice and speed, auto read-aloud and the live-voice voice; a default profile. They reach the prompts, voice calls, UI and the answer-cache key (theme 7) |
 | Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
 
 See the [README](README.md) for how each piece works.
@@ -199,16 +200,28 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   - Layouts in `app.dashboards`. Optional sharing within a team, plus a "what changed since your last
     visit" strip fed by automated insights.
 
-### 7. User settings & personalisation
+### 7. User settings & personalisation ✅ first increment shipped
 - **What:**
   - Appearance: theme, density, font family and size.
   - Answer style: concise vs. detailed, showing SQL, units and number format.
   - Voice: STT language, TTS voice and speed, auto read-aloud.
   - Default persona and store, notification channels, quiet hours.
-- **How:**
-  - Extend `app.user_preferences`, which already holds custom instructions, response style and
-    `show_sql`.
-  - Add a settings screen. Preferences flow into prompts, voice calls and UI tokens.
+- **Shipped:**
+  - A **Settings** panel (sidebar ⚙) with Appearance (theme, density, font, text size), Answers (length, number
+    format, default focus, custom instructions, show the queries), Voice (dictation language, read-aloud voice and
+    speed, auto read-aloud, live-voice voice) and Start-up (default profile). Changes apply at once and save
+    automatically.
+  - `app.user_preferences` extended (migration 016): personal settings on the account, so they follow a person into
+    every profile; the default focus on the workspace, because each role has its own data scope.
+  - Settings reach the **prompts** (`{{user_preferences}}` in the session context), the **voice calls** and the **UI**.
+    The default focus is applied in code to questions that name no part of the user's scope, so it holds with small models too.
+  - Settings that change an answer's text are part of the **answer-cache key**; users on the defaults still share one
+    cache.
+- **Next:**
+  - Notification channels and quiet hours, with alerts and scheduled insights (themes 3 and 4).
+  - Units (e.g. margin in basis points or percentage points) and a preferred time grain (weekly or monthly views).
+  - A preferred model per user once model routing exists (theme 25; `preferred_model` is already in the table).
+  - Organisation defaults set by admins (e.g. compact numbers for a whole persona) that users can override.
 
 ### 8. Memory layer
 - **What:** the assistant remembers what matters, within a chat and across chats. Four kinds of memory,
@@ -604,7 +617,7 @@ The themes depend on each other, so foundations come first.
 | **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics (first increment ✅) · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down | Turns the copilot from a reporter into an analyst; annotations and data health explain what the numbers alone can't |
 | **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
 | **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
-| **D. Personal** | Fits each user | 7 Settings · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
+| **D. Personal** | Fits each user | 7 Settings (first increment ✅) · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
 | **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine · 33 Copilot as MCP / A2A server · 34 Agent registry | Needs a solid permission and audit model (A) and good content to export (B, C) |
 | **F. Decide** | Decision intelligence | 20 Decision intelligence | Combines diagnostics, simulation, context and actions into the decision loop |
 | **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness | Matures with every phase |

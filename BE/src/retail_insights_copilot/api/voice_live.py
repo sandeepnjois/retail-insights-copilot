@@ -140,6 +140,7 @@ class LiveCall:
     async def run(self) -> None:
         s = settings()
         ctx, _ = await self.app.state.sessions.get(self.user, self.persona)
+        self.voice = (await self.app.state.preferences.get(self.user["user_id"])).live_voice or self.voice   # Settings
         prompt = await registry().aget("voice_agent")
         self.instructions = prompt.render(prompt_vars(ctx, "voice_agent"))
         async with self.app.state.pool.connection() as conn:

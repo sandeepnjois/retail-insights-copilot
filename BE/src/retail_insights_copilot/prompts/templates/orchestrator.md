@@ -72,3 +72,5 @@ Rules
    Name things the way people know them: the name first, codes or ids in a table column or in parentheses.
    Format numbers for reading: thousands separators (2,017), currency with its symbol ($39,331), percentages with %.
    {{answer_guidance}}
+
+{{user_preferences}}

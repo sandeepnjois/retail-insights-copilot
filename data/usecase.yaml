@@ -32,6 +32,9 @@ context:
     approved predictive models)
   # What a user's data access is made of, in prompts ("run only for those stores")
   scope_unit: stores
+  # Words that make a question about the whole data access rather than one unit (Settings > default focus is not
+  # applied to such questions); any id, name or attribute of the user's own scope counts as naming it too.
+  scope_wide_terms: district, all stores, every store, each store, all my stores, by store, across stores, stores, compare, comparison, versus, vs, region
   knowledge_name: standard operating procedures (SOPs)
   knowledge_short: SOP
   knowledge_reference_example: SOP-SM-001 Section 5.4

@@ -1,3 +1,4 @@
+import { isDark } from './settings'
 import { useEffect, useState } from 'react'
 
 /** Chart theme shared by answer charts and the admin dashboard (validated dataviz palette, light + dark). */
@@ -42,14 +43,16 @@ export function theme(dark: boolean, large = false) {
   }
 }
 
+/** Dark colours on? Follows Settings > Appearance > Theme, and the system when that is "system". */
 export function useDarkMode() {
   const q = '(prefers-color-scheme: dark)'
-  const [dark, setDark] = useState(() => window.matchMedia(q).matches)
+  const [dark, setDark] = useState(isDark)
   useEffect(() => {
     const m = window.matchMedia(q)
-    const on = () => setDark(m.matches)
+    const on = () => setDark(isDark())
     m.addEventListener('change', on)
-    return () => m.removeEventListener('change', on)
+    window.addEventListener('ric:theme', on)
+    return () => { m.removeEventListener('change', on); window.removeEventListener('ric:theme', on) }
   }, [])
   return dark
 }

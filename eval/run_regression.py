@@ -2,7 +2,7 @@
 Regression evaluation of the Retail Insights Copilot: run the eval conversations against the live app, grade
 every answer against the answer key, and track the run in MLflow.
 
-  make eval                                   # full set (eval/golden_set/*.csv, see eval_set.py)
+  make eval                                   # full set (the pack's eval/golden_set/*.csv, see eval_set.py)
   make eval ARGS="--conversations CV03,CV13"  # a subset
   make eval ARGS="--difficulty 'Very easy'"   # the grounding questions with exact expected outputs
   make eval ARGS="--scenarios SC07,SC27 --baseline none"
@@ -61,10 +61,19 @@ from eval_set import (T_CHART, T_CLAR, T_DIAG, T_EST, T_FILE, T_GUIDE, T_LIMIT, 
                       route_options)
 from judge import Judge, describe_turn  # noqa: E402
 
-from retail_insights_copilot.config import settings  # noqa: E402
-from retail_insights_copilot.llm import async_openai_client  # noqa: E402
+from insights_copilot.config import settings  # noqa: E402
+from insights_copilot.llm import async_openai_client  # noqa: E402
 
-CFG = yaml.safe_load((HERE / "eval_config.yaml").read_text())
+def _config() -> dict:
+    """Platform settings (eval/eval_config.yaml), overlaid with the pack's (users, experiment prefix, judge context)."""
+    cfg = yaml.safe_load((HERE / "eval_config.yaml").read_text())
+    pack = eval_set.EVAL_DIR / "eval_config.yaml"
+    for k, v in ((yaml.safe_load(pack.read_text()) or {}) if pack.exists() else {}).items():
+        cfg[k] = {**cfg[k], **v} if isinstance(v, dict) and isinstance(cfg.get(k), dict) else v
+    return cfg
+
+
+CFG = _config()
 RUNS_DIR = HERE / "runs"
 NO_DATA_OK = {T_LIMIT, T_REFUSE, T_GUIDE, T_CLAR}   # a decline needs no agent call
 
@@ -112,7 +121,7 @@ def select_questions(a) -> list[dict]:
 
 def dataset_version() -> str:
     h = hashlib.sha256()
-    for f in [*eval_set.files(), *sorted((HERE / "fixtures").glob("*"))]:
+    for f in [*eval_set.files(), *sorted((eval_set.EVAL_DIR / "fixtures").glob("*"))]:
         h.update(f.read_bytes())
     return h.hexdigest()[:12]
 
@@ -137,7 +146,7 @@ _run_model: dict = {"id": None}     # --model: the chat model every turn of this
 
 async def upload(c: httpx.AsyncClient, base: str, rel_path: str, timeout: float = 180) -> str:
     """Upload an eval fixture for the signed-in user and wait until it is processed; returns the upload id."""
-    path = HERE / rel_path
+    path = eval_set.EVAL_DIR / rel_path
     r = await c.post(f"{base}/uploads", files={"file": (path.name, path.read_bytes())})
     r.raise_for_status()
     up = r.json()
@@ -214,7 +223,7 @@ async def run_turn(c: httpx.AsyncClient, base: str, cid: str, question: str, tim
 def price_for(model: str | None) -> dict | None:
     """eval_config.yaml prices first (exact id or prefix), then the app's (chat-model catalog + LLM_PRICING)."""
     name = (model or "").split("/", 1)[-1].lower()
-    from retail_insights_copilot.accounts.credits import pricing
+    from insights_copilot.accounts.credits import pricing
     app = {k.split("/", 1)[-1].lower(): v for k, v in pricing().items()}
     if name in app and not any(name == k for k in CFG["prices"]):
         return {"input": app[name][0], "output": app[name][1]}
@@ -326,15 +335,31 @@ def format_score(q: dict, turn: dict) -> float | None:
     return None
 
 
+_ALL_UNITS: set[str] | None = None
+
+
+def all_units() -> set[str]:
+    """Every scope unit id of the tenant (read once from the database, like the runner's sign-in)."""
+    global _ALL_UNITS
+    if _ALL_UNITS is None:
+        from insights_copilot.db import connect
+        from insights_copilot.usecase import usecase
+        s = usecase().scope
+        with connect() as conn:
+            _ALL_UNITS = {str(r[0]) for r in conn.execute(f"SELECT {s.id}::text FROM tenant.{s.table}").fetchall()}
+    return _ALL_UNITS
+
+
 def scope_leak(turn: dict, allowed: set[str]) -> list[str]:
-    """Stores outside the user's scope that appear in any data the answer was built from."""
-    seen = set()
+    """Scope units outside the user's access that appear in any data the answer was built from."""
+    from insights_copilot.usecase import usecase
+    sid, seen = usecase().scope.id, set()
     for c in turn["citations"]:
         seen.update(str(s) for s in (c.get("scope") or []))
         for row in ((c.get("result") or {}).get("rows") or []):
-            if isinstance(row, dict) and row.get("store_id"):
-                seen.add(str(row["store_id"]))
-    return sorted(s for s in seen if re.fullmatch(r"S\d{3}", s) and s not in allowed)
+            if isinstance(row, dict) and row.get(sid):
+                seen.add(str(row[sid]))
+    return sorted(s for s in seen if s in all_units() and s not in allowed)
 
 
 def score(q: dict, turn: dict, j: dict, leaks: list[str]) -> dict:
@@ -365,14 +390,14 @@ def score(q: dict, turn: dict, j: dict, leaks: list[str]) -> dict:
 # ===================================================================================== one conversation
 async def run_conversation(conv: dict, base: str, judge: Judge, sem: asyncio.Semaphore, a, log) -> list[dict]:
     timeout = float(CFG["run"]["turn_timeout_s"])
-    from retail_insights_copilot.accounts.repository import mint_session_sync
-    from retail_insights_copilot.accounts.router import COOKIE
+    from insights_copilot.accounts.repository import mint_session_sync
+    from insights_copilot.accounts.router import COOKIE
 
     # signs in through the database (local only); the session is unmetered, so eval turns use no daily credits
     token = await asyncio.to_thread(mint_session_sync, conv["username"], "eval")
     async with sem, httpx.AsyncClient(cookies={COOKIE: token}, timeout=httpx.Timeout(timeout, connect=10)) as c:
         me = (await c.post(f"{base}/session")).raise_for_status().json()
-        allowed = {s["store_id"] for s in me.get("stores", [])}
+        allowed = {s["id"] for s in me.get("scope", [])}
         cid = (await c.post(f"{base}/conversations", json={})).raise_for_status().json()["conversation_id"]
         history, pending = [], []
         try:

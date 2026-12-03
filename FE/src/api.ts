@@ -88,7 +88,7 @@ export const api = {
   deleteOutput: (id: string) => req<void>(`/outputs/${id}`, { method: 'DELETE' }),
 }
 
-/** Upload one file (multipart) with progress. The server stores it and processes it in the background. */
+/** Upload one file (multipart) with progress. The server saves it and processes it in the background. */
 export function uploadFile(file: File, onProgress?: (fraction: number) => void): { done: Promise<Upload>; abort: () => void } {
   const xhr = new XMLHttpRequest()
   const done = new Promise<Upload>((resolve, reject) => {
@@ -186,8 +186,8 @@ export const adminApi = {
     req<{ enabled: boolean }>(`/admin/models/${id}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) }),
   setModelPersonas: (id: string, personas: string[]) =>
     req<{ personas: string[] }>(`/admin/models/${id}/personas`, { method: 'PUT', body: JSON.stringify({ personas }) }),
-  testModel: (id: string, inputs: Record<string, unknown>, stores: string[]) =>
-    req<ModelTestResult>(`/admin/models/${id}/test`, { method: 'POST', body: JSON.stringify({ inputs, stores }) }),
+  testModel: (id: string, inputs: Record<string, unknown>, scope_ids: string[]) =>
+    req<ModelTestResult>(`/admin/models/${id}/test`, { method: 'POST', body: JSON.stringify({ inputs, scope_ids }) }),
   deleteModel: (id: string) => req<void>(`/admin/models/${id}`, { method: 'DELETE' }),
   // KPI driver trees: governed diagnosis blueprints walked by the Diagnostic Analyst
   driverTrees: () => req<DriverTreeList>('/admin/driver-trees'),
@@ -199,7 +199,7 @@ export const adminApi = {
     req<{ enabled: boolean }>(`/admin/driver-trees/${id}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) }),
   setTreePersonas: (id: string, personas: string[]) =>
     req<{ personas: string[] }>(`/admin/driver-trees/${id}/personas`, { method: 'PUT', body: JSON.stringify({ personas }) }),
-  testTree: (id: string, body: { focus_first_week: number; focus_last_week: number; baseline: string; stores: string[] }) =>
+  testTree: (id: string, body: { focus_first: number; focus_last: number; baseline: string; scope_ids: string[] }) =>
     req<Diagnosis>(`/admin/driver-trees/${id}/test`, { method: 'POST', body: JSON.stringify(body) }),
 }
 

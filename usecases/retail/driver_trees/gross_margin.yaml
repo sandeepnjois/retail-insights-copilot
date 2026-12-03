@@ -1,0 +1,118 @@
+# =====================================================================================================================
+# Driver tree: gross margin rate
+# ---------------------------------------------------------------------------------------------------------------------
+# How a district manager splits a margin move (SOP-DM-002 5.2): category mix versus the margin rate within categories,
+# then what moved the rate (discount depth, returns, markup at list price).
+#
+#   Gross margin rate  (ratio)                 = mix effect + rate effect, by category
+#   ├── Category mix                           more of the lower-margin categories lowers the blend
+#   └── Margin rate within categories          ~ discount rate (−), return rate (−), initial markup (+)
+#
+# Shrink is reported separately (DM_03) and is not netted here.
+# =====================================================================================================================
+key: gross_margin
+name: Gross margin driver tree
+description: >-
+  Why the merchandise gross margin rate moved: category mix versus the margin rate within categories, then discount
+  depth (promotions and unplanned markdowns), returns and markup at list price, by category, product and store.
+version: 1
+kpis: [DM_02]
+personas: [district_manager]
+questions:
+  - Why did margin drop in weeks 37 and 38?
+  - Why was S101's margin below plan in weeks 33 to 36?
+  - Which store is dragging the district margin down?
+baseline: previous
+policy:
+  min_share: 0.25
+  max_branches: 2
+  max_depth: 4
+  hotspot_share: 0.5
+
+sources:
+  item_week:
+    label: Item sales by week
+    from: fact_sales_weekly s JOIN dim_product p ON p.sku = s.sku
+    period: s.fiscal_week
+    scope: s.store_id
+    dimensions:
+      category: {label: Category, expr: p.category}
+      subcategory: {label: Subcategory, expr: p.subcategory}
+      brand: {label: Brand, expr: p.brand}
+      product: {label: Product, expr: p.product_name}
+      promotion: {label: Promotion, expr: "COALESCE(s.promo_name, 'No promotion')"}
+      store: {label: Store, expr: s.store_id}
+  plan_week:
+    label: Weekly financial plan
+    from: fact_sales_plan
+    period: fiscal_week
+    store: store_id
+
+root:
+  id: gross_margin
+  label: Gross margin rate
+  unit: percent
+  direction: higher_is_better
+  kpi: DM_02
+  source: item_week
+  value: {num: SUM(s.net_sales) - SUM(s.cogs), den: SUM(s.net_sales), scale: 100}
+  plan: {source: plan_week, num: SUM(gross_margin_pct_plan * net_sales_plan), den: SUM(net_sales_plan)}
+  segments: [store, promotion]
+  material: {abs: 0.25}
+  knowledge_refs: [SOP-DM-002]
+  guidance: >-
+    Split the move into mix (more sales in lower-margin categories) and rate (the margin within categories). Mix is
+    largely seasonal; the rate is where discounting shows. Within the rate, separate planned promotion depth from
+    unplanned markdowns (price match, overrides, service recovery): the unplanned part is controllable.
+  decomposition: mix_rate
+  mix_dimension: category
+  children:
+    - id: category_mix
+      component: mix
+      label: Category mix
+      knowledge_refs: [SOP-DM-002]
+      guidance: >-
+        The blend shifted toward or away from lower-margin categories while each category's own margin held.
+        Seasonal (camping in summer, outerwear in the rain season); no store action unless the plan assumed
+        a different mix.
+    - id: category_rate
+      component: rate
+      label: Margin rate within categories
+      knowledge_refs: [SOP-DM-002]
+      guidance: >-
+        The margin earned inside each category moved. Check discount depth first, then returns and markup.
+      drivers:
+        - id: discount_rate
+          label: Discount rate
+          unit: percent
+          direction: lower_is_better
+          effect: negative
+          source: item_week
+          value: {num: SUM(s.discount_amount), den: SUM(s.gross_sales), scale: 100}
+          segments: [category, promotion, product]
+          material: {abs: 1.0}
+          knowledge_refs: [SOP-DM-002]
+          guidance: >-
+            Discounts as a share of sales at list price. Discounting on items with no promotion running is
+            unplanned markdown (price match, overrides, service recovery) and falls under the discount
+            authority matrix (SOP-DM-002 5.3).
+        - id: return_rate
+          label: Return rate
+          unit: percent
+          direction: lower_is_better
+          effect: negative
+          source: item_week
+          value: {num: SUM(s.return_amount), den: SUM(s.gross_sales), scale: 100}
+          segments: [category, product]
+          material: {abs: 0.75}
+          guidance: Refunds as a share of sales at list price; returned value comes straight off net sales.
+        - id: initial_markup
+          label: Initial markup at list price
+          unit: percent
+          direction: higher_is_better
+          effect: positive
+          source: item_week
+          value: {num: SUM(s.gross_sales) - SUM(s.units_sold * p.unit_cost), den: SUM(s.gross_sales), scale: 100}
+          segments: [category, product]
+          material: {abs: 0.5}
+          guidance: Margin at full price. A drop means cost increases or a shift to lower-markup items within categories.

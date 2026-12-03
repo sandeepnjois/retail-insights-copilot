@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, authApi } from '../api'
 import type { AuthOptions, Whoami } from '../types'
+import { uc } from '../usecase'
 
 const browserTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return '' } }
 
@@ -34,7 +35,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (who: Whoami) => void }) {
       <div className="landing-inner auth-inner">
         <header className="landing-head">
           <span className="logo big">◆</span>
-          <span className="landing-brand">Retail Insights Copilot</span>
+          <span className="landing-brand">{uc.app_name}</span>
         </header>
         <form className="auth-card" onSubmit={submit}>
           <div className="seg auth-seg" role="tablist">
@@ -81,7 +82,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (who: Whoami) => void }) {
             </button>
           )}
           {credits && <p className="muted small auth-note">
-            {mode === 'signup' ? 'After signing up you can try any role: store and district manager views. ' : ''}
+            {mode === 'signup' ? (uc.signup_note ? `${uc.signup_note} ` : 'After signing up you can try any role. ') : ''}
             Every account gets {credits}; they refill at midnight.</p>}
         </form>
       </div>

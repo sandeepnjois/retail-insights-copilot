@@ -1,4 +1,5 @@
 import type { DiagnosisNode, DriverStatus, DriverUnit } from './types'
+import { currencySymbol } from './usecase'
 
 /*
  * Helpers for the driver-tree diagram: number formatting in each node's unit, what a node's status means, how good
@@ -8,7 +9,7 @@ import type { DiagnosisNode, DriverStatus, DriverUnit } from './types'
 export function fmtValue(unit: DriverUnit | undefined, v: number | null | undefined): string {
   if (v == null) return '–'
   switch (unit) {
-    case 'currency': return Math.abs(v) >= 1000 ? `$${Math.round(v).toLocaleString('en-US')}` : `$${v.toFixed(2)}`
+    case 'currency': return Math.abs(v) >= 1000 ? `${currencySymbol()}${Math.round(v).toLocaleString('en-US')}` : `${currencySymbol()}${v.toFixed(2)}`
     case 'percent': return `${v.toFixed(1)}%`
     case 'count': return Math.round(v).toLocaleString('en-US')
     case 'hours': return `${Math.round(v).toLocaleString('en-US')} h`
@@ -21,7 +22,7 @@ export function fmtDelta(unit: DriverUnit | undefined, d: number | null | undefi
   const s = d >= 0 ? '+' : '−'
   const a = Math.abs(d)
   switch (unit) {
-    case 'currency': return a >= 10000 ? `${s}$${(a / 1000).toFixed(1)}k` : a >= 100 ? `${s}$${Math.round(a).toLocaleString('en-US')}` : `${s}$${a.toFixed(2)}`
+    case 'currency': { const c = currencySymbol(); return a >= 10000 ? `${s}${c}${(a / 1000).toFixed(1)}k` : a >= 100 ? `${s}${c}${Math.round(a).toLocaleString('en-US')}` : `${s}${c}${a.toFixed(2)}` }
     case 'percent': return `${s}${a < 1 ? a.toFixed(2) : a.toFixed(1)} pts`
     case 'count': return `${s}${Math.round(a).toLocaleString('en-US')}`
     case 'hours': return `${s}${Math.round(a).toLocaleString('en-US')} h`

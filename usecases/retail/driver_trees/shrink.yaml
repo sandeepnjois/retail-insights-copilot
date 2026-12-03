@@ -1,0 +1,71 @@
+# =====================================================================================================================
+# Driver tree: shrink
+# ---------------------------------------------------------------------------------------------------------------------
+# How a district manager reads shrink (SOP-DM-002): is it the mix of what the store sells, or the loss rate within
+# categories, and where does the loss sit (theft-risk tier, category, product)?
+#
+#   Shrink % of sales  (ratio)                = mix effect + rate effect, by category
+#   ├── Category mix                          selling more of high-loss categories
+#   └── Loss rate within categories           where: theft-risk tier, product
+# =====================================================================================================================
+key: shrink
+name: Shrink driver tree
+description: >-
+  Why shrink as a share of sales is high or moved: category mix versus the loss rate within categories, and where the
+  loss sits by theft-risk tier, category, product and store.
+version: 1
+kpis: [DM_03]
+personas: [district_manager]
+questions:
+  - Why is shrink so high at S104?
+  - Which store and categories drive the district's shrink?
+baseline: peers
+policy:
+  min_share: 0.25
+  max_branches: 2
+  max_depth: 3
+  hotspot_share: 0.5
+
+sources:
+  item_week:
+    label: Store inventory adjustments and sales by item and week
+    from: >-
+      fact_inventory_weekly i JOIN fact_sales_weekly s ON s.store_id = i.store_id AND s.sku = i.sku
+      AND s.fiscal_week = i.fiscal_week JOIN dim_product p ON p.sku = i.sku
+    period: i.fiscal_week
+    scope: i.store_id
+    dimensions:
+      category: {label: Category, expr: p.category}
+      theft_tier: {label: Theft-risk tier, expr: p.theft_risk_tier}
+      product: {label: Product, expr: p.product_name}
+      store: {label: Store, expr: i.store_id}
+
+root:
+  id: shrink_pct
+  label: Shrink % of sales
+  unit: percent
+  direction: lower_is_better
+  kpi: DM_03
+  source: item_week
+  value: {num: SUM(i.shrink_retail_value), den: SUM(s.net_sales), scale: 100}
+  segments: [theft_tier, store, category]
+  material: {abs: 0.25}
+  knowledge_refs: [SOP-DM-002]
+  guidance: >-
+    Compare with peer stores or earlier weeks. Split into mix (selling more of high-loss categories) and the loss rate
+    within categories. Loss concentrated in high-theft-tier items calls for the LP controls in SOP-DM-002 4.1;
+    loss spread across standard items points to receiving, counting or process errors.
+  decomposition: mix_rate
+  mix_dimension: category
+  children:
+    - id: category_mix
+      component: mix
+      label: Category mix
+      guidance: The store sells more of the categories that lose more. Structural; rarely the controllable part.
+    - id: category_rate
+      component: rate
+      label: Loss rate within categories
+      knowledge_refs: [SOP-DM-002]
+      guidance: >-
+        Items are lost at a higher rate within the same categories. Check the theft-risk tier and the products
+        that carry the loss; confirm with cycle counts before acting (SOP-DM-002 4.2 detection).

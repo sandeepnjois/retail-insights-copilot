@@ -13,7 +13,7 @@ function bands(k: KpiDef, g: number, r: number): [string, string][] {
     : [['green', `≤ ${fmt(g, k.unit)}`], ['amber', `${fmt(g, k.unit)} – ${fmt(r, k.unit)}`], ['red', `> ${fmt(r, k.unit)}`]]
 }
 
-/** KPI guide: the signed-in persona's KPIs with definition, formula, targets and governing SOP. */
+/** KPI guide: the signed-in persona's KPIs with definition, formula, targets and governing knowledge documents. */
 export function HelpPanel({ me, onClose }: { me: Me; onClose: () => void }) {
   const [kpis, setKpis] = useState<KpiDef[] | null>(null)
   useEffect(() => { api.kpiDefinitions().then(setKpis).catch(() => setKpis([])) }, [])
@@ -25,7 +25,7 @@ export function HelpPanel({ me, onClose }: { me: Me; onClose: () => void }) {
 
   const groups: [string, KpiDef[]][] = [
     ['Your KPIs', (kpis ?? []).filter((k) => k.kpi_role === 'primary')],
-    ['Store drivers', (kpis ?? []).filter((k) => k.kpi_role === 'driver')],
+    ['Driver KPIs', (kpis ?? []).filter((k) => k.kpi_role === 'driver')],
   ]
 
   return (
@@ -35,7 +35,7 @@ export function HelpPanel({ me, onClose }: { me: Me; onClose: () => void }) {
         <header className="drawer-head">
           <div>
             <h2 id="help-title">KPI guide</h2>
-            <div className="muted small">{me.personas[0]?.display_name} · {me.stores.map((s) => s.store_id).join(', ')}</div>
+            <div className="muted small">{me.personas[0]?.display_name} · {me.scope.map((s) => s.id).join(', ')}</div>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><CloseIcon /></button>
         </header>
@@ -57,8 +57,8 @@ export function HelpPanel({ me, onClose }: { me: Me; onClose: () => void }) {
                     <dt>Target</dt>
                     <dd>
                       {k.targets.map((t) => (
-                        <div key={t.store_id ?? 'all'} className="bands">
-                          {t.store_id && <span className="band-store">{t.store_id}</span>}
+                        <div key={t.scope_id ?? 'all'} className="bands">
+                          {t.scope_id && <span className="band-scope">{t.scope_id}</span>}
                           {bands(k, t.green, t.red).map(([c, txt]) => (
                             <span key={c} className={`band band-${c}`}>{txt}</span>
                           ))}
@@ -67,7 +67,7 @@ export function HelpPanel({ me, onClose }: { me: Me; onClose: () => void }) {
                     </dd>
                     <dt>Data</dt>
                     <dd className="muted">{k.source_tables.join(', ')}</dd>
-                    {k.sop_refs.length > 0 && <><dt>Standard</dt><dd>{k.sop_refs.join(', ')}</dd></>}
+                    {k.knowledge_refs.length > 0 && <><dt>Standard</dt><dd>{k.knowledge_refs.join(', ')}</dd></>}
                   </dl>
                 </article>
               ))}

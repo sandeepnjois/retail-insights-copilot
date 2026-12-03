@@ -120,7 +120,7 @@ export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose:
                       {turn.sources.map((s) => (
                         <tr key={s.id}>
                           <td><code>{s.id}</code></td><td>{AGENT_LABEL[s.agent ?? ''] ?? s.agent}</td>
-                          <td>{s.title ?? s.sop_id}{s.sql && <details><summary className="small muted">SQL</summary><SqlBlock sql={s.sql} /></details>}</td>
+                          <td>{s.title ?? s.doc_id}{s.sql && <details><summary className="small muted">SQL</summary><SqlBlock sql={s.sql} /></details>}</td>
                           <td>{s.cited ? 'yes' : <span className="muted">no</span>}</td>
                           <td className="num">{s.row_count ?? ''}</td>
                         </tr>
@@ -148,7 +148,7 @@ export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose:
 
           {turn && tab === 'audit' && (
             <div className="audit-pane">
-              <p className="muted small">Recorded in Postgres for every turn (<code>app.tool_calls</code>): exact SQL and the store
+              <p className="muted small">Recorded in Postgres for every turn (<code>app.tool_calls</code>): exact SQL and the data
                 scope each data access was restricted to.</p>
               <table className="data-table">
                 <thead><tr><th>Agent</th><th>Tool</th><th>Status</th><th className="num">Rows</th><th className="num">Time</th><th>Scope</th><th>Details</th></tr></thead>

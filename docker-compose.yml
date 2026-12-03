@@ -1,13 +1,13 @@
-name: retail-insights-copilot
+# The compose project name scopes containers and volumes: one per deployment (COMPOSE_PROJECT_NAME in .env).
+name: ${COMPOSE_PROJECT_NAME:-insights-copilot}
 
 services:
   postgres:
-    # Postgres 17 + pgvector (SOP embeddings live next to the data they describe)
+    # Postgres 17 + pgvector (knowledge embeddings live next to the data they describe)
     image: pgvector/pgvector:pg17
-    container_name: ric-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-retail_copilot}
+      POSTGRES_DB: ${POSTGRES_DB:-insights_copilot}
       POSTGRES_USER: ${POSTGRES_USER:-copilot_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       TZ: America/Los_Angeles
@@ -25,7 +25,6 @@ services:
   redis:
     # Hot conversation context (last N messages per conversation, sliding TTL)
     image: redis:7-alpine
-    container_name: ric-redis
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb",
               "--maxmemory-policy", "volatile-lru"]
@@ -41,8 +40,7 @@ services:
     # Agent observability: one MLflow trace per chat turn, spanning the API, A2A agents and MCP
     # servers. Metadata in its own `mlflow` database on the Postgres above.
     build: ./infra/mlflow
-    image: ric-mlflow:3.18.0
-    container_name: ric-mlflow
+    image: insights-copilot-mlflow:3.18.0
     restart: unless-stopped
     depends_on:
       postgres:
@@ -50,7 +48,7 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-copilot_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-retail_copilot}
+      POSTGRES_DB: ${POSTGRES_DB:-insights_copilot}
       PGHOST: postgres
       MLFLOW_DB: mlflow
     ports:
@@ -69,11 +67,10 @@ services:
     # RustFS is a MinIO-compatible drop-in (MinIO no longer publishes community images). The app
     # speaks plain S3 (boto3), so MinIO, AWS S3 or any S3-compatible store works via the S3_* env vars.
     image: rustfs/rustfs:${RUSTFS_VERSION:-latest}
-    container_name: ric-object-store
     restart: unless-stopped
     environment:
-      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-ric-local-access}
-      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-ric-local-secret-change-me}
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-copilot-local-access}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-copilot-local-secret-change-me}
       RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "127.0.0.1:${S3_PORT:-9000}:9000"           # S3 API

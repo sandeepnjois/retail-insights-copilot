@@ -11,6 +11,7 @@ import { VoiceFloater } from './VoiceFloater'
 import { SpeechFeed, type LiveVoiceCall } from '../liveVoice'
 import { useSettings } from '../settings'
 import { Welcome } from './Welcome'
+import { uc } from '../usecase'
 
 interface LiveTurn {
   user: Message
@@ -398,7 +399,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
         <div className="scope">
           {chatFiles.length > 0 && <ChatFiles files={chatFiles} />}
           <span className="persona">{me.personas[0]?.display_name}</span>
-          <span className="muted">{me.stores.map((s) => s.store_id).join(' · ')}</span>
+          <span className="muted">{me.scope.map((s) => s.id).join(' · ')}</span>
           {live?.context && (
             <span className="ctx" title="Conversation context passed to the model">
               context: {live.context.messages} msg · {live.context.source.replace('rehydrated:', 'rehydrated (')}{live.context.source.startsWith('rehydrated') ? ')' : ''}
@@ -465,8 +466,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                   locked={me.credits.exhausted ? `You've used today's credits. They refill at ${refillTime(me.credits)}.` : null} onAttach={addFiles} onRemoveAttachment={removePending}
                   completer={completer} fill={fill}
                   placeholder={live?.running ? 'Working on your answer… (Esc to stop)'
-                    : pending.length ? 'Ask about the attached files…' : 'Ask about sales, stock, labor, the SOPs, or attach files…'} />
-        <div className="disclaimer muted small">Answers are generated from your stores' data, SOPs and the files you attach. Check the sources.</div>
+                    : pending.length ? 'Ask about the attached files…' : (uc.composer_placeholder ?? `Ask about your data, the ${uc.words.knowledge}, or attach files…`)} />
+        <div className="disclaimer muted small">{uc.disclaimer ?? `Answers are generated from your data, the ${uc.words.knowledge} and the files you attach. Check the sources.`}</div>
       </div>
     </main>
   )

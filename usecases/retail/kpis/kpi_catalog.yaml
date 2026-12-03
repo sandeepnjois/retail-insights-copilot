@@ -1,0 +1,343 @@
+# =====================================================================================
+# KPI Catalog - Cascade Ridge Outfitters (fictional), Puget Sound District (D10)
+# -------------------------------------------------------------------------------------
+# One governed definition per KPI. Intended to become the semantic layer the chat
+# assistant uses (so "conversion" always means the same thing for every user).
+#
+#  * sql      : Portable SQL - runs on PostgreSQL (schema `tenant`) and on DuckDB over
+#               the CSVs. Table names are unqualified (Postgres: search_path = tenant).
+#               Named params :start_date, :end_date (DATE); each runner binds them in its
+#               own style ($name for DuckDB, %(name)s for psycopg). Weekly tables are
+#               included when the whole fiscal week falls inside the range.
+#               Every query returns one row per store_id; RLS will later restrict
+#               which store_ids a user can see.
+#  * rollup_sql: district-level aggregate (ratio of sums - never average of ratios).
+#  * thresholds: evaluated on the KPI value. direction tells which way is good.
+#               by_scope (per store id) overrides default (format/size drive structural differences).
+#  * knowledge_refs : where the org standard / required action lives.
+# =====================================================================================
+
+version: 1.0
+effective_date: 2026-08-02
+fiscal_calendar: NRF 4-5-4 (FY2026 starts 2026-02-01; Q3 = fiscal weeks 27-39)
+
+personas:
+  store_manager:
+    description: Runs one store. Accountable for sales, customer conversion, in-stock and labor productivity.
+    scope: single store (via security.user_access)
+    review_cadence: daily huddle + weekly business review (WBR) with DM
+  district_manager:
+    description: Owns all stores in the district. Accountable for district P&L - sales, margin, shrink, labor cost and people.
+    scope: all stores in district D10
+    review_cadence: weekly business review + monthly P&L review
+
+kpis:
+  # -----------------------------------------------------------------------------------
+  # STORE MANAGER KPIs
+  # -----------------------------------------------------------------------------------
+  - id: SM_01
+    name: Net Sales vs Plan
+    persona: store_manager
+    description: >
+      Net sales achieved as a percentage of the weekly net sales plan from the planning system.
+      Net sales = gross sales - discounts - returns.
+    formula: SUM(net_sales) / SUM(net_sales_plan) * 100
+    unit: percent
+    direction: higher_is_better
+    grain: store x fiscal_week
+    source_tables: [fact_store_daily, fact_sales_plan]
+    thresholds: {green: ">= 100.0", amber: "97.0 - 99.9", red: "< 97.0"}
+    knowledge_refs: [SOP-DM-001]
+    sql: |
+      WITH a AS (
+        SELECT store_id, fiscal_week, SUM(net_sales) AS net_sales
+        FROM fact_store_daily GROUP BY store_id, fiscal_week)
+      SELECT a.store_id,
+             ROUND(SUM(a.net_sales), 2)                           AS net_sales,
+             ROUND(SUM(p.net_sales_plan), 2)                      AS net_sales_plan,
+             ROUND(100.0 * SUM(a.net_sales) / SUM(p.net_sales_plan), 1) AS value
+      FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
+      WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date
+      GROUP BY a.store_id ORDER BY a.store_id
+    rollup_sql: |
+      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY store_id, fiscal_week)
+      SELECT ROUND(100.0 * SUM(a.ns) / SUM(p.net_sales_plan), 1) AS value
+      FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
+      WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date
+
+  - id: SM_02
+    name: Conversion Rate
+    persona: store_manager
+    description: >
+      Share of store visitors (door-counter foot traffic) who complete a purchase.
+      Structurally different by format - mall stores get more browse traffic.
+    formula: SUM(transaction_count) / SUM(foot_traffic) * 100
+    unit: percent
+    direction: higher_is_better
+    grain: store x business_date
+    source_tables: [fact_store_daily]
+    thresholds:
+      default: {green: ">= 24.0", amber: "22.5 - 23.9", red: "< 22.5"}
+      by_scope:
+        S101: {green: ">= 23.5", amber: "22.0 - 23.4", red: "< 22.0"}
+        S102: {green: ">= 27.5", amber: "26.0 - 27.4", red: "< 26.0"}
+        S103: {green: ">= 18.0", amber: "16.5 - 17.9", red: "< 16.5"}
+        S104: {green: ">= 24.0", amber: "22.5 - 23.9", red: "< 22.5"}
+    knowledge_refs: [SOP-SM-002]
+    sql: |
+      SELECT store_id,
+             SUM(foot_traffic)      AS foot_traffic,
+             SUM(transaction_count) AS transactions,
+             ROUND(100.0 * SUM(transaction_count) / SUM(foot_traffic), 1) AS value
+      FROM fact_store_daily
+      WHERE business_date BETWEEN :start_date AND :end_date
+      GROUP BY store_id ORDER BY store_id
+    rollup_sql: |
+      SELECT ROUND(100.0 * SUM(transaction_count) / SUM(foot_traffic), 1) AS value
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
+
+  - id: SM_03
+    name: Average Transaction Value (ATV)
+    persona: store_manager
+    description: >
+      Average net sales per transaction (basket size in $). Read together with Units per
+      Transaction (UPT) - ATV up with UPT flat means mix/price, ATV up with UPT up means add-on selling.
+    formula: SUM(net_sales) / SUM(transaction_count)
+    unit: usd
+    direction: higher_is_better
+    grain: store x business_date
+    source_tables: [fact_store_daily]
+    companion_metrics:
+      upt: SUM(units_sold) / SUM(transaction_count)
+    thresholds:
+      by_scope:
+        S101: {green: ">= 105.00", amber: "100.00 - 104.99", red: "< 100.00"}
+        S102: {green: ">= 118.00", amber: "112.00 - 117.99", red: "< 112.00"}
+        S103: {green: ">= 82.00",  amber: "78.00 - 81.99",   red: "< 78.00"}
+        S104: {green: ">= 96.00",  amber: "91.00 - 95.99",   red: "< 91.00"}
+    knowledge_refs: [SOP-SM-002]
+    sql: |
+      SELECT store_id,
+             ROUND(SUM(net_sales) / SUM(transaction_count), 2)  AS value,
+             ROUND(SUM(units_sold)::numeric / SUM(transaction_count), 2) AS upt
+      FROM fact_store_daily
+      WHERE business_date BETWEEN :start_date AND :end_date
+      GROUP BY store_id ORDER BY store_id
+    rollup_sql: |
+      SELECT ROUND(SUM(net_sales) / SUM(transaction_count), 2) AS value
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
+
+  - id: SM_04
+    name: Out-of-Stock Rate
+    persona: store_manager
+    description: >
+      Percentage of SKU-days where an active SKU had no sellable units on the floor.
+      Includes true stock-outs (zero on hand) and on-shelf gaps captured by daily gap scans.
+    formula: SUM(days_out_of_stock) / (COUNT(store_sku_weeks) * 7) * 100
+    unit: percent
+    direction: lower_is_better
+    grain: store x sku x fiscal_week
+    source_tables: [fact_inventory_weekly, dim_product]
+    thresholds: {green: "<= 4.0", amber: "4.1 - 6.0", red: "> 6.0"}
+    knowledge_refs: [SOP-SM-001]
+    sql: |
+      SELECT store_id,
+             SUM(days_out_of_stock) AS oos_sku_days,
+             COUNT(*) * 7           AS total_sku_days,
+             ROUND(100.0 * SUM(days_out_of_stock) / (COUNT(*) * 7), 1) AS value
+      FROM fact_inventory_weekly
+      WHERE week_start_date >= :start_date AND week_end_date <= :end_date
+      GROUP BY store_id ORDER BY store_id
+    rollup_sql: |
+      SELECT ROUND(100.0 * SUM(days_out_of_stock) / (COUNT(*) * 7), 1) AS value
+      FROM fact_inventory_weekly
+      WHERE week_start_date >= :start_date AND week_end_date <= :end_date
+
+  - id: SM_05
+    name: Sales per Labor Hour (SPLH)
+    persona: store_manager
+    description: >
+      Net sales generated per actual hourly labor hour worked. Primary labor productivity measure.
+      Salaried managers' hours are excluded.
+    formula: SUM(net_sales) / SUM(actual_labor_hours)
+    unit: usd
+    direction: higher_is_better
+    grain: store x business_date
+    source_tables: [fact_store_daily]
+    thresholds:
+      by_scope:
+        S101: {green: ">= 255", amber: "240 - 254", red: "< 240"}
+        S102: {green: ">= 250", amber: "235 - 249", red: "< 235"}
+        S103: {green: ">= 195", amber: "180 - 194", red: "< 180"}
+        S104: {green: ">= 200", amber: "185 - 199", red: "< 185"}
+    knowledge_refs: [SOP-SM-002]
+    sql: |
+      SELECT store_id,
+             ROUND(SUM(actual_labor_hours), 1)    AS labor_hours,
+             ROUND(SUM(scheduled_labor_hours), 1) AS scheduled_hours,
+             ROUND(SUM(net_sales) / SUM(actual_labor_hours), 0) AS value
+      FROM fact_store_daily
+      WHERE business_date BETWEEN :start_date AND :end_date
+      GROUP BY store_id ORDER BY store_id
+    rollup_sql: |
+      SELECT ROUND(SUM(net_sales) / SUM(actual_labor_hours), 0) AS value
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
+
+  # -----------------------------------------------------------------------------------
+  # DISTRICT MANAGER KPIs
+  # -----------------------------------------------------------------------------------
+  - id: DM_01
+    name: District Net Sales vs Plan
+    persona: district_manager
+    description: >
+      District net sales as % of plan, plus the number of stores at or above plan. A district
+      can be at plan while individual stores are not - always review the store distribution.
+    formula: SUM(net_sales) / SUM(net_sales_plan) * 100 across all stores; stores_at_plan = COUNT(stores with value >= 100)
+    unit: percent
+    direction: higher_is_better
+    grain: "district x fiscal_week (drill-down to store)"
+    source_tables: [fact_store_daily, fact_sales_plan, dim_store]
+    thresholds: {green: ">= 100.0", amber: "98.0 - 99.9", red: "< 98.0"}
+    knowledge_refs: [SOP-DM-001]
+    sql: |
+      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY store_id, fiscal_week),
+      s AS (
+        SELECT a.store_id, SUM(a.ns) ns, SUM(p.net_sales_plan) pl
+        FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
+        WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date
+        GROUP BY a.store_id)
+      SELECT s.store_id, d.store_name,
+             ROUND(s.ns, 2) AS net_sales, ROUND(s.pl, 2) AS net_sales_plan,
+             ROUND(s.ns - s.pl, 2) AS variance_usd,
+             ROUND(100.0 * s.ns / s.pl, 1) AS value,
+             RANK() OVER (ORDER BY s.ns / s.pl DESC) AS rank_in_district
+      FROM s JOIN dim_store d USING (store_id) ORDER BY s.store_id
+    rollup_sql: |
+      WITH a AS (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM fact_store_daily GROUP BY store_id, fiscal_week),
+      s AS (SELECT a.store_id, SUM(a.ns) ns, SUM(p.net_sales_plan) pl
+            FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week)
+            WHERE p.week_start_date >= :start_date AND p.week_end_date <= :end_date GROUP BY a.store_id)
+      SELECT ROUND(100.0 * SUM(ns) / SUM(pl), 1) AS value,
+             COUNT(*) FILTER (WHERE ns >= pl) AS stores_at_plan, COUNT(*) AS store_count
+      FROM s
+
+  - id: DM_02
+    name: Gross Margin % (vs Plan)
+    persona: district_manager
+    description: >
+      Merchandise gross margin rate = (net sales - COGS) / net sales. Compared to the plan
+      margin rate; variance reported in basis points. Promotions and mix are the main drivers.
+      Shrink is reported separately (DM_03) and is NOT netted here.
+    formula: (SUM(net_sales) - SUM(cogs)) / SUM(net_sales) * 100 ; variance_bps = (actual - plan) * 100
+    unit: percent
+    direction: higher_is_better
+    grain: store x sku x fiscal_week
+    source_tables: [fact_sales_weekly, fact_sales_plan, dim_product]
+    evaluate_on: variance_bps
+    thresholds: {green: ">= -25", amber: "-26 to -75", red: "< -75"}   # basis points vs plan
+    absolute_floor_pct: 50.0   # any store-week below 50.0% GM is flagged regardless of plan
+    knowledge_refs: [SOP-DM-002]
+    sql: |
+      WITH a AS (
+        SELECT store_id, fiscal_week, SUM(net_sales) ns, SUM(cogs) cogs
+        FROM fact_sales_weekly
+        WHERE week_start_date >= :start_date AND week_end_date <= :end_date
+        GROUP BY store_id, fiscal_week),
+      j AS (SELECT a.*, p.net_sales_plan, p.gross_margin_pct_plan FROM a JOIN fact_sales_plan p USING (store_id, fiscal_week))
+      SELECT store_id,
+             ROUND(100.0 * (SUM(ns) - SUM(cogs)) / SUM(ns), 2) AS value,
+             ROUND(SUM(gross_margin_pct_plan * net_sales_plan) / SUM(net_sales_plan), 2) AS plan_gm_pct,
+             ROUND(100 * (100.0 * (SUM(ns) - SUM(cogs)) / SUM(ns)
+                   - SUM(gross_margin_pct_plan * net_sales_plan) / SUM(net_sales_plan)), 0) AS variance_bps
+      FROM j GROUP BY store_id ORDER BY store_id
+    rollup_sql: |
+      SELECT ROUND(100.0 * (SUM(net_sales) - SUM(cogs)) / SUM(net_sales), 2) AS value
+      FROM fact_sales_weekly WHERE week_start_date >= :start_date AND week_end_date <= :end_date
+
+  - id: DM_03
+    name: Shrink % of Sales
+    persona: district_manager
+    description: >
+      Inventory shrink (cycle-count and known-loss adjustments) valued at retail, as a percentage
+      of net sales. Industry benchmark ~1.4-1.6%. High-theft-tier SKUs are the usual driver.
+    formula: SUM(shrink_retail_value) / SUM(net_sales) * 100
+    unit: percent
+    direction: lower_is_better
+    grain: store x sku x fiscal_week
+    source_tables: [fact_inventory_weekly, fact_sales_weekly, dim_product]
+    thresholds: {green: "<= 1.50", amber: "1.51 - 2.00", red: "> 2.00"}
+    knowledge_refs: [SOP-DM-002]
+    sql: |
+      WITH sh AS (
+        SELECT store_id, SUM(shrink_retail_value) shrink_retail, SUM(shrink_units) shrink_units
+        FROM fact_inventory_weekly
+        WHERE week_start_date >= :start_date AND week_end_date <= :end_date GROUP BY store_id),
+      sa AS (
+        SELECT store_id, SUM(net_sales) ns FROM fact_sales_weekly
+        WHERE week_start_date >= :start_date AND week_end_date <= :end_date GROUP BY store_id)
+      SELECT store_id, sh.shrink_units, ROUND(sh.shrink_retail, 2) AS shrink_retail_value,
+             ROUND(100.0 * sh.shrink_retail / sa.ns, 2) AS value
+      FROM sh JOIN sa USING (store_id) ORDER BY store_id
+    rollup_sql: |
+      SELECT ROUND(100.0 *
+        (SELECT SUM(shrink_retail_value) FROM fact_inventory_weekly WHERE week_start_date >= :start_date AND week_end_date <= :end_date) /
+        (SELECT SUM(net_sales) FROM fact_sales_weekly WHERE week_start_date >= :start_date AND week_end_date <= :end_date), 2) AS value
+
+  - id: DM_04
+    name: Labor Cost % of Sales
+    persona: district_manager
+    description: >
+      Hourly labor cost (incl. overtime premium and payroll burden) as a percentage of net sales.
+      Compare with labor_cost_budget in fact_sales_plan for budget variance.
+    formula: SUM(labor_cost) / SUM(net_sales) * 100
+    unit: percent
+    direction: lower_is_better
+    grain: store x business_date
+    source_tables: [fact_store_daily, fact_sales_plan]
+    thresholds: {green: "<= 10.5", amber: "10.6 - 12.0", red: "> 12.0"}
+    knowledge_refs: [SOP-SM-002, SOP-DM-001]
+    sql: |
+      SELECT store_id,
+             ROUND(SUM(labor_cost), 2) AS labor_cost,
+             ROUND(SUM(net_sales), 2)  AS net_sales,
+             ROUND(100.0 * SUM(labor_cost) / SUM(net_sales), 1) AS value
+      FROM fact_store_daily
+      WHERE business_date BETWEEN :start_date AND :end_date
+      GROUP BY store_id ORDER BY store_id
+    rollup_sql: |
+      SELECT ROUND(100.0 * SUM(labor_cost) / SUM(net_sales), 1) AS value
+      FROM fact_store_daily WHERE business_date BETWEEN :start_date AND :end_date
+
+  - id: DM_05
+    name: Annualized Employee Turnover
+    persona: district_manager
+    description: >
+      Separations of store employees in the period divided by average headcount, annualized
+      (x 365 / days in period). Salaried store managers included; district staff excluded.
+      Specialty retail benchmark ~60%.
+    formula: terminations / ((headcount_start + headcount_end) / 2) * (365 / days_in_period) * 100
+    unit: percent
+    direction: lower_is_better
+    grain: store x period
+    source_tables: [dim_employee]
+    thresholds: {green: "<= 60", amber: "61 - 90", red: "> 90"}
+    knowledge_refs: [SOP-DM-001]
+    sql: |
+      WITH e AS (SELECT * FROM dim_employee WHERE store_id IS NOT NULL),
+      c AS (
+        SELECT store_id,
+          COUNT(*) FILTER (WHERE hire_date <= :start_date AND (termination_date IS NULL OR termination_date > :start_date)) AS hc_start,
+          COUNT(*) FILTER (WHERE hire_date <= :end_date   AND (termination_date IS NULL OR termination_date > :end_date))   AS hc_end,
+          COUNT(*) FILTER (WHERE termination_date BETWEEN :start_date AND :end_date) AS terminations,
+          COUNT(*) FILTER (WHERE hire_date BETWEEN :start_date AND :end_date)        AS new_hires
+        FROM e GROUP BY store_id)
+      SELECT *, ROUND(100.0 * terminations / ((hc_start + hc_end) / 2.0)
+                      * 365.0 / ((:end_date - :start_date) + 1), 0) AS value
+      FROM c ORDER BY store_id
+    rollup_sql: |
+      WITH e AS (SELECT * FROM dim_employee WHERE store_id IS NOT NULL)
+      SELECT ROUND(100.0 * COUNT(*) FILTER (WHERE termination_date BETWEEN :start_date AND :end_date)
+        / ((COUNT(*) FILTER (WHERE hire_date <= :start_date AND (termination_date IS NULL OR termination_date > :start_date))
+          + COUNT(*) FILTER (WHERE hire_date <= :end_date AND (termination_date IS NULL OR termination_date > :end_date))) / 2.0)
+        * 365.0 / ((:end_date - :start_date) + 1), 0) AS value
+      FROM e

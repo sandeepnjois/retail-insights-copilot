@@ -25,8 +25,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from retail_insights_copilot.config import settings  # noqa: E402
-from retail_insights_copilot.llm import catalog_path  # noqa: E402
+from insights_copilot.config import settings  # noqa: E402
+from insights_copilot.llm import catalog_path  # noqa: E402
 
 # Not chat models even when they output text
 NOT_CHAT = re.compile(r"transcribe|tts|embedding|rerank|realtime|image|ocr|audio|decisions|live", re.I)

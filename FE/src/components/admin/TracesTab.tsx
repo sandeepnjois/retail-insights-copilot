@@ -3,6 +3,7 @@ import { adminApi } from '../../api'
 import type { AdminFilters, TurnRow } from '../../types'
 import { AGENT_LABEL, fmtDateTime, fmtInt, fmtMs } from './format'
 import { TurnDrawer } from './TurnDrawer'
+import { personaTone } from '../../usecase'
 
 function StatusCell({ t }: { t: TurnRow }) {
   if (t.status === 'error') return <span className="status status-bad">● failed</span>
@@ -57,7 +58,7 @@ export function TracesTab({ filters, selected, onSelect }: {
                     onClick={() => onSelect(t.message_id)} onKeyDown={(e) => e.key === 'Enter' && onSelect(t.message_id)}>
                   <td className="nowrap">{fmtDateTime(t.asked_at)}</td>
                   <td className="nowrap"><div>{t.display_name}</div>
-                    <span className={`persona-chip p-${t.persona_code}`}>{t.persona_name}</span></td>
+                    <span className={`persona-chip ${personaTone(t.persona_code)}`}>{t.persona_name}</span></td>
                   <td className="question-cell"><div className="clamp">{t.question}</div>
                     {t.conversation_title && <div className="muted small clamp1">in “{t.conversation_title}”</div>}</td>
                   <td>{t.stop_reason === 'cache' ? <span className="agent-tag a-cache" title="Reused from the answer cache: no LLM calls">⚡ answer cache</span>

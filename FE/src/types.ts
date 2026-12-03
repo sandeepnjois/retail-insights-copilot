@@ -4,7 +4,7 @@ export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; is_err
 export type CitationBlock = {
   type: 'citation'
   id?: string
-  kind?: 'sql' | 'kpi' | 'sop' | 'doc' | 'doc_sql' | 'model' | 'diagnosis' | 'driver_segments'
+  kind?: 'sql' | 'kpi' | 'knowledge' | 'doc' | 'doc_sql' | 'model' | 'diagnosis' | 'driver_segments'
   agent?: string
   title?: string
   cited?: boolean
@@ -13,7 +13,8 @@ export type CitationBlock = {
   sql?: string
   row_count?: number
   scope?: string[]
-  sop_id?: string
+  doc_id?: string                    // a knowledge document section (S#)
+  doc_title?: string
   section?: string | null
   heading_path?: string
   excerpt?: string
@@ -135,7 +136,10 @@ export interface Conversation {
   file_count?: number            // files attached to the chat (sidebar paperclip)
 }
 
-export interface Store { store_id: string; store_name: string; store_format: string; city: string }
+/** One unit of a user's data scope (what a unit is comes from the use-case pack: its words in usecase.ts). */
+export interface ScopeItem {
+  id: string; name: string; group_id: string | null; group_name: string | null; attrs: Record<string, unknown>
+}
 
 export interface Me {
   user_id: string
@@ -145,7 +149,7 @@ export interface Me {
   default_persona: string
   personas: { persona_code: string; display_name: string }[]
   access_level: string
-  stores: Store[]
+  scope: ScopeItem[]
   pinned_kpis: { kpi_code: string; kpi_name: string; unit: string }[]
   suggestions: string[]
   credits: Credits
@@ -174,8 +178,7 @@ export interface Whoami {
 /** A profile tile: a seeded persona user people can try (in their own private workspace). */
 export interface Profile {
   profile: string; display_name: string; persona_code: string; persona_name: string; persona_description: string
-  data_scope_level: string; district_id: string | null; stores: string[]
-  store_details: { store_id: string; store_name: string; city: string; district_name: string }[]
+  data_scope_level: string; scope_group: string | null; scope: ScopeItem[]
 }
 
 export interface AuthOptions { signup_open: boolean; credits_per_day: number; usd_per_credit: number }
@@ -185,7 +188,7 @@ export interface NewAccount { display_name: string; email: string; password: str
 export interface AccountRow {
   username: string; display_name: string; email: string
   persona_code: string | null; persona_name: string | null; persona_description: string | null
-  data_scope_level: string | null; district_id: string | null; stores: string[]; store_details: Store[]
+  data_scope_level: string | null; scope_group: string | null; scope_ids: string[]; scope: ScopeItem[]
   created_via: 'seed' | 'signup' | 'admin' | 'profile'; created_at: string; last_login_at: string | null
   timezone: string; can_sign_in: boolean; roles: string[]; credits_used_today: number; credits_limit: number
   profiles_used: string[]
@@ -202,10 +205,10 @@ export interface KpiDef {
   direction: 'higher_is_better' | 'lower_is_better'
   grain: string
   source_tables: string[]
-  sop_refs: string[]
+  knowledge_refs: string[]
   kpi_role: 'primary' | 'driver'
   is_pinned: boolean
-  targets: { store_id: string | null; green: number; red: number }[]
+  targets: { scope_id: string | null; green: number; red: number }[]
 }
 
 export interface KpiCard {
@@ -214,7 +217,7 @@ export interface KpiCard {
   unit: string
   value: number | null
   status: 'GREEN' | 'AMBER' | 'RED' | null
-  by_store: { store_id: string; value: number; status: string | null }[]
+  by_scope: { scope_id: string; value: number; status: string | null }[]
 }
 
 export interface Step {
@@ -307,7 +310,7 @@ export interface TurnDetail extends TurnRow {
   answer: string
   error: { type?: string; message?: string } | null
   sources: { id: string; kind?: string; agent?: string; title?: string; cited?: boolean; sql?: string; row_count?: number
-             sop_id?: string; section?: string; tables?: string[]; scope?: string[] }[]
+             doc_id?: string; section?: string; tables?: string[]; scope?: string[] }[]
   charts: { id: string; title: string; format: string }[]
   audit: AuditCall[]
   trace: Trace | null
@@ -371,7 +374,7 @@ export interface CheckResult {
   rows?: Record<string, unknown>[]
   truncated?: boolean
   duration_ms?: number
-  scope?: { username: string; persona: string; stores: string[] }
+  scope?: { username: string; persona: string; scope: string[] }
 }
 
 // -- predictive model registry (admin: forecasts and what-if models hosted outside the copilot) ----------------
@@ -462,7 +465,7 @@ export interface Breakdown {
 export interface DiagnosisNode {
   id: string; parent: string | null; relation: DriverRelation; op: string; depth: number; label: string
   description?: string; unit: DriverUnit; direction: 'higher_is_better' | 'lower_is_better'; kpi?: string | null
-  guidance?: string; sop_refs?: string[]; effect?: 'positive' | 'negative' | null; parent_unit?: DriverUnit
+  guidance?: string; knowledge_refs?: string[]; effect?: 'positive' | 'negative' | null; parent_unit?: DriverUnit
   value?: number | null; baseline?: number | null; delta?: number | null; pct_change?: number | null
   contribution?: number | null; share?: number | null; share_of_root?: number | null; corr?: number | null
   material?: boolean; adverse?: boolean; status: DriverStatus; role?: 'explains' | 'offsetting'
@@ -471,7 +474,7 @@ export interface DiagnosisNode {
 export interface RootCause {
   node_id: string; label: string; role: 'explains' | 'offsetting'; path: string[]; path_text: string
   share_of_root: number | null; hotspot: Hotspot | null; confidence: 'high' | 'medium' | 'low'
-  evidence: 'identity' | 'influence'; sop_refs: string[]
+  evidence: 'identity' | 'influence'; knowledge_refs: string[]
 }
 export interface BaselineComparison {
   baseline: 'previous' | 'rest' | 'peers'; label: string; value: number | null; baseline_value: number | null
@@ -480,8 +483,8 @@ export interface BaselineComparison {
 export interface Diagnosis {
   tree: { key: string; name: string; version: number }
   start_node: string
-  period: { focus: { weeks: number[]; stores: string[]; label: string }
-            baseline: { kind: string; weeks: number[][]; stores: string[]; label: string }; note: string }
+  period: { focus: { periods: number[]; scope: string[]; label: string }
+            baseline: { kind: string; periods: number[][]; scope: string[]; label: string }; note: string }
   plan: { value: number | null; actual: number | null; attainment_pct: number | null; gap: number | null } | null
   headline: string
   root_causes: RootCause[]

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { CheckIcon, CopyIcon } from './Icons'
+import { currencySymbol, uc } from '../usecase'
 
 /*
  * Result table used by the data cards and the Sources preview.
@@ -11,10 +12,13 @@ import { CheckIcon, CopyIcon } from './Icons'
 
 const FILTER_MIN = 8
 const NUMERIC = /^-?\d+(\.\d+)?$/
-const ACRONYMS = new Set(['sku', 'id', 'oos', 'atv', 'upt', 'splh', 'kpi', 'sop', 'pct', 'nps', 'yoy', 'wow'])
+// column-name parts shown in capitals: the platform's, plus the use-case pack's (ui.acronyms)
+const BASE_ACRONYMS = ['id', 'kpi', 'pct', 'yoy', 'wow']
+let acronyms: Set<string> | null = null
+const isAcronym = (w: string) => (acronyms ??= new Set([...BASE_ACRONYMS, ...(uc.acronyms ?? [])])).has(w)
 
 const header = (col: string) =>
-  col.split('_').map((w) => (ACRONYMS.has(w) ? w.toUpperCase() : (w[0]?.toUpperCase() ?? '') + w.slice(1))).join(' ')
+  col.split('_').map((w) => (isAcronym(w) ? w.toUpperCase() : (w[0]?.toUpperCase() ?? '') + w.slice(1))).join(' ')
 
 const isNumber = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && NUMERIC.test(v))
 
@@ -31,7 +35,7 @@ function cellText(col: string, v: unknown): string {
     const money = MONEY.test(c) && !NOT_MONEY.test(c)
     const s = n.toLocaleString(undefined, { maximumFractionDigits: Math.abs(n) >= 100 ? 0 : 2,
                                             minimumFractionDigits: money && Math.abs(n) < 100 ? 2 : 0 })
-    return money ? `$${s}` : s
+    return money ? `${currencySymbol()}${s}` : s
   }
   return typeof v === 'object' ? JSON.stringify(v) : String(v)
 }

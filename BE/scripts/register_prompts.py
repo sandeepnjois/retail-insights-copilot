@@ -20,9 +20,9 @@ import urllib.request
 
 os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 
-from retail_insights_copilot import observability as obs  # noqa: E402
-from retail_insights_copilot.config import settings  # noqa: E402
-from retail_insights_copilot.prompts.registry import bundled_names, bundled_template, client, variables_of  # noqa: E402
+from insights_copilot import observability as obs  # noqa: E402
+from insights_copilot.config import settings  # noqa: E402
+from insights_copilot.prompts.registry import bundled_names, bundled_template, client, variables_of  # noqa: E402
 
 PURPOSE = {
     "orchestrator": "Copilot orchestrator: persona framing, routing to specialist agents, citation and answer rules",
@@ -30,7 +30,7 @@ PURPOSE = {
     "orchestrator_wrap_up": "Orchestrator: final-answer instruction when the agent loop hits its step limit",
     "orchestrator_prior_data": "Orchestrator: sources from earlier answers in the chat, to answer follow-ups without new agent calls",
     "data_analyst": "Data Analyst agent: governed KPIs and read-only SQL over the organisation's database",
-    "sop_advisor": "SOP / knowledge advisor agent: answers from the organisation's procedures with citations",
+    "knowledge_advisor": "Knowledge advisor agent: answers from the organisation's knowledge documents with citations",
     "document_analyst": "Document Analyst agent: answers from files uploaded to the chat (text search + SQL)",
     "viz_designer": "Visualization Designer agent: writes validated Vega-Lite chart specs",
     "follow_ups": "Ask-next suggestions after each answer (JSON output)",

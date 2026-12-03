@@ -1,7 +1,6 @@
 """Terminal client for the chat API: send a message and watch the SSE stream (agents in action).
 
-  uv run python scripts/chat_cli.py "How did my store do against plan last quarter?"
-  uv run python scripts/chat_cli.py --user laura.mitchell "Which stores need my attention?"
+  uv run python scripts/chat_cli.py --user <username> "<question>"
   uv run python scripts/chat_cli.py --conversation <id> "And what should I do about it?"   # follow-up
   uv run python scripts/chat_cli.py --json ...   # print the final answer event as JSON (for tests)
 """
@@ -17,10 +16,11 @@ import time
 
 import httpx
 
-from retail_insights_copilot.config import settings
+from insights_copilot.usecase import usecase
+from insights_copilot.config import settings
 
 DIM, BOLD, RST = "\033[2m", "\033[1m", "\033[0m"
-COL = {"copilot": "\033[34m", "data_analyst": "\033[33m", "sop_advisor": "\033[32m"}
+COL = {"copilot": "\033[34m", "data_analyst": "\033[33m", "knowledge_advisor": "\033[32m"}
 
 
 def events(resp: httpx.Response):
@@ -40,7 +40,7 @@ def events(resp: httpx.Response):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("message")
-    ap.add_argument("--user", default="daniel.okafor")
+    ap.add_argument("--user", default=None, help="username (default: the use-case pack's dev.user)")
     ap.add_argument("--conversation")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--stop-after", type=float, metavar="SECONDS",
@@ -49,9 +49,12 @@ def main() -> int:
                     help="answer cache for a chat's first question: use (default), refresh (answer anew), off")
     a = ap.parse_args()
     base = f"http://127.0.0.1:{settings().api_port}/api"
-    from retail_insights_copilot.accounts.repository import mint_session_sync
-    from retail_insights_copilot.accounts.router import COOKIE
+    from insights_copilot.accounts.repository import mint_session_sync
+    from insights_copilot.accounts.router import COOKIE
 
+    a.user = a.user or (usecase().raw.get("dev") or {}).get("user")
+    if not a.user:
+        raise SystemExit("Pass --user (the use-case pack sets no dev.user).")
     cookies = {COOKIE: mint_session_sync(a.user, purpose="chat_cli")}   # local only: needs database access
     with httpx.Client(timeout=httpx.Timeout(300, connect=5), cookies=cookies) as c:
         cid = a.conversation or c.post(f"{base}/conversations", json={}).raise_for_status().json()["conversation_id"]

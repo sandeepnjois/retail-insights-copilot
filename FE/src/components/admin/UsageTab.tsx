@@ -3,6 +3,7 @@ import { adminApi } from '../../api'
 import type { AdminFilters, AnswerCacheStats, TurnOnly, UsageOverview } from '../../types'
 import { DayChart } from './DayChart'
 import { AGENT_LABEL, fmtCompact, fmtDateTime, fmtInt, fmtMs, fmtPct } from './format'
+import { personaTone } from '../../usecase'
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: React.ReactNode }) {
   return (
@@ -94,7 +95,7 @@ export function UsageTab({ filters, onDrill }: {
                     onClick={() => onDrill({ user: u.username, only: '' })}
                     onKeyDown={(e) => e.key === 'Enter' && onDrill({ user: u.username, only: '' })}>
                   <td><strong>{u.display_name}</strong> <span className="muted small">{u.username}</span></td>
-                  <td><span className={`persona-chip p-${u.persona_code}`}>{u.persona_name}</span></td>
+                  <td><span className={`persona-chip ${personaTone(u.persona_code)}`}>{u.persona_name}</span></td>
                   <td className="num">{fmtInt(u.turns)}</td><td className="num">{fmtInt(u.conversations)}</td>
                   <td className="num">{fmtInt(u.errors)}</td><td className="num">{fmtInt(u.turns_with_tool_errors)}</td>
                   <td className="num">{fmtMs(u.avg_latency_ms)}</td>

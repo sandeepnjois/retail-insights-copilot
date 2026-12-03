@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { KpiCard, Me } from '../types'
+import { count, fill, money, uc } from '../usecase'
 
 const fmt = (v: number | null, unit: string) =>
-  v == null ? '—' : unit === 'percent' ? `${v}%` : unit === 'usd' ? `$${v.toLocaleString()}` : String(v)
+  v == null ? '—' : unit === 'percent' ? `${v}%` : unit === 'usd' ? money(v) : String(v)
 
 export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void }) {
   const [kpis, setKpis] = useState<KpiCard[] | null>(null)
@@ -13,14 +14,14 @@ export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void })
     return () => { live = false }
   }, [me.username])
   const first = me.display_name.split(' ')[0]
-  const scope = me.stores.length === 1 ? `${me.stores[0].store_id} ${me.stores[0].store_name}`
-    : `${me.stores.length} stores in your district`
+  const scope = me.scope.length === 1 ? `${me.scope[0].id} ${me.scope[0].name}`
+    : `${count(me.scope.length)}${me.scope[0]?.group_name ? ` in ${me.scope[0].group_name}` : ''}`
 
   return (
     <div className="welcome">
       <h1>Hi {first}, what do you want to know?</h1>
-      <p className="muted">Ask about {scope}: performance, drivers, and what the SOPs require. Answers cite the
-        exact tables and SOP sections they come from.</p>
+      <p className="muted">{uc.welcome ? fill(uc.welcome, { scope })
+        : `Ask about ${scope}: performance, drivers, and what the ${uc.words.knowledge} require. Answers cite the exact tables and sections they come from.`}</p>
 
       <div className="kpi-strip">
         {kpis === null && [0, 1, 2].map((i) => <div key={i} className="kpi-card skeleton" />)}
@@ -30,7 +31,7 @@ export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void })
             <div className="kpi-value">{fmt(k.value, k.unit)}</div>
             <div className="kpi-meta">
               <span className="kpi-status">{k.status ?? 'n/a'}</span>
-              <span className="muted">FY26 Q3{k.by_store.length > 1 ? ` · ${k.by_store.length} stores` : ''}</span>
+              <span className="muted">{uc.period_label ?? ''}{k.by_scope.length > 1 ? `${uc.period_label ? ' · ' : ''}${count(k.by_scope.length)}` : ''}</span>
             </div>
           </div>
         ))}

@@ -1,137 +1,53 @@
-"""Predictive models: the reference model host (fits, contract endpoints), the copilot's contract client (protocol
-adapters over a mocked HTTP transport), input / data-scope checks, model citations, and the boundary between the
-two packages. No services needed."""
+"""Predictive models, platform side: the contract client (protocol adapters over a mocked HTTP transport), input /
+data-scope checks and model citations. No services needed. (A pack's reference model host is tested in the pack.)"""
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
-from pathlib import Path
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
-from model_host.common import InputError
-from model_host.data import load
-from model_host.instock_scenario import InstockScenario
-from model_host.labor_scenario import LaborScenario
-from model_host.sales_forecast import SalesForecast, fit_holt
-from model_host.server import app as model_host_app
-from retail_insights_copilot.agents.citations import CitationCollector, citation_key, describe
-from retail_insights_copilot.copilot.orchestrator import model_list, renumber_citations, split_cite_groups
-from retail_insights_copilot.predictive.clients import (MlflowInvocations, ModelError, RicModelV1, auth_headers,
-                                                        client_for)
-from retail_insights_copilot.predictive.contract import (ContractError, ScopeError, check_schema, from_descriptor,
-                                                         prepare_inputs, schema_brief)
+from insights_copilot.agents.citations import CitationCollector, citation_key, describe
+from insights_copilot.copilot.orchestrator import (
+    model_list,
+    renumber_citations,
+    split_cite_groups,
+)
+from insights_copilot.predictive.clients import (
+    MlflowInvocations,
+    ModelError,
+    RicModelV1,
+    auth_headers,
+    client_for,
+)
+from insights_copilot.predictive.contract import (
+    ContractError,
+    ScopeError,
+    prepare_inputs,
+    schema_brief,
+)
 
-BE = Path(__file__).resolve().parents[1]
-
-
-@pytest.fixture(scope="module")
-def ds():
-    return load()
-
-
-@pytest.fixture(scope="module")
-def host():
-    return TestClient(model_host_app)
-
-
-# -- reference models -------------------------------------------------------------------------------------------
-def test_holt_recovers_a_trend():
-    import numpy as np
-    y = 100 + 5 * np.arange(13, dtype=float)
-    mean, sd = fit_holt(y).forecast(3)
-    assert mean[0] == pytest.approx(165, rel=0.05)
-    assert sd[0] <= sd[1] <= sd[2]                     # intervals widen with the horizon
-
-
-def test_forecast_rows_and_interval(ds):
-    m = SalesForecast(ds)
-    p = m.predict({"store_ids": ["S101"], "horizon_weeks": 4, "history_weeks": 2})
-    fc = [r for r in p.rows if r["type"] == "forecast"]
-    assert [r["fiscal_week"] for r in fc] == [ds.last_week + i for i in range(1, 5)]
-    assert all(r["lower"] < r["net_sales"] < r["upper"] for r in fc)
-    assert len([r for r in p.rows if r["type"] == "actual"]) == 2
-    assert {"mape_pct", "naive_mape_pct"} <= set(m.metrics)
-    total = m.predict({"store_ids": ["S101", "S102"], "horizon_weeks": 2, "breakdown": "total", "history_weeks": 0})
-    assert {r["series"] for r in total.rows} == {"Total"}
-    with pytest.raises(InputError):
-        m.predict({"store_ids": ["S999"]})
-
-
-def test_labor_scenario_costs_and_honesty(ds):
-    m = LaborScenario(ds)
-    p = m.predict({"store_ids": ["S101"], "labor_change_pct": -10})
-    by = {r["metric"]: r for r in p.rows}
-    assert by["Labor hours per week"]["change_pct"] == pytest.approx(-10, abs=0.05)   # all days: hours -10%
-    assert by["Labor cost per week"]["change"] < 0
-    assert by["Net sales per week"]["scenario_low"] <= by["Net sales per week"]["scenario"] <= by["Net sales per week"]["scenario_high"]
-    assert any("elasticity" in a for a in p.assumptions)
-    weekdays = m.predict({"store_ids": ["S101"], "labor_change_pct": -10, "days": "weekdays"})
-    assert -10 < {r["metric"]: r for r in weekdays.rows}["Labor hours per week"]["change_pct"] < 0
-    assert m.predict({"labor_change_pct": -45}).warnings          # far outside the observed staffing range
-    json.dumps(p.rows)                                            # plain JSON (no numpy scalars)
-
-
-def test_instock_scenario_direction_and_category(ds):
-    m = InstockScenario(ds)
-    assert m.beta < 0                                             # more stock-outs, lower conversion
-    better = {r["metric"]: r for r in m.predict({"store_ids": ["S101"], "target_oos_rate_pct": 1}).rows}
-    assert better["Conversion rate"]["change"] > 0 and better["Net sales per week"]["change"] > 0
-    cat = m.predict({"category": "Footwear", "oos_change_pts": -5, "breakdown": "by_store"})
-    assert {r["scope"] for r in cat.rows} >= set(ds.stores)
-    with pytest.raises(InputError):
-        m.predict({"target_oos_rate_pct": 3, "oos_change_pts": -1})
-
-
-def test_model_host_contract(host):
-    cat = host.get("/models").json()
-    assert cat["contract"] == "ric-model/v1" and len(cat["models"]) == 3
-    for d in cat["models"]:
-        check_schema(d["inputs"])
-        assert host.get(f"/models/{d['key']}/health").json()["status"] == "ok"
-    r = host.post("/models/labor-scenario/predict", json={"inputs": {"labor_change_pct": -10}})
-    assert r.status_code == 200 and r.json()["rows"]
-    bad = host.post("/models/labor-scenario/predict", json={"inputs": {"labor_change_pct": -90}})
-    assert bad.status_code == 422 and "minimum" in bad.json()["detail"]
-    assert host.post("/models/nope/predict", json={"inputs": {}}).status_code == 404
-
-
-# -- registration and inputs --------------------------------------------------------------------------------------
-def test_from_descriptor(host):
-    f = from_descriptor(host.get("/models/sales-forecast").json())
-    assert f["model_key"] == "sales-forecast" and f["kind"] == "forecast" and f["scope_input"] == "store_ids"
-    assert f["model_version"] and f["examples"]
-    with pytest.raises(ContractError):
-        from_descriptor({"key": "x", "inputs": {"type": "array"}})
-    with pytest.raises(ContractError):
-        from_descriptor({"key": "x", "inputs": {"type": "object", "properties": {}}, "scope_input": "store_ids"})
-    with pytest.raises(ContractError):
-        from_descriptor({"key": "Bad Key!", "inputs": {"type": "object"}})
-
-
-MODEL = {"scope_input": "store_ids", "input_schema": {
+MODEL = {"scope_input": "unit_ids", "input_schema": {
     "type": "object", "additionalProperties": False, "required": ["change"],
-    "properties": {"store_ids": {"type": "array", "items": {"type": "string"}},
+    "properties": {"unit_ids": {"type": "array", "items": {"type": "string"}},
                    "change": {"type": "number", "minimum": -50, "maximum": 50}}}}
 
 
 def test_prepare_inputs_scope_and_schema():
-    assert prepare_inputs(MODEL, {"change": -10}, ["S101", "S102"])["store_ids"] == ["S101", "S102"]   # filled
-    assert prepare_inputs(MODEL, {"change": 1, "store_ids": "S102"}, ["S101", "S102"])["store_ids"] == ["S102"]
+    assert prepare_inputs(MODEL, {"change": -10}, ["U1", "U2"])["unit_ids"] == ["U1", "U2"]   # filled
+    assert prepare_inputs(MODEL, {"change": 1, "unit_ids": "U2"}, ["U1", "U2"])["unit_ids"] == ["U2"]
     with pytest.raises(ScopeError):
-        prepare_inputs(MODEL, {"change": 1, "store_ids": ["S101", "S104"]}, ["S101"])
+        prepare_inputs(MODEL, {"change": 1, "unit_ids": ["U1", "U4"]}, ["U1"])
     with pytest.raises(ScopeError):
         prepare_inputs(MODEL, {"change": 1}, [])
     with pytest.raises(ContractError, match="minimum"):
-        prepare_inputs(MODEL, {"change": -90}, ["S101"])
+        prepare_inputs(MODEL, {"change": -90}, ["U1"])
     with pytest.raises(ContractError):
-        prepare_inputs(MODEL, {"change": 1, "surprise": True}, ["S101"])
+        prepare_inputs(MODEL, {"change": 1, "surprise": True}, ["U1"])
     with pytest.raises(ContractError):
-        prepare_inputs(MODEL, {"store_ids": ["S101"]}, ["S101"])          # required input missing
+        prepare_inputs(MODEL, {"unit_ids": ["U1"]}, ["U1"])          # required input missing
     assert any(line.startswith("change (number") and "required" in line for line in schema_brief(MODEL["input_schema"]))
 
 
@@ -214,19 +130,3 @@ def test_model_citations():
                                                                    "description": "Does X. More detail."}])
 
 
-# -- package boundary ---------------------------------------------------------------------------------------------
-def _imports(folder: Path) -> set[str]:
-    names = set()
-    for f in folder.rglob("*.py"):
-        for node in ast.walk(ast.parse(f.read_text())):
-            if isinstance(node, ast.Import):
-                names |= {a.name.split(".")[0] for a in node.names}
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                names.add(node.module.split(".")[0])
-    return names
-
-
-def test_model_host_is_independent_of_the_copilot():
-    """Models are reached over HTTP only: neither package imports the other."""
-    assert "retail_insights_copilot" not in _imports(BE / "model_host")
-    assert "model_host" not in _imports(BE / "src" / "retail_insights_copilot")

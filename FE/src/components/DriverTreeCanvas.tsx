@@ -54,7 +54,7 @@ function DriverCard({ data }: NodeProps<DriverNode>) {
             <span className="dtree-chip">{fmtDelta(unit, effect ? n.contribution : n.delta)}</span>
             {!effect && n.pct_change != null && n.unit !== 'percent' && <span className="muted">{n.pct_change > 0 ? '+' : ''}{n.pct_change.toFixed(1)}%</span>}
             {share != null && <span className="dtree-share" title="Share of the parent's change">{share > 1 ? '>100%' : share < 0 ? 'against' : pct(share)}</span>}
-            {n.relation === 'influence' && n.corr != null && <span className="dtree-share" title="Week-by-week co-movement with the parent, signed by the expected effect">r {n.corr > 0 ? '+' : ''}{n.corr.toFixed(2)}</span>}
+            {n.relation === 'influence' && n.corr != null && <span className="dtree-share" title="Period-by-period co-movement with the parent, signed by the expected effect">r {n.corr > 0 ? '+' : ''}{n.corr.toFixed(2)}</span>}
           </div>
           {share != null && share > 0 && <div className="dtree-bar"><span style={{ width: `${Math.min(share, 1) * 100}%` }} /></div>}
           {n.hotspot && (

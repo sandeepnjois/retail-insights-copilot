@@ -7,6 +7,7 @@ import { DataTable } from '../DataTable'
 import { CloseIcon } from '../Icons'
 import { fmtDateTime, fmtInt, fmtMs } from './format'
 import { useEscape } from './hooks'
+import { uc, w } from '../../usecase'
 
 type Personas = ModelRegistryList['personas']
 const msg = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback)
@@ -61,7 +62,7 @@ function InputsTable({ schema, scope }: { schema: InputSchema; scope: string | n
         {props.map(([name, p]) => (
           <tr key={name}>
             <td><code>{name}</code>{required.has(name) && <span className="status-warn small"> required</span>}
-              {name === scope && <span className="pill pill-model small" title="Filled with the user's stores; values outside their access are refused"> data scope</span>}
+              {name === scope && <span className="pill pill-model small" title={`Filled with the user's ${uc.words.units}; values outside their access are refused`}> data scope</span>}
               {p.description && <div className="muted small">{p.description}</div>}</td>
             <td className="small">{Array.isArray(p.type) ? p.type.join(' | ') : p.type ?? 'any'}</td>
             <td className="small">{p.enum ? p.enum.map(String).join(', ') : p.minimum != null || p.maximum != null ? `${p.minimum ?? '…'} to ${p.maximum ?? '…'}` : ''}</td>
@@ -176,7 +177,7 @@ function ModelDrawer({ modelId, list, onClose, onChanged, onOpenTurn }: {
   const [timeout, setTimeoutMs] = useState(20000)
   const [personas, setPersonas] = useState<string[]>([])
   const [inputs, setInputs] = useState('{}')
-  const [stores, setStores] = useState('')
+  const [units, setUnits] = useState('')
   const [result, setResult] = useState<ModelTestResult | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -231,7 +232,7 @@ function ModelDrawer({ modelId, list, onClose, onChanged, onOpenTurn }: {
   const test = () => run('test', async () => {
     let parsed: Record<string, unknown>
     try { parsed = JSON.parse(inputs || '{}') } catch { throw new ApiError(422, 'The inputs are not valid JSON.') }
-    setResult(await adminApi.testModel(modelId, parsed, stores.split(/[\s,]+/).filter(Boolean)))
+    setResult(await adminApi.testModel(modelId, parsed, units.split(/[\s,]+/).filter(Boolean)))
   })
 
   const d = m?.descriptor
@@ -313,8 +314,8 @@ function ModelDrawer({ modelId, list, onClose, onChanged, onOpenTurn }: {
                       <textarea className="mono" rows={7} value={inputs} onChange={(e) => setInputs(e.target.value)} spellCheck={false} />
                     </label>
                     {m.scope_input && (
-                      <label className="field">Stores <span className="muted">(blank = every store; agents always use the user's own)</span>
-                        <input value={stores} onChange={(e) => setStores(e.target.value)} placeholder="e.g. S101, S102" />
+                      <label className="field">{w('units', true)} <span className="muted">(ids; blank = every {uc.words.unit}; agents always use the user's own)</span>
+                        <input value={units} onChange={(e) => setUnits(e.target.value)} placeholder="ids, comma separated" />
                       </label>
                     )}
                     <div className="vq-actions"><button type="button" className="btn primary" onClick={test} disabled={!!busy}>{busy === 'test' ? 'Running…' : 'Run'}</button>
@@ -504,8 +505,8 @@ function RegisterDrawer({ list, onClose, onRegistered }: {
                     <textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
                   <label className="field">Input schema <span className="muted">(JSON Schema of an object)</span>
                     <textarea className="mono" rows={8} value={schema} onChange={(e) => setSchema(e.target.value)} spellCheck={false} /></label>
-                  <label className="field">Data-scope input <span className="muted">(optional: the input that takes store ids)</span>
-                    <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="store_ids" /></label>
+                  <label className="field">Data-scope input <span className="muted">(optional: the input that takes {uc.words.unit} ids)</span>
+                    <input value={scope} onChange={(e) => setScope(e.target.value)} placeholder="e.g. unit_ids" /></label>
                 </>
               )}
               {found && (selfDescribing ? !!pick : true) && (

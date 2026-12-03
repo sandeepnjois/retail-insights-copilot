@@ -9,6 +9,7 @@ import { TracesTab } from './TracesTab'
 import { UsageTab } from './UsageTab'
 import { UsersTab } from './UsersTab'
 import { VerifiedTab } from './VerifiedTab'
+import { uc } from '../../usecase'
 
 type Tab = 'usage' | 'traces' | 'verified' | 'models' | 'trees' | 'users'
 
@@ -38,7 +39,7 @@ export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser
         <div className="admin-brand">
           <span className="logo">◆</span>
           <div>
-            <div className="brand-name">Retail Insights Copilot</div>
+            <div className="brand-name">{uc.app_name}</div>
             <div className="brand-sub">Governance</div>
           </div>
         </div>

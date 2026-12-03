@@ -8,6 +8,7 @@ import { CloseIcon } from '../Icons'
 import { formatSql } from '../../sqlFormat'
 import { SqlBlock, SqlEditor } from '../Sql'
 import { fmtDateTime, fmtInt } from './format'
+import { uc } from '../../usecase'
 
 const STATUS_TABS: { id: VerifiedStatus; label: string }[] = [
   { id: 'candidate', label: 'Review queue' }, { id: 'approved', label: 'Approved' },
@@ -321,7 +322,7 @@ function QueryEditor({ queryId, personas, onClose, onChanged, onOpenTurn }: {
                     {result?.run_error && <div className="error-text small">Test run: {result.run_error}</div>}
                     {result?.rows && (
                       <>
-                        <p className="muted small">Test run as <strong>{result.scope?.username}</strong> ({result.scope?.persona}, stores {result.scope?.stores.join(', ')}):
+                        <p className="muted small">Test run as <strong>{result.scope?.username}</strong> ({result.scope?.persona}, {uc.words.units} {result.scope?.scope.join(', ')}):
                           {' '}{result.rows.length}{result.truncated ? '+' : ''} rows in {result.duration_ms} ms</p>
                         <DataTable columns={result.columns ?? []} rows={result.rows} />
                         <details><summary className="small">SQL that ran</summary><SqlBlock sql={result.sql ?? ''} /></details>

@@ -2,17 +2,23 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { Block, Step, ToolCallAudit } from '../types'
 import { SqlBlock } from './Sql'
+import { uc } from '../usecase'
 
-export const AGENT_NAMES: Record<string, string> = {
+const BASE_NAMES: Record<string, string> = {
   copilot: 'Copilot',
   data_analyst: 'Data Analyst',
-  sop_advisor: 'SOP Advisor',
+  knowledge_advisor: 'Knowledge Advisor',
   document_analyst: 'Document Analyst',
   viz_designer: 'Visualization Designer',
   report_builder: 'Report Builder',
   scenario_analyst: 'Scenario Analyst',
+  diagnostic_analyst: 'Diagnostic Analyst',
 }
-const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', sop_advisor: '❏', document_analyst: '⎘', viz_designer: '◔', scenario_analyst: '◇' }
+/** Agent display names: the use-case pack's agent cards first (e.g. what its knowledge advisor is called). */
+export const AGENT_NAMES: Record<string, string> = new Proxy(BASE_NAMES, {
+  get: (names, key: string) => uc.agents[key] ?? names[key],
+})
+const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', knowledge_advisor: '❏', document_analyst: '⎘', viz_designer: '◔', scenario_analyst: '◇' }
 
 function StatusDot({ status }: { status: Step['status'] | string }) {
   return <span className={`dot dot-${status === 'success' ? 'done' : status}`} aria-label={status} />

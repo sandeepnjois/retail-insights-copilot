@@ -1,4 +1,4 @@
-# Retail Insights Copilot: Vision & Roadmap
+# Insights Copilot: Vision & Roadmap
 
 ## Vision
 
@@ -45,6 +45,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | What-if & forecasts | "What if we cut weekday labor hours by 10%?", "what will sales be next month?": predictive models hosted outside the copilot are registered by admins (endpoint, personas, on/off, health, test runs) and run by a Scenario Analyst agent over a `models` MCP server; estimates are cited as `[M#]` with their range and caveats (theme 1) |
 | Settings | A Settings panel: theme, density, font and text size; answer length, number format, a default focus, custom instructions and showing the queries; dictation language, read-aloud voice and speed, auto read-aloud and the live-voice voice; a default profile. They reach the prompts, voice calls, UI and the answer-cache key (theme 7) |
 | Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
+| Use-case packs | The platform names no domain: each client is a pack in `usecases/<name>/` (tenant DDL + data, KPIs, knowledge documents, personas, driver trees, wording, theme, eval set) with a binding that maps the generic scope unit, period and knowledge base onto its tables; `USECASE` selects it, a guard test keeps domain words out of platform code. `usecases/retail/` is the reference pack |
 
 See the [README](README.md) for how each piece works.
 
@@ -116,7 +117,7 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   by walking that tree: the persona's tacit diagnostic know-how, written down once and applied the same way
   every time.
 - **Shipped:**
-  - **Driver trees as governed blueprints** (`data/driver_trees/*.yaml`, registry `app.driver_trees`): sources and
+  - **Driver trees as governed blueprints** (the pack's `driver_trees/*.yaml`, registry `app.driver_trees`): sources and
     dimensions, nodes with governed measures, identity decompositions (multiplicative, additive, mix/rate),
     influence drivers with an expected effect, materiality thresholds, the analyst's guidance and SOP references,
     and a policy for which branches to follow. Four trees: net sales, gross margin, labor cost and productivity,

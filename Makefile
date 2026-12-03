@@ -1,7 +1,10 @@
-# Retail Insights Copilot - developer commands
+# Insights Copilot - developer commands
+#
+# The platform is use-case agnostic; the client's data, KPIs, knowledge, personas and wording come from a use-case
+# pack in usecases/<name>/ (USECASE=<name> in .env, or the only pack there). See usecases/README.md.
 #
 # First time:   make setup        (env file, Python + Node deps)
-#               make infra db     (Postgres + Redis + MLflow, load tenant data + SOPs + app schema + prompts)
+#               make infra db     (Postgres + Redis + MLflow, load the pack's tenant data + knowledge, app schema, prompts)
 # Every day:    make up           (infra + all backend services + UI; Ctrl-C stops the app)
 #               make stop         (stop app processes; `make infra-down` stops containers too)
 #
@@ -16,18 +19,19 @@ FE     := $(ROOT)/FE
 API    ?= http://127.0.0.1:8010
 MLFLOW ?= http://127.0.0.1:5050
 UI     ?= http://localhost:5173
-USER_  ?= daniel.okafor
-Q      ?= How did my store do against plan last quarter?
+USER_  ?=
+Q      ?=
+PACK   := $(if $(USECASE),$(ROOT)/usecases/$(USECASE),$(firstword $(patsubst %/usecase.yaml,%,$(wildcard $(ROOT)/usecases/*/usecase.yaml))))
 
-# Process patterns for `make stop` (this repo's processes only)
-BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_copilot|-m model_host)
+# Process patterns for `make stop` (this repo's processes only; the old package name is matched too)
+BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m (retail_)?insights_copilot|-m model_host)
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
-        up share share-url share-stop set-password backend models frontend stop restart status health chat eval eval-check mlflow storage ui-build docs logs-db psql redis-cli clean
+        up share share-url share-stop set-password backend models frontend stop restart status health chat eval eval-check mlflow storage ui-build docs logs-db psql redis-cli clean test
 
 help: ## Show this help
-	@printf "\nRetail Insights Copilot\n\n"
+	@printf "\nInsights Copilot  (use case: $(notdir $(PACK)))\n\n"
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}'
 	@printf "\nFirst run:  make setup && make infra db && make up\n\n"
 
@@ -63,22 +67,22 @@ infra-reset: ## Delete containers AND the data volumes (asks first); re-run `mak
 # ---------------------------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------------------------
-db: db-tenant db-app prompts ## Load everything: tenant data + SOP embeddings + RLS, app schema + seeds, prompts
+db: db-tenant db-app prompts ## Load everything: tenant data + knowledge embeddings + RLS, app schema + seeds, prompts
 
-db-tenant: ## (Re)load tenant schema: CSVs, SOP knowledge base (embeddings), RLS + agent role
+db-tenant: ## (Re)load the tenant schema from the use-case pack: DDL, CSVs, knowledge base (embeddings), RLS + agent role
 	cd $(BE) && uv run python scripts/load_tenant_data.py
 
-db-app: ## Migrate + seed the app schema (non-destructive; keeps chat history)
+db-app: ## Migrate + seed the app schema from the use-case pack (non-destructive; keeps chat history)
 	cd $(BE) && uv run python scripts/load_app_data.py
 
-db-demo: ## Same as db-app, plus (re)create the demo conversations
+db-demo: ## Same as db-app, plus (re)create the pack's demo conversations (seed/demo.py)
 	cd $(BE) && uv run python scripts/load_app_data.py --demo
 
-data: ## Regenerate the synthetic CSV dataset (deterministic) and validate it
-	cd $(BE) && uv run python scripts/generate_data.py && uv run python scripts/validate_data.py
+data: ## Regenerate the pack's synthetic CSV dataset, if it has a generator (scripts/generate_data.py), and validate it
+	cd $(BE) && uv run python $(PACK)/scripts/generate_data.py && uv run python $(PACK)/scripts/validate_data.py
 
-validate: ## Integrity checks + KPI scorecard over the CSVs
-	cd $(BE) && uv run python scripts/validate_data.py
+validate: ## The pack's integrity checks + KPI scorecard over its CSVs (scripts/validate_data.py)
+	cd $(BE) && uv run python $(PACK)/scripts/validate_data.py
 
 # ---------------------------------------------------------------------------------------------
 # Run
@@ -99,7 +103,7 @@ up: infra ## Start infra, all backend services and the UI together (Ctrl-C stops
 # (a sleeping Mac is unreachable, tmux or not). Closing the lid still sleeps the Mac.
 # Needs: brew install tmux cloudflared
 # ---------------------------------------------------------------------------------------------
-SHARE_SESSION ?= ric-share
+SHARE_SESSION ?= copilot-share
 SHARE_LOG     := $(ROOT)/.share-tunnel.log
 
 share: ## Share the app: tmux session with the app + a Cloudflare tunnel; prints the public link
@@ -127,11 +131,11 @@ share-stop: ## Stop sharing: close the tunnel, the app and the tmux session
 	@$(MAKE) --no-print-directory stop
 	@: > $(SHARE_LOG)
 
-backend: ## Run only the backend (5 MCP servers, 6 A2A agents, reference model host, API) in the foreground
+backend: ## Run only the backend (MCP servers, A2A agents, the pack's reference model host, API) in the foreground
 	cd $(BE) && uv run python scripts/run_backend.py
 
-models: ## Run only the reference model host (forecast + what-if models, ric-model/v1) on :8201
-	cd $(BE) && uv run python -m model_host.server
+models: ## Run only the pack's reference model host (ric-model/v1) on :8201
+	cd $(PACK) && $(BE)/.venv/bin/python -m model_host.server
 
 frontend: ## Run only the UI dev server (Vite) in the foreground
 	cd $(FE) && npm run dev
@@ -145,7 +149,7 @@ restart: stop ## Restart everything (same as `make up`)
 
 status: ## Show containers, service ports and API health
 	@cd $(ROOT) && docker compose ps --format '  {{.Name}}  {{.Status}}' 2>/dev/null || true
-	@for p in 5050:mlflow 9000:obj-store 8101:mcp-tenant 8102:mcp-sop 8103:mcp-docs 8104:mcp-outputs 9101:a2a-data 9102:a2a-sop 9103:a2a-viz 9104:a2a-doc 9105:a2a-report 8010:api 5173:ui; do \
+	@for p in 5050:mlflow 9000:obj-store 8101:mcp-tenant 8102:mcp-kb 8103:mcp-docs 8104:mcp-outputs 8105:mcp-models 8106:mcp-diag 9101:a2a-data 9102:a2a-kb 9103:a2a-viz 9104:a2a-doc 9105:a2a-report 9106:a2a-scen 9107:a2a-diag 8010:api 5173:ui; do \
 	  port=$${p%%:*}; name=$${p##*:}; \
 	  if lsof -nP -iTCP:$$port -sTCP:LISTEN >/dev/null 2>&1; then s="\033[32mup\033[0m"; else s="\033[31mdown\033[0m"; fi; \
 	  printf "  %-11s :%-5s $$s\n" $$name $$port; done
@@ -154,10 +158,10 @@ status: ## Show containers, service ports and API health
 health: ## Call the API health endpoint
 	@curl -s $(API)/api/health; echo
 
-chat: ## Ask a question from the terminal: make chat Q="..." USER_=laura.mitchell
-	cd $(BE) && uv run python scripts/chat_cli.py --user $(USER_) "$(Q)"
+chat: ## Ask a question from the terminal: make chat Q="..." USER_=<username> (defaults: the pack's dev.user / dev.question)
+	cd $(BE) && uv run python scripts/chat_cli.py $(if $(USER_),--user $(USER_)) "$(if $(Q),$(Q),$(shell cd $(BE) && uv run python -c "from insights_copilot.usecase import usecase; print((usecase().raw.get('dev') or {}).get('question', ''))"))"
 
-eval: ## Regression eval vs the answer key, tracked in MLflow: make eval ARGS="--conversations CV03,CV13"
+eval: ## Regression eval vs the pack's answer key (eval/golden_set), tracked in MLflow: make eval ARGS="--conversations CV03,CV13"
 	cd $(BE) && uv run python ../eval/run_regression.py $(ARGS)
 
 eval-check: ## Check the eval set CSVs: structure, ground truth of the Very easy answers, coverage
@@ -177,7 +181,7 @@ mlflow: ## Open the MLflow UI (one trace per chat turn, across all agents and MC
 	@curl -sf $(MLFLOW)/health >/dev/null || { echo "MLflow is not running - start it with: make infra"; exit 1; }
 	open $(MLFLOW) 2>/dev/null || echo "MLflow UI: $(MLFLOW)"
 
-storage: ## Open the object store console (user uploads: bucket ric-user-uploads)
+storage: ## Open the object store console (user uploads: bucket S3_UPLOADS_BUCKET)
 	@open http://127.0.0.1:9001 2>/dev/null || echo "Object store console: http://127.0.0.1:9001"
 
 # ---------------------------------------------------------------------------------------------
@@ -186,17 +190,20 @@ storage: ## Open the object store console (user uploads: bucket ric-user-uploads
 ui-build: ## Type-check and build the UI for production (FE/dist)
 	cd $(FE) && npm run build
 
-docs: ## Regenerate schema docs (docs/db) from the live database
+docs: ## Regenerate schema docs (usecases/<name>/docs/db) from the live database
 	cd $(ROOT) && scripts/gen_db_docs.sh
 
 psql: ## Open psql in the Postgres container
-	docker exec -it ric-postgres sh -c 'psql -U $$POSTGRES_USER -d $$POSTGRES_DB'
+	cd $(ROOT) && docker compose exec postgres sh -c 'psql -U $$POSTGRES_USER -d $$POSTGRES_DB'
 
 redis-cli: ## Open redis-cli in the Redis container
-	docker exec -it ric-redis redis-cli
+	cd $(ROOT) && docker compose exec redis redis-cli
 
 logs-db: ## Follow Postgres and Redis container logs
 	cd $(ROOT) && docker compose logs -f
+
+test: ## Platform tests + the active pack's tests (no services needed)
+	cd $(BE) && uv run pytest -q tests $(wildcard $(PACK)/tests)
 
 clean: ## Remove build outputs and caches (keeps .env, data and containers)
 	rm -rf $(FE)/dist

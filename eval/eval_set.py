@@ -1,5 +1,5 @@
 """
-The evaluation set: the CSV files in eval/golden_set/.
+The evaluation set: the CSV files in the active use-case pack's eval/golden_set/ (usecases/<name>/eval/).
 
     questions.csv   one row per question (a turn of a multi-turn conversation)
     scenarios.csv   what each scenario covers and why it matters
@@ -16,14 +16,14 @@ Question rows
   * id = <scenario_id>-<conversation_id>-T<turn>. A conversation is asked in one new chat, as `user`, turns in order.
   * expected_output is filled for "Very easy" questions only: the exact answer the copilot must give. These rows are
     the grounding data for tuning prompts and agent logic. Their `ground_truth_check` re-derives the facts:
-      sql: <query>                  run on DuckDB over data/structured/*.csv; every value returned must appear in
+      sql: <query>                  run on DuckDB over the pack's data/*.csv; every value returned must appear in
                                     expected_output (thousands separators, "$" and trailing zeros ignored)
       model: {"model", "inputs", "fields"}   run the reference model (BE/model_host) with these inputs; each summary
                                     field must appear in expected_output
       text: <file> | <phrase> | ...  each phrase must appear in that file (SOPs, KPI catalog)
   * expected_behaviour is filled for every question: what a correct answer does, with the key facts for harder
     questions. The judge grades Very easy rows against expected_output, all others against expected_behaviour.
-  * attachments: files under eval/ uploaded to the chat with that turn (e.g. fixtures/vendor_scorecard_q3.csv).
+  * attachments: files under the pack's eval/ folder uploaded to the chat with that turn (e.g. fixtures/<file>).
   * expected_route: specialists separated by " + "; alternatives that are equally right separated by " | ".
 """
 
@@ -39,7 +39,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SET_DIR = HERE / "golden_set"
+sys.path.insert(0, str(ROOT / "BE" / "src"))
+from insights_copilot.usecase import usecase  # noqa: E402
+
+PACK = usecase().dir                 # the use-case pack: its data, knowledge, model host and eval set
+EVAL_DIR = PACK / "eval"             # attachments are relative to it
+SET_DIR = EVAL_DIR / "golden_set"
 
 # sheet name -> (file, columns); the first column is the row's id
 FILES = {
@@ -59,13 +64,14 @@ DIFFICULTIES = ("Very easy", "Easy", "Moderate", "Difficult", "Very difficult")
 # Specialist names used in expected_route -> agent keys reported by the app (message metadata `agents`)
 AGENTS = {
     "Data Analyst": "data_analyst",
-    "SOP Advisor": "sop_advisor",
+    "Knowledge Advisor": "knowledge_advisor",
     "Visualization Designer": "viz_designer",
     "Diagnostic Analyst": "diagnostic_analyst",
     "Scenario Analyst": "scenario_analyst",
     "Report Builder": "report_builder",
     "Document Analyst": "document_analyst",
 }
+AGENTS.update({c["name"]: k for k in usecase().raw.get("agents", {}) if (c := usecase().card(k)).get("name")})
 NO_AGENT_ROUTES = ("None (answer directly)", "None (guardrail)")
 
 T_NARR = "Narrative"
@@ -177,7 +183,7 @@ def validate(rows: list[dict]) -> list[str]:
             elif q["expected_output"]:
                 errs.append(f"{qid}: expected_output is only kept for Very easy questions")
             for a in filter(None, (x.strip() for x in q["attachments"].split(";"))):
-                if not (HERE / a).is_file():
+                if not (EVAL_DIR / a).is_file():
                     errs.append(f"{qid}: attachment {a} not found under eval/")
     return errs
 
@@ -212,19 +218,16 @@ def _appears(value, text: str) -> bool:
 def _duckdb():
     import duckdb
     con = duckdb.connect()
-    for f in sorted((ROOT / "data" / "structured").glob("*.csv")):
+    for f in sorted((PACK / "data").glob("*.csv")):
         con.execute(f"CREATE VIEW {f.stem} AS SELECT * FROM read_csv_auto('{f}')")
     return con
 
 
 def _model(name: str):
-    sys.path.insert(0, str(ROOT / "BE"))
-    from model_host.data import load
-    from model_host.instock_scenario import InstockScenario
-    from model_host.labor_scenario import LaborScenario
-    from model_host.sales_forecast import SalesForecast
-    cls = {"sales-forecast": SalesForecast, "labor-scenario": LaborScenario, "instock-scenario": InstockScenario}[name]
-    return cls(load())
+    """A model of the pack's reference host, by its key."""
+    sys.path.insert(0, str(PACK))
+    from model_host import server
+    return server.models()[name]
 
 
 def check_ground_truth(rows: list[dict], verbose: bool = False) -> list[str]:
@@ -251,7 +254,7 @@ def check_ground_truth(rows: list[dict], verbose: bool = False) -> list[str]:
             elif kind == "text":
                 path, *phrases = [p.strip() for p in body.split("|")]
                 norm = lambda s: re.sub(r"\s+", " ", s.replace("**", "")).lower()  # noqa: E731
-                doc = norm((ROOT / path).read_text(encoding="utf-8"))
+                doc = norm((PACK / path).read_text(encoding="utf-8"))
                 values = []
                 errs += [f"{qid}: phrase not found in {path}: {p!r}" for p in phrases if norm(p) not in doc]
             else:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from retail_insights_copilot.api.voice_live import LiveCall, origin_ok, speech_parts
-from retail_insights_copilot.config import Settings
+from insights_copilot.api.voice_live import LiveCall, origin_ok, speech_parts
+from insights_copilot.config import Settings
 
 
 @pytest.mark.parametrize("origin, ok", [

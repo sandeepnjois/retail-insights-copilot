@@ -1,0 +1,148 @@
+# =====================================================================================================================
+# Driver tree: labor cost and productivity
+# ---------------------------------------------------------------------------------------------------------------------
+# How a store or district manager explains labor cost as a share of sales (SOP-SM-002, SOP-DM-001): the price of an
+# hour versus how many hours each sales dollar takes, then whether hours or sales moved, and why the hours moved.
+#
+#   Labor cost % of sales                     = Average cost per hour ÷ Sales per labor hour
+#   ├── Average cost per labor hour           overtime premium, wage mix (open positions, turnover)
+#   └── Sales per labor hour (SPLH)           = Net sales ÷ Labor hours
+#       ├── Net sales                         (use the net sales tree for why sales moved)
+#       └── Labor hours                       ~ hours vs budget (+), schedule adherence (+)
+# =====================================================================================================================
+key: labor_cost
+name: Labor cost and productivity driver tree
+description: >-
+  Why labor cost as a share of sales or sales per labor hour moved: the cost of an hour (overtime, wage mix) versus
+  productivity, then whether hours or sales drove productivity, and whether hours ran over budget or over the posted
+  schedule, by weekday or weekend, day and store.
+version: 1
+kpis: [DM_04, SM_05]
+personas: [store_manager, district_manager]
+questions:
+  - Why was labor cost so high at S103 in weeks 27 to 33?
+  - Why is S103's sales per labor hour below the other stores?
+  - What drove the change in SPLH in October?
+baseline: rest
+policy:
+  min_share: 0.25
+  max_branches: 2
+  max_depth: 4
+  hotspot_share: 0.5
+
+sources:
+  store_day:
+    label: Store daily flash (POS, time and attendance)
+    from: fact_store_daily
+    period: fiscal_week
+    store: store_id
+    dimensions:
+      day_type: {label: Weekday or weekend, expr: "CASE WHEN day_of_week IN ('Saturday', 'Sunday') THEN 'Weekend' ELSE 'Weekday' END"}
+      day_of_week: {label: Day of week, expr: day_of_week}
+      store: {label: Store, expr: store_id}
+  hours_vs_budget:
+    label: Weekly labor hours against the labor budget
+    from: >-
+      (SELECT store_id, fiscal_week, SUM(actual_labor_hours) AS actual_hours FROM fact_store_daily
+       GROUP BY store_id, fiscal_week) a JOIN fact_sales_plan b ON b.store_id = a.store_id AND b.fiscal_week = a.fiscal_week
+    period: a.fiscal_week
+    scope: a.store_id
+    dimensions:
+      store: {label: Store, expr: a.store_id}
+
+root:
+  id: labor_cost_pct
+  label: Labor cost % of sales
+  unit: percent
+  direction: lower_is_better
+  kpi: DM_04
+  source: store_day
+  value: {num: SUM(labor_cost), den: SUM(net_sales), scale: 100}
+  segments: [day_type, store]
+  material: {abs: 0.3}
+  knowledge_refs: [SOP-SM-002, SOP-DM-001]
+  guidance: >-
+    Labor % = cost per hour ÷ sales per labor hour. If the cost per hour rose, look at overtime and open positions
+    (people risk, SOP-DM-001 6). If productivity fell, see whether sales fell (use the net sales tree) or hours rose
+    (schedule built over the budget or not following the traffic curve). SPLH down with sales at plan means
+    over-scheduling (SOP-SM-002 5.3).
+  decomposition: multiplicative
+  children:
+    - id: cost_per_hour
+      label: Average cost per labor hour
+      unit: currency
+      direction: lower_is_better
+      exponent: 1
+      source: store_day
+      value: {num: SUM(labor_cost), den: SUM(actual_labor_hours)}
+      segments: [store, day_type]
+      material: {pct: 2}
+      knowledge_refs: [SOP-SM-002, SOP-DM-001]
+      guidance: >-
+        Wage rate, overtime premium and payroll burden per hour worked. A rise usually means overtime covering open
+        positions or turnover (SOP-SM-002 4.4 overtime; SOP-DM-001 6 people risk).
+
+    - id: splh
+      label: Sales per labor hour
+      unit: currency
+      direction: higher_is_better
+      exponent: -1
+      kpi: SM_05
+      source: store_day
+      value: {num: SUM(net_sales), den: SUM(actual_labor_hours)}
+      segments: [day_type, day_of_week, store]
+      material: {pct: 3}
+      knowledge_refs: [SOP-SM-002]
+      guidance: >-
+        Productivity = net sales ÷ hours worked. Find whether sales or hours moved. Low SPLH on specific days means
+        the schedule does not follow the traffic curve (SOP-SM-002 4.2).
+      decomposition: multiplicative
+      children:
+        - id: net_sales
+          label: Net sales
+          unit: currency
+          direction: higher_is_better
+          exponent: 1
+          source: store_day
+          value: {sum: SUM(net_sales)}
+          segments: [day_type, store]
+          material: {pct: 3}
+          guidance: Sales side of productivity. For why sales moved, run the net sales driver tree.
+        - id: labor_hours
+          label: Labor hours worked
+          unit: hours
+          direction: lower_is_better
+          exponent: -1
+          source: store_day
+          value: {sum: SUM(actual_labor_hours)}
+          segments: [day_type, day_of_week, store]
+          material: {pct: 3}
+          knowledge_refs: [SOP-SM-002]
+          guidance: >-
+            Hourly hours actually worked. More hours with steady traffic and sales is over-scheduling; check where in
+            the week the extra hours sit and whether they were scheduled (budget) or added on the day (adherence).
+          drivers:
+            - id: hours_vs_budget
+              label: Hours worked vs labor budget
+              unit: percent
+              direction: lower_is_better
+              effect: positive
+              source: hours_vs_budget
+              value: {num: SUM(a.actual_hours), den: SUM(b.labor_hours_budget), scale: 100}
+              segments: [store]
+              material: {abs: 3.0}
+              knowledge_refs: [SOP-SM-002]
+              guidance: >-
+                Hours against the budgeted labor model. Above 100% means the schedule was built over budget
+                (SOP-SM-002 4.2 hours allocation).
+            - id: schedule_adherence
+              label: Hours worked vs posted schedule
+              unit: percent
+              direction: lower_is_better
+              effect: positive
+              source: store_day
+              value: {num: SUM(actual_labor_hours), den: SUM(scheduled_labor_hours), scale: 100}
+              segments: [day_type, day_of_week]
+              material: {abs: 1.0}
+              knowledge_refs: [SOP-SM-002]
+              guidance: Hours added or cut on the day versus the posted schedule (daily flex, SOP-SM-002 4.3).

@@ -3,19 +3,25 @@
   "tasks": [
     {
       "label": "DB: serve schema explorer",
-      "detail": "Serves docs/db on http://127.0.0.1:8765. Then run 'Simple Browser: Show' with that URL.",
+      "detail": "Serves the use-case pack's docs/db on http://127.0.0.1:8765. Then run 'Simple Browser: Show' with that URL.",
       "type": "shell",
-      "command": "python3 -m http.server 8765 --bind 127.0.0.1 --directory docs/db",
+      "command": "python3 -m http.server 8765 --bind 127.0.0.1 --directory usecases/${input:usecase}/docs/db",
       "isBackground": true,
       "problemMatcher": {
         "owner": "db-docs",
-        "pattern": { "regexp": "^__never__$" },
-        "background": { "activesBegin": true, "beginsPattern": "^Serving HTTP", "endsPattern": "^Serving HTTP" }
+        "pattern": {
+          "regexp": "^__never__$"
+        },
+        "background": {
+          "activesBegin": true,
+          "beginsPattern": "^Serving HTTP",
+          "endsPattern": "^Serving HTTP"
+        }
       }
     },
     {
       "label": "DB: generate schema docs",
-      "detail": "Regenerate docs/db (interactive explorer + Markdown reference) from the live database.",
+      "detail": "Regenerate the pack's docs/db (interactive explorer + Markdown reference) from the live database.",
       "type": "shell",
       "command": "scripts/gen_db_docs.sh",
       "problemMatcher": []
@@ -25,6 +31,14 @@
       "type": "shell",
       "command": "scripts/gen_db_docs.sh diff",
       "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "usecase",
+      "type": "promptString",
+      "description": "Use-case pack (folder in usecases/)",
+      "default": "retail"
     }
   ]
 }

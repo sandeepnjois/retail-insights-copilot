@@ -13,8 +13,8 @@ import asyncio
 import getpass
 import sys
 
-from retail_insights_copilot.accounts.repository import AccountError, AccountRepository
-from retail_insights_copilot.db import open_pool
+from insights_copilot.accounts.repository import AccountError, AccountRepository
+from insights_copilot.db import open_pool
 
 
 async def main(username: str) -> int:

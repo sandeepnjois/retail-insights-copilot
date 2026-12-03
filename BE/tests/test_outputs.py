@@ -12,16 +12,16 @@ from openpyxl import load_workbook
 from PIL import Image
 from pptx import Presentation
 
-from retail_insights_copilot.outputs.brand import Brand
-from retail_insights_copilot.outputs.material import MaterialBuilder
-from retail_insights_copilot.outputs.model import Block, DeckSpec, DocumentSpec, InfographicSpec, Kpi, Section, Slide
-from retail_insights_copilot.outputs.studio import SpecRejected, Studio
-from retail_insights_copilot.outputs.validate import Grounding
+from insights_copilot.outputs.brand import Brand
+from insights_copilot.outputs.material import MaterialBuilder
+from insights_copilot.outputs.model import Block, DeckSpec, DocumentSpec, InfographicSpec, Kpi, Section, Slide
+from insights_copilot.outputs.studio import SpecRejected, Studio
+from insights_copilot.outputs.validate import Grounding
 
 ROWS = [{"store_id": "S101", "store_name": "North", "net_sales": 1448865.86, "value": 95.4, "status": "RED"},
         {"store_id": "S102", "store_name": "East", "net_sales": 1287357.43, "value": 102.1, "status": "GREEN"},
         {"store_id": "S103", "store_name": "South", "net_sales": 623067.8, "value": 96.7, "status": "RED"}]
-CHART = {"type": "chart", "id": "C1", "format": "vega-lite", "title": "% of plan by store", "source_ids": ["D1"],
+CHART = {"type": "chart", "id": "C1", "format": "vega-lite", "title": "% of plan by site", "source_ids": ["D1"],
          "spec": {"data": {"name": "D1"}, "mark": "bar",
                   "encoding": {"x": {"field": "store_name", "type": "nominal"},
                                "y": {"field": "value", "type": "quantitative"}}}}
@@ -72,7 +72,7 @@ def test_this_turns_staged_sources_join_the_material():
 def test_grounding_accepts_seen_numbers_in_their_usual_forms():
     g = Grounding([1448865.86, 95.4, 0.975, 2017])
     assert g.ok("reached 95.4% and 97.5% of plan, $1.4M in sales, 2,017 units, $1,448,865.86") == []
-    assert g.ok("3 stores in week 31 of FY2026, Section 5.4") == []        # small counts, ids and years are exempt
+    assert g.ok("3 sites in week 31 of FY2026, Section 5.4") == []        # small counts, ids and years are exempt
     assert g.ok("grew 13.7% to $4.2M") == ["13.7%", "$4.2M"]
 
 
@@ -95,14 +95,14 @@ def test_unsupported_numbers_are_allowed_after_two_attempts_and_flagged(studio):
 
 # -- renderers ------------------------------------------------------------------------------------------------
 def doc_spec() -> DocumentSpec:
-    return DocumentSpec(title="Q3 review", subtitle="All stores", summary="Sales reached **97.5% of plan** [D1].",
+    return DocumentSpec(title="Q3 review", subtitle="All sites", summary="Sales reached **97.5% of plan** [D1].",
                         sections=[Section(heading="Results", blocks=[
                             Block(type="kpis", kpis=[Kpi(label="vs plan", value="97.5%", source_id="D1", status="bad")]),
                             Block(type="chart", chart="column", source_id="D1", x="store_name", y=["value"]),
                             Block(type="chart", chart_id="C1"),
                             Block(type="table", source_id="D1", columns=["store_name", "value"], labels={"value": "% of plan"}),
                             Block(type="bullets", items=["East beat plan at 102.1% [D1]"]),
-                            Block(type="callout", tone="warn", text="Two stores are RED.")])])
+                            Block(type="callout", tone="warn", text="Two sites are RED.")])])
 
 
 def test_document_renders_docx_pdf_and_markdown(studio):
@@ -159,7 +159,7 @@ def test_infographic_renders_a_png(studio):
 
 
 def test_kpi_tiles_hold_a_number_not_a_name(studio):
-    g = InfographicSpec(title="Q3", kpis=[Kpi(label="Top store", value="East Crossroads", source_id="D1")])
+    g = InfographicSpec(title="Q3", kpis=[Kpi(label="Top site", value="East Crossroads", source_id="D1")])
     with pytest.raises(SpecRejected, match="one number"):
         studio.infographic(g)
 

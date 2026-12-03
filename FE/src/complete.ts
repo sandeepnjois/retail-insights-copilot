@@ -1,7 +1,7 @@
 // Inline completion for the composer (ghost text, Tab to accept). Runs locally on every keystroke:
 //   1. whole questions: what's typed is the start of a known question (persona starters, earlier "ask next"
 //      suggestions, the user's own past questions)
-//   2. terms: the last 1-4 typed words are the start of a domain term (KPI, store, product, SOP, file, metric)
+//   2. terms: the last 1-4 typed words are the start of a domain term (KPI, scope unit, tenant value, knowledge document, file, metric)
 //      e.g. "out-of-st" -> "ock rate", "net sales v" -> "s plan", "Tac" -> "oma Mall"
 
 export interface Vocabulary {
@@ -17,12 +17,12 @@ export interface Completer {
 const WORD = /[\p{L}\p{N}][\p{L}\p{N}'’%-]*/gu
 const MIN_PHRASE = 4                          // characters typed before a whole question is offered
 const MIN_WORD = 3                            // characters of a single word before it is completed
-const STRONG = 5                              // weight of terms a finished word may continue into (metrics, KPIs, stores)
+const STRONG = 5                              // weight of terms a finished word may continue into (metrics, KPIs, scope units)
 
 export function makeCompleter(vocab: Vocabulary | null): Completer {
   const terms = (vocab?.terms ?? []).map((t) => ({ text: t.text, lower: t.text.toLowerCase(), weight: t.weight }))   // ranked by the server
   const questions = [...(vocab?.questions ?? [])]
-  // words that are already complete on their own: don't "extend" them ("store" -> "stores")
+  // words that are already complete on their own: don't "extend" them ("site" -> "sites")
   const words = new Set<string>()
   const addWords = (s: string) => { for (const w of s.toLowerCase().match(WORD) ?? []) words.add(w) }
   terms.forEach((t) => addWords(t.text))

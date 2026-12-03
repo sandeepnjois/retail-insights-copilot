@@ -5,15 +5,23 @@ import { downloadCsv } from '../csv'
 import type { CitationBlock } from '../types'
 import { CiteChip } from './CiteChip'
 import { DownloadIcon } from './Icons'
+import { referenceSource } from '../usecase'
 
 const CITE = /\[([DSUM]\d+)\](?!\()/g                                  // [D1] / [S2] / [M1] -> source chips
 const CITE_GROUP = /\[([DSUM]\d+(?:\s*[,;]\s*[DSUM]\d+)+)\]/g           // [D1, D2] -> [D1][D2]
 const LABEL = /^[A-Z][^.!?\n]{2,48}:$/                                // "Recommended actions:" -> section header
-const SOP_BRACKET = /\[([^[\]]*SOP-[A-Z]{2}-\d{3}[^[\]]*)\](?!\()/g    // "[SOP-SM-002 Sections 4.2, 4.3]"
-const SOP_PLAIN = /\bSOP-[A-Z]{2}-\d{3}(?:,?\s+Sections?\s+\d+(?:\.\d+)*(?:\s*(?:,|and|&|to|-|–)\s*\d+(?:\.\d+)*)*)?/g
+// Knowledge-document references ("[<doc id> Sections 4.2, 4.3]"): the id pattern comes from the use-case pack
+const SECTIONS = '(?:,?\\s+Sections?\\s+\\d+(?:\\.\\d+)*(?:\\s*(?:,|and|&|to|-|–)\\s*\\d+(?:\\.\\d+)*)*)?'
+let refs: { bracket: RegExp; plain: RegExp } | null = null
+const refPatterns = () => {
+  const id = referenceSource()
+  if (!id) return null
+  refs ??= { bracket: new RegExp(`\\[([^[\\]]*${id}[^[\\]]*)\\](?!\\()`, 'g'), plain: new RegExp(`\\b${id}${SECTIONS}`, 'g') }
+  return refs
+}
 const LINK = /(\[[^\]]*\]\([^)]*\))/                                  // existing markdown links stay intact
 
-/** Normalise SOP references and turn them into reference links the renderer shows in italics. */
+/** Normalise knowledge references and turn them into reference links the renderer shows in italics. */
 function prepare(text: string): string {
   const t = text
     .replace(/§§\s?/g, 'Sections ')                     // older answers used section signs
@@ -21,8 +29,10 @@ function prepare(text: string): string {
     .replace(/\b(Sections?)\s+(?:Sections?\s+)+/g, '$1 ')  // "Section Section 4.2" -> "Section 4.2"
     .replace(CITE_GROUP, (_, ids: string) => ids.split(/[,;]/).map((i) => `[${i.trim()}]`).join(''))
     .replace(CITE, '[$1](#cite-$1)')
-    .replace(SOP_BRACKET, '[$1](#ref)')
-  return t.split(LINK).map((seg) => (LINK.test(seg) ? seg : seg.replace(SOP_PLAIN, '[$&](#ref-inline)'))).join('')
+  const r = refPatterns()
+  if (!r) return t
+  return t.replace(r.bracket, '[$1](#ref)')
+    .split(LINK).map((seg) => (LINK.test(seg) ? seg : seg.replace(r.plain, '[$&](#ref-inline)'))).join('')
 }
 
 function plain(node: ReactNode): string {
@@ -60,7 +70,7 @@ function DownloadableTable({ children }: { children: ReactNode }) {
   )
 }
 
-/** Markdown answer: [D1]/[S2] become source chips, SOP references read as italic citations, headings and
+/** Markdown answer: [D1]/[S2] become source chips, knowledge references read as italic citations, headings and
  *  "Label:" lines become section headers, and tables can be downloaded. */
 export function Markdown({ text, onCite, sources }: {
   text: string; onCite?: (id: string) => void; sources?: CitationBlock[]

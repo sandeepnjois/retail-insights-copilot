@@ -1,0 +1,316 @@
+"""Postgres persistence for the chat app (app schema). All reads are scoped to the owning user."""
+
+from __future__ import annotations
+
+import base64
+import json
+from datetime import date, datetime
+from typing import Any
+
+from psycopg.types.json import Jsonb
+from psycopg_pool import AsyncConnectionPool
+
+from insights_copilot.config import settings
+from insights_copilot.security.scope import scope_items
+from insights_copilot.usecase import usecase
+
+
+def conversation_root_text(persona_code: str) -> str:
+    """Content of a conversation's root system message. The message anchors the message tree; the system
+    prompt itself is rendered on every turn from the prompt registry and the user's session context, and the
+    versions used are recorded on each assistant message (metadata.prompts) and its trace."""
+    return (f"Conversation as {persona_code}. System prompt: {settings().prompt_namespace}.orchestrator "
+            f"(prompt registry, rendered per turn with the user's session context).")
+
+
+def _iso(v: Any) -> Any:
+    return v.isoformat() if isinstance(v, (datetime, date)) else v
+
+
+def _row(r: dict | None) -> dict | None:
+    if r is None:
+        return None
+    return {k: (str(v) if k.endswith("_id") and v is not None else _iso(v)) for k, v in r.items()}
+
+
+def encode_cursor(ts: datetime, cid: str) -> str:
+    return base64.urlsafe_b64encode(json.dumps([ts.isoformat(), cid]).encode()).decode()
+
+
+def decode_cursor(cursor: str) -> tuple[str, str]:
+    ts, cid = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    return ts, cid
+
+
+MESSAGE_COLS = """m.message_id, m.parent_message_id, m.role, m.content, m.status, m.model, m.stop_reason,
+                  m.input_tokens, m.output_tokens, m.latency_ms, m.metadata, m.created_at, m.completed_at"""
+
+
+class ChatRepository:
+    def __init__(self, pool: AsyncConnectionPool):
+        self.pool = pool
+
+    # -- users -----------------------------------------------------------------------------
+    async def list_users(self) -> list[dict]:
+        """Persona tiles for the landing page: who, which persona, which scope units, which KPIs."""
+        c = usecase().app_columns
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute(f"""
+                SELECT u.user_id, u.username, u.display_name, p.persona_code, p.display_name AS persona_name,
+                       p.description AS persona_description, p.data_scope_level, t.data_schema,
+                       array_agg(DISTINCT a.{c.scope} ORDER BY a.{c.scope}) AS scope_ids,
+                       max(a.{c.group}) AS scope_group,
+                       (SELECT array_agg(d.kpi_name ORDER BY uk.display_order)
+                        FROM app.user_kpis uk JOIN app.kpi_definitions d USING (kpi_id)
+                        WHERE uk.user_id = u.user_id AND uk.persona_id = p.persona_id
+                          AND uk.kpi_role = 'primary') AS kpis
+                FROM app.users u
+                JOIN app.tenants t USING (tenant_id)
+                JOIN app.user_personas up ON up.user_id = u.user_id AND up.is_default
+                JOIN app.personas p ON p.persona_id = up.persona_id
+                LEFT JOIN app.user_data_access a ON a.user_id = u.user_id
+                WHERE u.is_active GROUP BY u.user_id, u.username, u.display_name, p.persona_id, t.data_schema
+                ORDER BY count(a.{c.scope}) DESC, u.username""")).fetchall()
+            schema = rows[0]["data_schema"] if rows else "tenant"
+            items = {i["id"]: i for i in await scope_items(conn, None, schema)}
+        out = []
+        for r in rows:
+            d = {k: v for k, v in r.items() if k not in ("user_id", "data_schema")}
+            d["scope"] = [items[x] for x in r["scope_ids"] if x in items]
+            out.append(d)
+        return out
+
+    async def get_user(self, username: str) -> dict | None:
+        async with self.pool.connection() as conn:
+            u = await (await conn.execute("""
+                SELECT u.user_id, u.tenant_id, u.username, u.display_name, u.email, u.timezone
+                FROM app.users u WHERE u.username = %s AND u.is_active""", (username,))).fetchone()
+            if not u:
+                return None
+            personas = await (await conn.execute("""
+                SELECT p.persona_id, p.persona_code, p.display_name, up.is_default
+                FROM app.user_personas up JOIN app.personas p USING (persona_id)
+                WHERE up.user_id = %s ORDER BY up.is_default DESC, p.persona_code""", (u["user_id"],))).fetchall()
+            c = usecase().app_columns
+            access = await (await conn.execute(f"""
+                SELECT a.{c.scope}::text AS scope_id, a.access_level, a.{c.group}::text AS scope_group
+                FROM app.user_data_access a
+                WHERE a.user_id = %s AND current_date BETWEEN a.valid_from AND COALESCE(a.valid_to, 'infinity')
+                ORDER BY 1""", (u["user_id"],))).fetchall()
+            schema = (await (await conn.execute(
+                "SELECT data_schema FROM app.tenants WHERE tenant_id = %s", (u["tenant_id"],))).fetchone())["data_schema"]
+            items = await scope_items(conn, [a["scope_id"] for a in access], schema)
+        out = _row(dict(u))
+        out["personas"] = [_row(dict(p)) for p in personas]
+        out["default_persona"] = personas[0]["persona_code"] if personas else None
+        out["access_level"] = access[0]["access_level"] if access else ""
+        out["scope_group"] = access[0]["scope_group"] if access else None
+        out["scope"] = items          # generic scope items {id, name, group_id, group_name, attrs}
+        return out
+
+    async def pinned_kpis(self, user_id: str, persona_code: str) -> list[dict]:
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute("""
+                SELECT DISTINCT d.kpi_code, d.kpi_name, d.unit, d.direction, uk.display_order
+                FROM app.user_kpis uk JOIN app.kpi_definitions d USING (kpi_id)
+                JOIN app.personas p ON p.persona_id = uk.persona_id
+                WHERE uk.user_id = %s AND p.persona_code = %s AND uk.is_pinned AND uk.is_visible
+                ORDER BY uk.display_order""", (user_id, persona_code))).fetchall()
+        return [dict(r) for r in rows]
+
+    async def kpi_definitions(self, user_id: str, persona_code: str) -> list[dict]:
+        """The user's KPIs with definition, formula, unit, direction and targets (per scope unit when they differ)."""
+        c = usecase().app_columns
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute(f"""
+                SELECT DISTINCT ON (uk.display_order) d.kpi_code, d.kpi_name, d.description, d.formula, d.unit,
+                       d.direction, d.grain, d.evaluate_on, d.source_tables, d.{c.knowledge_refs} AS knowledge_refs,
+                       uk.kpi_role, uk.is_pinned, uk.display_order
+                FROM app.user_kpis uk JOIN app.kpi_definitions d USING (kpi_id)
+                JOIN app.personas p ON p.persona_id = uk.persona_id
+                WHERE uk.user_id = %s AND p.persona_code = %s AND uk.is_visible
+                ORDER BY uk.display_order""", (user_id, persona_code))).fetchall()
+            targets = await (await conn.execute(f"""
+                SELECT kpi_code, {c.scope} AS scope_id, green_threshold, red_threshold FROM app.v_user_kpi_targets
+                WHERE user_id = %s AND persona_code = %s ORDER BY kpi_code, 2""",
+                (user_id, persona_code))).fetchall()
+        by_kpi: dict[str, list[dict]] = {}
+        for t in targets:
+            by_kpi.setdefault(t["kpi_code"], []).append(
+                {"scope_id": t["scope_id"], "green": float(t["green_threshold"]), "red": float(t["red_threshold"])})
+        out = []
+        for r in rows:
+            ts = by_kpi.get(r["kpi_code"], [])
+            uniform = len({(t["green"], t["red"]) for t in ts}) <= 1
+            out.append({**{k: v for k, v in r.items() if k != "display_order"},
+                        "unit": "bps" if r["evaluate_on"] == "variance_bps" else r["unit"],
+                        "targets": ([{"scope_id": None, "green": ts[0]["green"], "red": ts[0]["red"]}] if ts and uniform
+                                    else ts)})
+        return out
+
+    # -- conversations -----------------------------------------------------------------------
+    async def list_conversations(self, user_id: str, limit: int = 20, cursor: str | None = None,
+                                 pinned: bool | None = None) -> dict:
+        ts, cid = decode_cursor(cursor) if cursor else (None, None)
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute("""
+                SELECT c.conversation_id, c.title, c.is_pinned, c.status, c.created_at, c.last_message_at,
+                       p.persona_code, COALESCE(c.last_message_at, c.created_at) AS sort_ts,
+                       (SELECT count(*)::int FROM app.conversation_uploads cu JOIN app.user_uploads u USING (upload_id)
+                        WHERE cu.conversation_id = c.conversation_id AND u.status <> 'deleted') AS file_count
+                FROM app.conversations c JOIN app.personas p USING (persona_id)
+                WHERE c.user_id = %(u)s AND c.status = 'active'
+                  AND (%(pin)s::boolean IS NULL OR c.is_pinned = %(pin)s::boolean)
+                  AND (%(ts)s::timestamptz IS NULL
+                       OR (COALESCE(c.last_message_at, c.created_at), c.conversation_id) < (%(ts)s::timestamptz, %(cid)s::uuid))
+                ORDER BY sort_ts DESC, c.conversation_id DESC
+                LIMIT %(lim)s""", {"u": user_id, "ts": ts, "cid": cid, "lim": limit + 1, "pin": pinned})).fetchall()
+        more = len(rows) > limit
+        rows = rows[:limit]
+        nxt = encode_cursor(rows[-1]["sort_ts"], str(rows[-1]["conversation_id"])) if more and rows else None
+        return {"items": [_row({k: v for k, v in r.items() if k != "sort_ts"}) for r in rows], "next_cursor": nxt}
+
+    async def create_conversation(self, user: dict, persona_code: str) -> dict:
+        persona = next((p for p in user["personas"] if p["persona_code"] == persona_code), None)
+        if not persona:
+            raise PermissionError(f"user does not hold persona {persona_code}")
+        async with self.pool.connection() as conn, conn.transaction():
+            c = await (await conn.execute("""
+                INSERT INTO app.conversations (tenant_id, user_id, persona_id, metadata)
+                VALUES (%s, %s, %s, %s) RETURNING conversation_id, title, created_at, last_message_at,
+                                                  is_pinned, status""",
+                (user["tenant_id"], user["user_id"], persona["persona_id"], Jsonb({"client": "web"})))).fetchone()
+            await conn.execute("""
+                INSERT INTO app.messages (conversation_id, parent_message_id, role, content, metadata)
+                VALUES (%s, NULL, 'system', %s, %s)""",
+                (c["conversation_id"], Jsonb([{"type": "text", "text": conversation_root_text(persona_code)}]),
+                 Jsonb({"persona_code": persona_code, "prompt": f"{settings().prompt_namespace}.orchestrator",
+                        "data_scope": [s["id"] for s in user["scope"]]})))
+        return {**_row(dict(c)), "persona_code": persona_code, "file_count": 0}
+
+    async def get_conversation(self, conversation_id: str, user_id: str) -> dict | None:
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute("""
+                SELECT c.conversation_id, c.title, c.title_source, c.status, c.is_pinned, c.created_at,
+                       c.last_message_at, c.current_leaf_message_id, p.persona_code,
+                       (SELECT role FROM app.messages m WHERE m.message_id = c.current_leaf_message_id) AS leaf_role,
+                       (SELECT parent_message_id FROM app.messages m WHERE m.message_id = c.current_leaf_message_id) AS leaf_parent_id
+                FROM app.conversations c JOIN app.personas p USING (persona_id)
+                WHERE c.conversation_id = %s AND c.user_id = %s AND c.status <> 'deleted'""",
+                (conversation_id, user_id))).fetchone()
+        return _row(dict(r)) if r else None
+
+    async def update_conversation(self, conversation_id: str, user_id: str, *, title: str | None = None,
+                                  is_pinned: bool | None = None, status: str | None = None) -> dict | None:
+        sets, params = [], {"cid": conversation_id, "u": user_id}
+        if title is not None:
+            sets.append("title = %(title)s, title_source = 'user'")
+            params["title"] = title.strip()[:200]
+        if is_pinned is not None:
+            sets.append("is_pinned = %(pin)s")
+            params["pin"] = is_pinned
+        if status == "archived":
+            sets.append("status = 'archived', archived_at = now()")
+        elif status == "deleted":
+            sets.append("status = 'deleted', deleted_at = now()")
+        elif status == "active":
+            sets.append("status = 'active', archived_at = NULL")
+        if not sets:
+            return await self.get_conversation(conversation_id, user_id)
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute(
+                f"UPDATE app.conversations SET {', '.join(sets)} WHERE conversation_id = %(cid)s AND user_id = %(u)s "
+                "RETURNING conversation_id", params)).fetchone()
+        return {"conversation_id": str(r["conversation_id"])} if r else None
+
+    async def set_title(self, conversation_id: str, title: str) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE app.conversations SET title = %s, title_source = 'auto' "
+                               "WHERE conversation_id = %s AND title IS NULL", (title[:200], conversation_id))
+
+    # -- messages ----------------------------------------------------------------------------
+    async def messages_page(self, conversation_id: str, limit: int = 30, before_depth: int | None = None) -> dict:
+        """Active branch, newest page first-loaded; older pages via before_depth (lazy load upward)."""
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute("""
+                SELECT t.depth, t.message_id, t.parent_message_id, t.role, t.content, t.status, t.model,
+                       t.created_at, t.sibling_index, t.sibling_count, m.metadata, m.latency_ms,
+                       m.input_tokens, m.output_tokens
+                FROM app.get_thread(%s) t JOIN app.messages m USING (message_id)
+                WHERE t.role <> 'system' AND (%s::int IS NULL OR t.depth < %s::int)
+                ORDER BY t.depth DESC LIMIT %s""", (conversation_id, before_depth, before_depth, limit + 1))).fetchall()
+        more = len(rows) > limit
+        rows = list(reversed(rows[:limit]))
+        return {"items": [_row(dict(r)) for r in rows],
+                "has_more": more, "next_before": rows[0]["depth"] if more and rows else None}
+
+    async def insert_message(self, conversation_id: str, parent_id: str, role: str, content: list[dict],
+                             status: str = "complete", model: str | None = None, metadata: dict | None = None) -> dict:
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute(f"""
+                INSERT INTO app.messages AS m (conversation_id, parent_message_id, role, content, status, model, metadata,
+                                               completed_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, CASE WHEN %s = 'complete' THEN clock_timestamp() END)
+                RETURNING {MESSAGE_COLS}""",
+                (conversation_id, parent_id, role, Jsonb(content), status, model, Jsonb(metadata or {}), status))).fetchone()
+        return _row(dict(r))
+
+    async def complete_message(self, message_id: str, content: list[dict], *, status: str, model: str | None,
+                               stop_reason: str | None, usage: dict, latency_ms: int, metadata: dict,
+                               error: dict | None = None) -> dict:
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute(f"""
+                UPDATE app.messages AS m SET content = %s, status = %s, model = %s, stop_reason = %s,
+                       input_tokens = %s, output_tokens = %s, latency_ms = %s, error = %s,
+                       metadata = m.metadata || %s, completed_at = clock_timestamp()
+                WHERE message_id = %s RETURNING {MESSAGE_COLS}""",
+                (Jsonb(content), status, model, stop_reason, usage.get("input_tokens"), usage.get("output_tokens"),
+                 latency_ms, Jsonb(error) if error else None, Jsonb(metadata), message_id))).fetchone()
+        return _row(dict(r))
+
+    async def insert_tool_calls(self, message_id: str, calls: list[dict]) -> None:
+        if not calls:
+            return
+        async with self.pool.connection() as conn, conn.cursor() as cur:
+            await cur.executemany("""
+                INSERT INTO app.tool_calls (message_id, tool_use_id, tool_name, agent_name, a2a_task_id, input, output,
+                                            status, sql_text, row_count, data_scope, duration_ms, error_message)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (message_id, tool_use_id) DO NOTHING""",
+                [(message_id, c["tool_use_id"], c["tool_name"], c.get("agent_name", "copilot"), c.get("a2a_task_id"),
+                  Jsonb(c.get("input", {})), Jsonb(c.get("output")) if c.get("output") is not None else None,
+                  c.get("status", "success"), c.get("sql_text"), c.get("row_count"), c.get("data_scope", []),
+                  c.get("duration_ms"), c.get("error_message")) for c in calls])
+
+    async def merge_metadata(self, message_id: str, patch: dict) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE app.messages SET metadata = metadata || %s WHERE message_id = %s",
+                               (Jsonb(patch), message_id))
+
+    async def trace_id_for(self, message_id: str) -> str | None:
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute("SELECT metadata->>'trace_id' AS t FROM app.messages WHERE message_id = %s",
+                                          (message_id,))).fetchone()
+        return r["t"] if r else None
+
+    async def tool_calls_for(self, message_id: str, user_id: str) -> list[dict]:
+        async with self.pool.connection() as conn:
+            rows = await (await conn.execute("""
+                SELECT t.agent_name, t.tool_name, t.tool_use_id, t.input, t.status, t.sql_text, t.row_count,
+                       t.data_scope, t.duration_ms, t.error_message, t.created_at
+                FROM app.tool_calls t JOIN app.messages m USING (message_id)
+                JOIN app.conversations c USING (conversation_id)
+                WHERE t.message_id = %s AND c.user_id = %s ORDER BY t.created_at""", (message_id, user_id))).fetchall()
+        return [_row(dict(r)) for r in rows]
+
+    async def add_feedback(self, message_id: str, user_id: str, rating: int, reasons: list[str],
+                           comment: str | None) -> bool:
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute("""
+                INSERT INTO app.message_feedback (message_id, user_id, rating, reasons, comment)
+                SELECT m.message_id, %s, %s, %s, %s FROM app.messages m JOIN app.conversations c USING (conversation_id)
+                WHERE m.message_id = %s AND c.user_id = %s AND m.role = 'assistant'
+                ON CONFLICT (message_id, user_id) DO UPDATE SET rating = EXCLUDED.rating, reasons = EXCLUDED.reasons,
+                    comment = EXCLUDED.comment, created_at = now()
+                RETURNING 1""", (user_id, rating, reasons, comment, message_id, user_id))).fetchone()
+        return bool(r)

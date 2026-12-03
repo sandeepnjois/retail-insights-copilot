@@ -6,11 +6,12 @@ import { CloseIcon } from '../Icons'
 import { fmtDateTime, fmtInt } from './format'
 import { useEscape } from './hooks'
 import { PersonaChecks, Toggle } from './ModelsTab'
+import { uc, w } from '../../usecase'
 
 /*
  * KPI driver trees: the governed diagnosis blueprints the Diagnostic Analyst walks for why-questions. Admins see
  * each tree as a diagram, grant it to personas, switch it on or off, edit its definition (YAML, validated against
- * the schema, the SQL guard and a dry run of every query), and test-run it on chosen stores and weeks.
+ * the schema, the SQL guard and a dry run of every query), and test-run it on chosen scope units and periods.
  */
 
 const msg = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback)
@@ -93,9 +94,9 @@ function TreeDrawer({ treeId, list, onClose, onChanged, onOpenTurn }: {
   const [yaml, setYaml] = useState('')
   const [outline, setOutline] = useState<DiagnosisNode[]>([])
   const [problems, setProblems] = useState<string[]>([])
-  const [weeks, setWeeks] = useState({ first: 29, last: 32 })
+  const [periods, setPeriods] = useState({ first: 1, last: 1 })
   const [baseline, setBaseline] = useState('default')
-  const [stores, setStores] = useState('')
+  const [units, setUnits] = useState('')
   const [result, setResult] = useState<Diagnosis | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -137,8 +138,8 @@ function TreeDrawer({ treeId, list, onClose, onChanged, onOpenTurn }: {
     return on ? 'Enabled: the Diagnostic Analyst uses it for the personas granted.' : 'Disabled: agents no longer see it.'
   })
   const test = () => run('test', async () => {
-    setResult(await adminApi.testTree(treeId, { focus_first_week: weeks.first, focus_last_week: weeks.last, baseline,
-                                                stores: stores.split(/[\s,]+/).filter(Boolean) }))
+    setResult(await adminApi.testTree(treeId, { focus_first: periods.first, focus_last: periods.last, baseline,
+                                                scope_ids: units.split(/[\s,]+/).filter(Boolean) }))
   })
 
   return (
@@ -188,19 +189,19 @@ function TreeDrawer({ treeId, list, onClose, onChanged, onOpenTurn }: {
                     <h4>Test run</h4>
                     <div className="vq-form">
                       <div className="inline-fields">
-                        <label className="field">From week<input type="number" value={weeks.first} onChange={(e) => setWeeks({ ...weeks, first: Number(e.target.value) })} /></label>
-                        <label className="field">To week<input type="number" value={weeks.last} onChange={(e) => setWeeks({ ...weeks, last: Number(e.target.value) })} /></label>
+                        <label className="field">From {uc.words.period}<input type="number" value={periods.first} onChange={(e) => setPeriods({ ...periods, first: Number(e.target.value) })} /></label>
+                        <label className="field">To {uc.words.period}<input type="number" value={periods.last} onChange={(e) => setPeriods({ ...periods, last: Number(e.target.value) })} /></label>
                       </div>
                       <label className="field">Compare with
                         <select value={baseline} onChange={(e) => setBaseline(e.target.value)}>
                           <option value="default">The tree’s default</option>
-                          <option value="previous">The previous weeks (same length)</option>
+                          <option value="previous">The previous {uc.words.periods} (same length)</option>
                           <option value="rest">The rest of the data</option>
-                          <option value="peers">The other stores, same weeks</option>
+                          <option value="peers">The other {uc.words.units}, same {uc.words.periods}</option>
                         </select>
                       </label>
-                      <label className="field">Stores <span className="muted">(blank = every store)</span>
-                        <input value={stores} onChange={(e) => setStores(e.target.value)} placeholder="e.g. S101" /></label>
+                      <label className="field">{w('units', true)} <span className="muted">(ids; blank = every {uc.words.unit})</span>
+                        <input value={units} onChange={(e) => setUnits(e.target.value)} placeholder="ids, comma separated" /></label>
                       <div className="vq-actions"><button type="button" className="btn primary" onClick={test} disabled={!!busy}>{busy === 'test' ? 'Walking…' : 'Run'}</button>
                         <span className="muted small">Not recorded as usage.</span></div>
                     </div>

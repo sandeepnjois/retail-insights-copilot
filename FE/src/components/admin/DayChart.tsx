@@ -3,7 +3,6 @@ import { theme, useDarkMode } from '../../chartTheme'
 import type { UsageDay } from '../../types'
 
 // Persona -> fixed categorical slot (identity follows the persona, never its rank or the filter).
-const PERSONA_ORDER = ['District Manager', 'Store Manager']
 
 /** Chat turns per day, stacked by persona. Hover a segment for that day's numbers. */
 export function DayChart({ rows }: { rows: UsageDay[] }) {
@@ -18,7 +17,7 @@ export function DayChart({ rows }: { rows: UsageDay[] }) {
     let result: { finalize: () => void } | null = null
     const t = theme(dark)
     const surface = dark ? '#1e1f1c' : '#ffffff'
-    const domain = [...PERSONA_ORDER, ...new Set(rows.map((r) => r.persona_name).filter((p) => !PERSONA_ORDER.includes(p)))]
+    const domain = [...new Set(rows.map((r) => r.persona_name))].sort()
     const spec = {
       $schema: 'https://vega.github.io/schema/vega-lite/v6.json',
       data: { values: rows },

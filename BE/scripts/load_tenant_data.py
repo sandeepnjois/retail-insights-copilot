@@ -1,14 +1,15 @@
 """
-Create the `tenant` schema in Postgres and load it: silver CSVs from data/structured/,
-SOP knowledge base (chunked + embedded) from data/sops/, RLS + the agent read-only role.
+Create the `tenant` schema in Postgres and load the active use-case pack into it (USECASE, default `retail`):
+the pack's tenant DDL and CSVs, its knowledge documents (chunked + embedded), RLS + the agent read-only role.
 
-Idempotent: the schema is dropped and recreated from db/tenant/*.sql, then all tables are
-bulk-loaded with COPY in a single transaction (deferred FKs cover the store <-> employee
-cycle). Post-load checks confirm row counts, reconciliation and RLS behaviour.
+Idempotent: the platform's BE/db/tenant/000_platform.sql drops and recreates the schema, then the pack's DDL
+(usecase.yaml binding.tenant.ddl) runs, then BE/db/tenant/900_knowledge.sql. Tables are bulk-loaded with COPY in one
+transaction (deferred FKs cover circular references). Post-load checks: row counts, the pack's reconciliation checks
+(binding.tenant.checks) and RLS checks run as the agent role (binding.tenant.rls_checks).
 
   docker compose up -d --wait
-  uv run python scripts/load_tenant_data.py              # data + SOPs (needs LLM key for embeddings)
-  uv run python scripts/load_tenant_data.py --skip-sops  # data only
+  uv run python scripts/load_tenant_data.py                  # data + knowledge (needs LLM key for embeddings)
+  uv run python scripts/load_tenant_data.py --skip-knowledge # data only
 """
 
 from __future__ import annotations
@@ -21,43 +22,22 @@ from pathlib import Path
 
 from psycopg import sql
 
-from retail_insights_copilot.config import settings
-from retail_insights_copilot.db import BE_ROOT, REPO_ROOT, connect
+from insights_copilot.config import settings
+from insights_copilot.db import BE_ROOT, REPO_ROOT, connect
+from insights_copilot.usecase import ident, usecase
 
-DDL_FILES = sorted((BE_ROOT / "db" / "tenant").glob("[0-9][0-9][0-9]_*.sql"))
-DATA = REPO_ROOT / "data" / "structured"
+PLATFORM_DDL = BE_ROOT / "db" / "tenant"
 
-# Load order respects FKs (store <-> employee cycle is deferred)
-TABLES = ["dim_store", "dim_employee", "dim_product", "fact_sales_plan",
-          "fact_store_daily", "fact_sales_weekly", "fact_inventory_weekly"]
 
-CHECKS = {
-    "daily vs weekly net sales, per store-week (cents off)": """
-        SELECT COALESCE(SUM(ABS(d.ns - w.ns)) * 100, 0) FROM
-          (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM tenant.fact_store_daily GROUP BY 1, 2) d
-          FULL JOIN
-          (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM tenant.fact_sales_weekly GROUP BY 1, 2) w
-          USING (store_id, fiscal_week)""",
-    "daily vs weekly units": """
-        SELECT (SELECT SUM(units_sold) FROM tenant.fact_store_daily)
-             - (SELECT SUM(units_sold) FROM tenant.fact_sales_weekly)""",
-    "sales vs inventory units_sold mismatches": """
-        SELECT COUNT(*) FROM tenant.fact_sales_weekly s
-        JOIN tenant.fact_inventory_weekly i USING (store_id, sku, fiscal_week)
-        WHERE s.units_sold <> i.units_sold""",
-    "inventory continuity breaks (end wk n <> begin wk n+1)": """
-        SELECT COUNT(*) FROM tenant.fact_inventory_weekly a
-        JOIN tenant.fact_inventory_weekly b
-          ON b.store_id = a.store_id AND b.sku = a.sku AND b.fiscal_week = a.fiscal_week + 1
-        WHERE a.end_on_hand_units <> b.begin_on_hand_units""",
-    "net sales identity breaks (gross - disc - returns)": """
-        SELECT COUNT(*) FROM tenant.fact_sales_weekly
-        WHERE gross_sales - discount_amount - return_amount <> net_sales""",
-    "actual weeks without a plan row": """
-        SELECT COUNT(*) FROM (SELECT DISTINCT store_id, fiscal_week FROM tenant.fact_store_daily) a
-        WHERE NOT EXISTS (SELECT 1 FROM tenant.fact_sales_plan p
-                          WHERE p.store_id = a.store_id AND p.fiscal_week = a.fiscal_week)""",
-}
+def ddl_files() -> list[Path]:
+    """Platform 000_*, then the pack's DDL in its listed order, then the platform's 900_*."""
+    uc = usecase()
+    pack = [uc.file(f) for f in uc.tenant.get("ddl") or []]
+    return [*sorted(PLATFORM_DDL.glob("0[0-9][0-9]_*.sql")), *pack, *sorted(PLATFORM_DDL.glob("9[0-9][0-9]_*.sql"))]
+
+
+def _show(p: Path) -> str:
+    return str(p.relative_to(REPO_ROOT)) if p.is_relative_to(REPO_ROOT) else str(p)
 
 
 def csv_rows(path: Path) -> tuple[list[str], int]:
@@ -83,24 +63,17 @@ def ensure_agent_role(cur) -> None:
 
 
 def check_rls() -> list[tuple[str, bool, str]]:
-    """Connect as the agent role and confirm the policies behave."""
+    """Connect as the agent role and confirm the pack's policies behave (binding.tenant.rls_checks)."""
     out = []
     with connect("agent") as c:
-        def q(stores, level, persona, query):
+        def q(scope, level, persona, query):
             with c.transaction():
-                c.execute("SELECT set_config('app.allowed_stores', %s, true), set_config('app.access_level', %s, true),"
-                          " set_config('app.persona', %s, true)", (stores, level, persona))
+                c.execute("SELECT set_config('app.allowed_scope', %s, true), set_config('app.access_level', %s, true),"
+                          " set_config('app.persona', %s, true)", (scope, level, persona))
                 return c.execute(query).fetchone()[0]
-        n = q("", "", "", "SELECT COUNT(DISTINCT store_id) FROM tenant.fact_store_daily")
-        out.append(("no scope set -> no rows", n == 0, str(n)))
-        n = q("S101", "STORE", "store_manager", "SELECT string_agg(DISTINCT store_id, ',') FROM tenant.fact_sales_weekly")
-        out.append(("S101 manager sees only S101", n == "S101", str(n)))
-        n = q("S101,S102,S103,S104", "DISTRICT", "district_manager", "SELECT COUNT(DISTINCT store_id) FROM tenant.dim_store")
-        out.append(("district manager sees 4 stores", n == 4, str(n)))
-        n = q("S101", "STORE", "store_manager", "SELECT COUNT(*) FROM tenant.dim_employee WHERE store_id IS NULL")
-        out.append(("store manager can't see district staff", n == 0, str(n)))
-        n = q("S101", "STORE", "store_manager", "SELECT COUNT(*) FROM tenant.dim_product")
-        out.append(("products visible to everyone", n == 40, str(n)))
+        for chk in usecase().tenant.get("rls_checks") or []:
+            got = q(str(chk.get("scope") or ""), str(chk.get("level") or ""), str(chk.get("persona") or ""), chk["sql"])
+            out.append((chk["name"], str(got) == str(chk["expect"]), str(got)))
         try:
             with c.transaction():
                 c.execute("CREATE TABLE tenant.x (a int)")
@@ -112,19 +85,23 @@ def check_rls() -> list[tuple[str, bool, str]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--skip-sops", action="store_true", help="don't (re)load the SOP knowledge base")
+    ap.add_argument("--skip-knowledge", action="store_true", help="don't (re)load the knowledge base")
     args = ap.parse_args()
+    uc = usecase()
+    tables = [ident(t, "tenant.tables") for t in uc.tenant.get("tables") or []]
+    data = uc.file(uc.tenant.get("data") or "data")
+    print(f"Use case: {uc.name} ({_show(uc.dir)})")
     t0 = time.perf_counter()
     with connect() as conn:
         with conn.cursor() as cur:
             ensure_agent_role(cur)
-            for ddl in DDL_FILES:
+            for ddl in ddl_files():
                 cur.execute(ddl.read_text())
-                print(f"Applied {ddl.relative_to(REPO_ROOT)}")
+                print(f"Applied {_show(ddl)}")
 
             expected: dict[str, int] = {}
-            for table in TABLES:
-                path = DATA / f"{table}.csv"
+            for table in tables:
+                path = data / f"{table}.csv"
                 header, n = csv_rows(path)
                 expected[table] = n
                 cols = ", ".join(header)
@@ -135,10 +112,10 @@ def main() -> int:
             cur.execute("SET CONSTRAINTS ALL IMMEDIATE")  # surface FK errors before commit
         conn.commit()
 
-        if not args.skip_sops:
-            from retail_insights_copilot.rag.sops import load_sops
-            print("\nSOP knowledge base (chunk + embed)")
-            kb = load_sops(conn)
+        if not args.skip_knowledge:
+            from insights_copilot.rag.knowledge import load_knowledge
+            print("\nKnowledge base (chunk + embed)")
+            kb = load_knowledge(conn)
             conn.commit()
             print(f"  {kb['documents']} documents, {kb['chunks']} chunks embedded")
         conn.execute("ANALYZE")
@@ -147,14 +124,14 @@ def main() -> int:
         ok = True
         print("\nRow counts (postgres vs csv)")
         with conn.cursor() as cur:
-            for table in TABLES:
+            for table in tables:
                 cur.execute(f"SELECT COUNT(*) FROM tenant.{table}")
                 got = cur.fetchone()[0]
                 ok &= got == expected[table]
                 print(f"  [{'OK ' if got == expected[table] else 'FAIL'}] tenant.{table:<24} {got:>6,}")
 
             print("\nReconciliation checks (expect 0)")
-            for name, sql in CHECKS.items():
+            for name, sql in (uc.tenant.get("checks") or {}).items():
                 cur.execute(sql)
                 v = cur.fetchone()[0] or 0
                 ok &= v == 0

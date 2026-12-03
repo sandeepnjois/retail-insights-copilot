@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { ApiError, authApi } from '../api'
 import type { Profile, Whoami } from '../types'
+import { fill, scopeText, uc } from '../usecase'
 
 const initials = (name: string) => name.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase()
 
-/** After sign-in: one tile per profile (a demo persona with its stores). Picking one opens the copilot as that
+/** After sign-in: one tile per profile (a demo persona with its data scope). Picking one opens the copilot as that
  *  role, in the person's own private workspace; they can switch any time. Admins can go back to governance. */
 export function ProfilePicker({ who, onPicked, onSignOut, onAdmin }: {
   who: Whoami; onPicked: (who: Whoami) => void; onSignOut: () => void; onAdmin?: () => void
@@ -25,7 +26,7 @@ export function ProfilePicker({ who, onPicked, onSignOut, onAdmin }: {
       <div className="landing-inner">
         <header className="landing-head picker-head">
           <span className="logo big">◆</span>
-          <span className="landing-brand">Retail Insights Copilot</span>
+          <span className="landing-brand">{uc.app_name}</span>
           <span className="picker-who">
             <span className="muted small">Signed in as <strong>{who.display_name}</strong></span>
             {onAdmin && <button type="button" className="btn" onClick={onAdmin}>Back to admin</button>}
@@ -33,18 +34,16 @@ export function ProfilePicker({ who, onPicked, onSignOut, onAdmin }: {
           </span>
         </header>
         <h1 className="landing-title">Choose a role to try</h1>
-        <p className="muted picker-sub">Each role sees its own stores' data and SOPs. Your chats stay private to you,
-          and you can switch roles at any time.</p>
+        <p className="muted picker-sub">{uc.picker_note ? `${fill(uc.picker_note)} ` : 'Each role sees its own data. '}
+          Your chats stay private to you, and you can switch roles at any time.</p>
         {error && <div className="error-text" role="alert">{error}</div>}
         {!profiles && !error && <div className="muted">Loading…</div>}
         <div className="tiles">
           {profiles?.map((p) => {
-            const isDm = p.data_scope_level === 'DISTRICT'
-            const scope = isDm
-              ? `${p.store_details[0]?.district_name ?? p.district_id} district · ${p.stores.length} stores`
-              : p.store_details.map((s) => `${s.store_id} ${s.store_name}`).join(', ')
+            const wide = p.scope.length > 1
+            const scope = scopeText(p.scope)
             return (
-              <button key={p.profile} type="button" className={`persona-tile ${isDm ? 'tile-dm' : 'tile-sm'}`}
+              <button key={p.profile} type="button" className={`persona-tile ${wide ? 'tile-wide' : 'tile-narrow'}`}
                       disabled={!!busy} onClick={() => pick(p)} aria-busy={busy === p.profile}>
                 <span className="tile-avatar">{busy === p.profile ? <span className="spinner" /> : initials(p.display_name)}</span>
                 <span className="tile-role">{p.persona_name}</span>

@@ -1,0 +1,37 @@
+# A deliberately non-retail use-case pack for platform tests: outpatient clinics grouped in regions, counted in months.
+context:
+  assistant_name: Care Insights
+  organization_description: a network of outpatient clinics
+  knowledge_name: clinical protocols
+  knowledge_short: protocol
+scope_labels:
+  single: "{name} ({id})"
+  multiple: "{count} {units} in the {group_name} {group}"
+binding:
+  scope:
+    table: dim_clinic
+    id: clinic_id
+    name: clinic_name
+    group_id: region_id
+    group_name: region_name
+    attributes: [town]
+    words: {unit: clinic, units: clinics, group: region}
+  period:
+    column: month_no
+    name: month
+    names: months
+    calendar: {start: 2025-01-01, days: 30, max: 12}
+    data: {first: 1, last: 6}
+  app_db: {scope_column: clinic_id, group_column: region_id, knowledge_refs_column: protocol_refs}
+  knowledge:
+    reference_regex: "PROT-\\d{2}"
+  data:
+    examples:
+      kpi_code: '"CL_01" (Visits vs target)'
+ui:
+  acronyms: [nps]
+outputs:
+  brand: {name: Riverside Care}
+speech:
+  - {pattern: "PROT-(\\d+)", say: "protocol \\1"}
+leak_terms: [clinic, clinics, riverside]

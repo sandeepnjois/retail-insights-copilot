@@ -1,5 +1,5 @@
 [project]
-name = "retail-insights-copilot"
+name = "insights-copilot"
 version = "0.1.0"
 description = "Persona-aware chat assistant over retail operational data and SOPs"
 readme = "../README.md"

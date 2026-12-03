@@ -130,12 +130,12 @@ registry stores only the variable's name, never the token, and only `MODEL_*` va
   schema and scope input when registering. `predictions` (a list of records, a list of values or a column dict) become
   the result table.
 - **Anything else** (SageMaker, Azure ML, KServe, a partner API): add a protocol adapter in
-  `BE/src/retail_insights_copilot/predictive/clients.py` and list it in the `protocol` check of
+  `BE/src/insights_copilot/predictive/clients.py` and list it in the `protocol` check of
   `BE/db/app/013_model_registry.sql`.
 
 ## Reference implementation
 
-`BE/model_host/` serves three models over this contract, fitted from the data when it starts (no pickled artefacts):
+The retail pack's reference host (`usecases/retail/model_host/`) serves three models over this contract, fitted from the data when it starts (no pickled artefacts):
 
 | Key | Kind | What it does |
 |---|---|---|

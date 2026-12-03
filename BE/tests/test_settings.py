@@ -7,14 +7,21 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from retail_insights_copilot.accounts.preferences import (Preferences, PreferencesPatch, fingerprint, focus_of,
-                                                          prompt_text, scope_items, with_focus)
-from retail_insights_copilot.chat.answer_cache import scope_key
-from retail_insights_copilot.prompts.registry import bundled_template, variables_of
+from insights_copilot.accounts.preferences import (
+    Preferences,
+    PreferencesPatch,
+    fingerprint,
+    focus_of,
+    prompt_text,
+    scope_items,
+    with_focus,
+)
+from insights_copilot.chat.answer_cache import scope_key
+from insights_copilot.prompts.registry import bundled_template, variables_of
 
-# rows as the platform holds a user's data scope (id, name and descriptive attributes)
-SCOPE = [{"store_id": "W01", "store_name": "North Hub", "city": "Leeds", "district_name": "Northern Region"},
-         {"store_id": "W02", "store_name": "Harbour Depot", "city": "Hull", "district_name": "Northern Region"}]
+# a user's data scope as the platform holds it (generic scope items: id, name, group and attributes)
+SCOPE = [{"id": "W01", "name": "North Hub", "group_id": "N", "group_name": "Northern Region", "attrs": {"city": "Leeds"}},
+         {"id": "W02", "name": "Harbour Depot", "group_id": "N", "group_name": "Northern Region", "attrs": {"city": "Hull"}}]
 ITEMS = scope_items(SCOPE)
 WIDE = "region, all warehouses, warehouses, compare, vs"
 
@@ -28,7 +35,7 @@ def test_defaults_add_nothing_to_the_prompt_or_the_cache_key():
     p = Preferences()
     assert prompt_text(p, ITEMS, "warehouses") == ""
     assert fingerprint(p) == ""
-    user = {"tenant_id": "t", "stores": SCOPE, "prefs_fingerprint": fingerprint(p)}
+    user = {"tenant_id": "t", "scope": SCOPE, "prefs_fingerprint": fingerprint(p)}
     assert scope_key(user, "ops_lead") == "t|ops_lead|W01,W02"
 
 
@@ -53,7 +60,7 @@ def test_default_focus_is_ignored_with_a_single_item():
 def test_default_focus_applies_only_when_the_question_names_no_part_of_the_scope():
     focus = focus_of(Preferences(focus_scope="W02"), ITEMS)
     assert focus == {"id": "W02", "label": "W02 Harbour Depot"}
-    applied = lambda q: with_focus(q, focus, ITEMS, WIDE, "warehouses") != q   # noqa: E731
+    applied = lambda q: with_focus(q, focus, ITEMS, WIDE, "warehouses") != q
     assert applied("How did throughput do against plan last quarter?")
     assert applied("What drove late shipments in September?")
     for q in ("How did W01 do?", "Which warehouses missed plan?", "How is the region doing?", "How is Leeds doing vs plan?",
@@ -67,7 +74,7 @@ def test_default_focus_applies_only_when_the_question_names_no_part_of_the_scope
 def test_answer_style_gets_its_own_cache():
     a, b = Preferences(response_style="concise"), Preferences(response_style="detailed")
     assert fingerprint(a) and fingerprint(a) != fingerprint(b)
-    keys = {scope_key({"tenant_id": "t", "stores": SCOPE, "prefs_fingerprint": fingerprint(p)}, "ops")
+    keys = {scope_key({"tenant_id": "t", "scope": SCOPE, "prefs_fingerprint": fingerprint(p)}, "ops")
             for p in (Preferences(), a, b)}
     assert len(keys) == 3
     # appearance and voice don't change an answer's text, so they don't split the cache

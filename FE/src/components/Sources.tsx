@@ -6,8 +6,10 @@ import { DataTable } from './DataTable'
 import { DownloadIcon, TableIcon } from './Icons'
 import { SqlBlock } from './Sql'
 import { useSettings } from '../settings'
+import { uc } from '../usecase'
+import { docIdOf, isKnowledge } from '../knowledge'
 
-/** Where the answer came from: tenant tables / governed KPIs (D#), SOP sections (S#), the user's files (U#) and model estimates (M#). */
+/** Where the answer came from: tenant tables / governed KPIs (D#), knowledge sections (S#), the user's files (U#) and model estimates (M#). */
 export function Sources({ citations, open, setOpen, highlight }: {
   citations: CitationBlock[]
   open: boolean
@@ -27,7 +29,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
   const shown = cited.length ? cited : citations
   const others = citations.filter((c) => !shown.includes(c))
   const tables = [...new Set(shown.filter((c) => c.kind !== 'doc_sql').flatMap((c) => c.tables ?? []))]
-  const sops = [...new Set(shown.map((c) => c.sop_id ?? c.source).filter(Boolean))]
+  const docs = [...new Set(shown.filter(isKnowledge).map(docIdOf).filter(Boolean))]
   const files = [...new Set(shown.flatMap((c) => (c.kind === 'doc' ? [c.filename] : c.kind === 'doc_sql' ? c.files ?? [] : [])))]
   const verified = shown.filter((c) => c.verified).length
   const models = [...new Set(shown.filter((c) => c.kind === 'model').map((c) => c.model_name ?? c.model_key ?? 'model'))]
@@ -57,7 +59,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
       <button type="button" className="sources-head" onClick={() => setOpen(!open)}>
         <span className="sources-title">Sources</span>
         {tables.length > 0 && <span className="pill pill-data">{tables.length} table{tables.length > 1 ? 's' : ''}</span>}
-        {sops.length > 0 && <span className="pill pill-sop">{sops.join(', ')}</span>}
+        {docs.length > 0 && <span className="pill pill-kb">{docs.join(', ')}</span>}
         {files.length > 0 && <span className="pill pill-doc" title={files.join(', ')}>{files.length} file{files.length > 1 ? 's' : ''}</span>}
         {models.length > 0 && <span className="pill pill-model" title={`Estimates from ${models.join(', ')}: predictions, not actuals`}>{models.length === 1 ? 'model estimate' : `${models.length} models`}</span>}
         {trees > 0 && <span className="pill pill-data" title="Explained by walking the organisation's KPI driver tree">driver tree</span>}
@@ -68,12 +70,12 @@ export function Sources({ citations, open, setOpen, highlight }: {
         <ul className="source-list">
           {(showAll ? [...shown, ...others] : shown).map((c, i) => {
             const id = c.id ?? `${c.source}-${i}`
-            const isSop = c.kind === 'sop' || !!c.source
+            const isKb = isKnowledge(c)
             const isDoc = c.kind === 'doc'
             const isModel = c.kind === 'model'
             return (
               <li key={id} ref={(el) => { refs.current[id] = el }}
-                  className={`source ${isModel ? 'source-model' : isSop ? 'source-sop' : isDoc || c.kind === 'doc_sql' ? 'source-doc' : 'source-data'} ${highlight === id ? 'is-hl' : ''} ${c.cited === false ? 'is-uncited' : ''}`}>
+                  className={`source ${isModel ? 'source-model' : isKb ? 'source-kb' : isDoc || c.kind === 'doc_sql' ? 'source-doc' : 'source-data'} ${highlight === id ? 'is-hl' : ''} ${c.cited === false ? 'is-uncited' : ''}`}>
                 <div className="source-top">
                   {c.id && <span className={`cite cite-${c.id[0]}`}>{c.id}</span>}
                   <span className="source-title">{(c.title ?? `${c.source} Section ${c.section}`).replace(/§\s?/g, 'Section ')}</span>
@@ -87,7 +89,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
                       <span className="estimate-badge">Model estimate</span>
                       <span>{c.model_name}{c.model_version ? ` v${c.model_version}` : ''} · not actuals
                         {c.interval ? ` · ranges are ${Math.round(c.interval * 100)}% intervals` : ''}
-                        {c.scope?.length ? ` · stores ${c.scope.join(', ')}` : ''}</span>
+                        {c.scope?.length ? ` · ${uc.words.units} ${c.scope.join(', ')}` : ''}</span>
                     </div>
                     {!!c.warnings?.length && <ul className="model-warn">{c.warnings.map((w) => <li key={w}>⚠ {w}</li>)}</ul>}
                     {c.inputs && (
@@ -108,7 +110,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
                     <div className="muted small">Your file · {c.location}</div>
                     {c.excerpt && <blockquote>{c.excerpt}</blockquote>}
                   </>
-                ) : isSop ? (
+                ) : isKb ? (
                   <>
                     {c.heading_path && <div className="muted small">{c.heading_path}{c.version ? ` · v${c.version}` : ''}</div>}
                     {(c.excerpt || c.quote) && <blockquote>{c.excerpt ?? c.quote}</blockquote>}

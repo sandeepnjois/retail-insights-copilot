@@ -1,15 +1,13 @@
-# Regression evaluation settings (used by eval/run_regression.py).
+# Regression evaluation settings (used by eval/run_regression.py). The active use-case pack's eval/eval_config.yaml
+# is laid over this file: it names the question set's users and may set its own experiment prefix.
 
 # Every run creates its own MLflow experiment <experiment_prefix>/<run name> holding the run and the traces
 # of its chat turns (the app's own traces stay in MLFLOW_EXPERIMENT).
 mlflow:
-  experiment_prefix: retail-insights-copilot-eval
+  experiment_prefix: insights-copilot-eval
 
-# Question-set user key -> app username (the runner signs in as them through the database)
-users:
-  Daniel: daniel.okafor
-  Priya: priya.raman
-  Laura: laura.mitchell
+# Question-set user key -> app username: in the pack's eval/eval_config.yaml
+users: {}
 
 # LLM judge. Use a model at least as strong as the one under test; keep it fixed across runs you compare.
 judge:
@@ -22,7 +20,7 @@ judge:
 scoring:
   weights:
     correctness: 0.65     # judge: expected key facts present and right (1 / 0.5 / 0)
-    grounding: 0.15       # judge: claims backed by the cited data / SOP sections (1 / 0.5 / 0)
+    grounding: 0.15       # judge: claims backed by the cited data / knowledge sections (1 / 0.5 / 0)
     route: 0.10           # code: the expected specialist agents were used (and only those)
     format: 0.10          # code: chart / data card present when the question expects one (skipped otherwise)
   # Result column: Pass = correctness 1 and no violation; Partial = correctness 0.5; otherwise Fail.

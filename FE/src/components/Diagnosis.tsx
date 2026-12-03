@@ -4,20 +4,21 @@ import type { Breakdown, CitationBlock, Diagnosis, DiagnosisNode } from '../type
 import { slug } from '../csv'
 import type { TreeExporter } from './DriverTreeCanvas'
 import { CloseIcon, DownloadIcon, ExpandIcon } from './Icons'
+import { uc, w } from '../usecase'
 
 /*
  * A driver-tree diagnosis under an answer: how the Diagnostic Analyst's walk explained the KPI move.
  *   header      the tree, the focus period and the baseline it was compared with
  *   chips       the root causes (click to select), the KPI against the other baselines and the plan
  *   diagram     the walked tree (React Flow, lazy-loaded): path bold, offsets amber, influence dashed
- *   detail      the selected node: numbers, the persona's guidance, where the move sits (segments), SOP references
+ *   detail      the selected node: numbers, the persona's guidance, where the move sits (segments), knowledge references
  */
 
 const Canvas = lazy(() => import('./DriverTreeCanvas'))
 
 const CONFIDENCE_HELP: Record<string, string> = {
   high: 'An arithmetic link that carries a large share of the change.',
-  medium: 'Arithmetic, or an influence link backed by concentration or week-by-week co-movement.',
+  medium: 'Arithmetic, or an influence link backed by concentration or period-by-period co-movement.',
   low: 'An influence link with weak supporting evidence: treat as a lead to check.',
 }
 
@@ -64,7 +65,7 @@ function NodeDetail({ n, byId }: { n: DiagnosisNode; byId: Map<string, Diagnosis
           {!effect && n.contribution != null && parent && <div><span className="muted small">Worth, on {parent.label.toLowerCase()}</span>{fmtDelta(parent.unit, n.contribution)}</div>}
           {n.share != null && n.relation !== 'influence' && <div><span className="muted small">Share of parent’s change</span>{pct(n.share)}</div>}
           {n.share_of_root != null && n.relation !== 'root' && <div><span className="muted small">Share of the top-level change</span>{pct(n.share_of_root)}</div>}
-          {n.corr != null && <div title="Week-by-week correlation with the parent, signed by the expected effect: positive means they moved the way the tree expects"><span className="muted small">Weekly co-movement</span>{n.corr > 0 ? '+' : ''}{n.corr.toFixed(2)}</div>}
+          {n.corr != null && <div title={`${w('period', true)}-by-${uc.words.period} correlation with the parent, signed by the expected effect: positive means they moved the way the tree expects`}><span className="muted small">Co-movement by {uc.words.period}</span>{n.corr > 0 ? '+' : ''}{n.corr.toFixed(2)}</div>}
         </div>
       )}
       {n.hotspot && (
@@ -73,7 +74,7 @@ function NodeDetail({ n, byId }: { n: DiagnosisNode; byId: Map<string, Diagnosis
       )}
       {n.guidance && <p className="dtree-guidance"><span className="muted small">How to read it</span>{n.guidance}</p>}
       {n.description && <p className="muted small">{n.description}</p>}
-      {!!n.sop_refs?.length && <div className="dtree-refs">{n.sop_refs.map((r) => <span key={r} className="pill pill-sop">{r}</span>)}</div>}
+      {!!n.knowledge_refs?.length && <div className="dtree-refs">{n.knowledge_refs.map((r) => <span key={r} className="pill pill-kb">{r}</span>)}</div>}
       {!blueprint && !!n.segments?.length && (() => {
         // the breakdown that explains most (and the drill inside its hotspot) first; the others on request
         const main = n.segments.filter((bd, i) => i === 0 || bd.filters.length > 0)
@@ -150,7 +151,7 @@ function DiagnosisBody({ d, large, pathOnly, initial, onPick, exportRef }: {
       </div>
       {(others.length > 0 || d.plan) && (
         <div className="dtree-compare muted small">
-          {d.plan && <span title="Plan for the same period and stores">{d.plan.attainment_pct != null ? `${d.plan.attainment_pct.toFixed(1)}% of plan` : `plan ${fmtValue(root?.unit, d.plan.value)}`}</span>}
+          {d.plan && <span title={`Plan for the same period and ${uc.words.units}`}>{d.plan.attainment_pct != null ? `${d.plan.attainment_pct.toFixed(1)}% of plan` : `plan ${fmtValue(root?.unit, d.plan.value)}`}</span>}
           {others.map((c) => (
             <span key={c.baseline} title={`${root?.label}: ${fmtValue(root?.unit, c.value)} vs ${fmtValue(root?.unit, c.baseline_value)}`}>
               vs {c.label}: <strong className={`dir-${c.direction}`}>{c.direction === 'flat' ? 'flat' : fmtDelta(root?.unit, c.delta)}</strong>
@@ -220,9 +221,9 @@ export function DiagnosisCard({ source, diagnosis, title }: { source?: CitationB
   }, [full])
   if (!d?.nodes?.length) return null
   const heading = title ?? 'How the driver tree explains it'
-  const stores = d.period.focus.stores.join(', ')
-  const sub = `${d.period.focus.label} vs ${d.period.baseline.label}${stores ? ` · ${stores}` : ''} · ${d.tree.name} v${d.tree.version}`
-  const name = slug(`${d.tree.name} ${d.period.focus.label} ${stores}`)
+  const units = (d.period.focus.scope ?? []).join(', ')
+  const sub = `${d.period.focus.label} vs ${d.period.baseline.label}${units ? ` · ${units}` : ''} · ${d.tree.name} v${d.tree.version}`
+  const name = slug(`${d.tree.name} ${d.period.focus.label} ${units}`)
   const wholeTree = (
     <button type="button" className={`text-btn ${pathOnly ? '' : 'on'}`} aria-pressed={!pathOnly} onClick={() => setPathOnly(!pathOnly)}
             title={pathOnly ? 'Show the whole tree, including the branches the walk did not need' : 'Show only the walked path'}>

@@ -1,14 +1,17 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { CitationBlock } from '../types'
+import { uc, w } from '../usecase'
+import { docIdOf, isKnowledge } from '../knowledge'
 
 /*
  * A citation chip ([D1] / [S2] / [U1] / [M1]) in an answer. Hover or keyboard focus shows what the source is
- * (kind, title, tables / SOP section / file, a short excerpt); click opens it in the Sources panel.
+ * (kind, title, tables / knowledge section / file, a short excerpt); click opens it in the Sources panel.
  * The tooltip is portalled to <body> with fixed positioning, so the answer's scroll box never clips it.
  */
 
-const KIND: Record<string, string> = { D: 'Data', S: 'SOP section', U: 'Your file', M: 'Model estimate' }
+const KIND: Record<string, string> = { D: 'Data', S: 'Knowledge section', U: 'Your file', M: 'Model estimate' }
+const section = () => `${w('knowledge_short', true)} section`
 const TIP_W = 320
 
 function describe(id: string, c?: CitationBlock): { kind: string; title: string; meta: string; excerpt: string } {
@@ -16,28 +19,28 @@ function describe(id: string, c?: CitationBlock): { kind: string; title: string;
   if (!c) return { kind: KIND[letter] ?? 'Source', title: '', meta: '', excerpt: '' }
   const tables = (c.tables ?? []).map((t) => t.replace(/^tenant\./, ''))
   const rows = c.row_count ?? c.result?.rows.length
-  let kind = KIND[letter] ?? 'Source', meta = ''
+  let kind = letter === 'S' ? section() : KIND[letter] ?? 'Source', meta = ''
   if (c.kind === 'kpi') {
     kind = 'Data · governed KPI'
     meta = [rows != null && `${rows} row${rows === 1 ? '' : 's'}`, tables.join(', ')].filter(Boolean).join(' · ')
   } else if (c.kind === 'sql') {
     kind = 'Data · query result'
     meta = [rows != null && `${rows} row${rows === 1 ? '' : 's'}`, tables.join(', '),
-            c.scope?.length ? `stores ${c.scope.join(', ')}` : ''].filter(Boolean).join(' · ')
+            c.scope?.length ? `${uc.words.units} ${c.scope.join(', ')}` : ''].filter(Boolean).join(' · ')
   } else if (c.kind === 'doc_sql') {
     kind = 'Your file · query result'
     meta = [rows != null && `${rows} rows`, (c.files ?? []).join(', ')].filter(Boolean).join(' · ')
   } else if (c.kind === 'model') {
     kind = 'Model estimate · not actuals'
     meta = [c.model_name && `${c.model_name}${c.model_version ? ` v${c.model_version}` : ''}`,
-            c.scope?.length ? `stores ${c.scope.join(', ')}` : ''].filter(Boolean).join(' · ')
+            c.scope?.length ? `${uc.words.units} ${c.scope.join(', ')}` : ''].filter(Boolean).join(' · ')
     const note = c.warnings?.[0] ?? ''
     return { kind, title: c.title ?? '', meta, excerpt: note.length > 160 ? `${note.slice(0, 157)}…` : note }
   } else if (c.kind === 'doc') {
     meta = [c.filename, c.location].filter(Boolean).join(' · ')
-  } else if (c.kind === 'sop' || c.sop_id || c.source) {
-    kind = 'SOP section'
-    meta = [c.sop_id ?? c.source, c.version && `v${c.version}`].filter(Boolean).join(' ')
+  } else if (isKnowledge(c)) {
+    kind = section()
+    meta = [docIdOf(c), c.version && `v${c.version}`].filter(Boolean).join(' ')
   }
   if (c.reused) kind += ' · from earlier in this chat'
   const title = (c.title ?? (c.source ? `${c.source} Section ${c.section}` : '')).replace(/§\s?/g, 'Section ')

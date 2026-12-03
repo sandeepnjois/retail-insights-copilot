@@ -1,0 +1,10 @@
+# The retail pack's eval settings, laid over the platform's eval/eval_config.yaml.
+
+mlflow:
+  experiment_prefix: retail-insights-copilot-eval
+
+# Question-set user key -> app username (the runner signs in as them through the database)
+users:
+  Daniel: daniel.okafor
+  Priya: priya.raman
+  Laura: laura.mitchell

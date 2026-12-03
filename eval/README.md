@@ -1,5 +1,10 @@
 # Evaluation
 
+The runner (this folder) is the platform's; the golden set belongs to the use-case pack, in
+`usecases/<name>/eval/` (`golden_set/*.csv`, `fixtures/`, `eval_config.yaml` with the set's users, and
+`judge_context.md`, the judge's description of the use case). The files below are the retail pack's
+(`usecases/retail/eval/`).
+
 A regression suite and golden test set for the copilot: 298 questions in 140 multi-turn conversations across 45
 scenarios, asked as the three app users. It covers every chat feature: governed KPIs and SQL, SOPs, hybrid answers,
 charts, driver-tree diagnoses, forecasts and what-if models, generated files, uploaded files, conversation handling,
@@ -16,7 +21,7 @@ security and robustness. Each answer is graded against the set, and every run is
 | `fixtures/` | Files the upload questions attach (vendor scorecard CSV, store visit notes, a supplier memo carrying a prompt injection). |
 | `run_regression.py` | Runs the conversations against the live app, grades the answers and logs the run to MLflow. |
 | `judge.py` | LLM judge prompt and output schema. |
-| `eval_config.yaml` | Users, judge model, scoring weights, concurrency, token prices. |
+| `eval_config.yaml` | Judge model, scoring weights, concurrency, token prices (platform, here); users and experiment prefix (the pack's `eval/eval_config.yaml`, laid over it). |
 | `runs/<run name>/` | Local copy of each run's results (git-ignored). |
 
 ## The eval set
@@ -37,7 +42,7 @@ type, the expected behaviour, the expected sources and what the answer must NOT 
 | Very difficult | Chains across features (diagnose, simulate, act, write up), multi-intent briefings, adversarial content in files | `expected_behaviour` |
 
 **Very easy rows are the grounding data.** Their `expected_output` is the exact answer the copilot should give, and
-`ground_truth_check` re-derives it: SQL on DuckDB over `data/structured`, the reference model in `BE/model_host`
+`ground_truth_check` re-derives it: SQL on DuckDB over the pack's `data/`, the reference model in the pack's `model_host/`
 with the same inputs, or the phrase in the SOP / KPI catalog. Use them to tune prompts and agent logic. After any
 change to the data, the models or the CSV, run the check:
 
@@ -113,7 +118,7 @@ Sub-metrics are logged with each run:
 - **Latency:** latency_p95_s, ttft_p50_s (time to first token), mean time in each agent, latency and cost
   by expected route.
 - **Failures:** counts by category (wrong_number, wrong_period, missed_refusal, ...) and by stage
-  (routing, data_retrieval, sop_retrieval, synthesis, visualization, guardrail, context).
+  (routing, data_retrieval, knowledge_retrieval, synthesis, visualization, guardrail, context).
 
 ## Finding what went wrong
 

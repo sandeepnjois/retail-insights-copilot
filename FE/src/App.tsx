@@ -10,6 +10,7 @@ import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
 import { settingsStore } from './settings'
 import type { Conversation, Me, Upload, Whoami } from './types'
+import { uc } from './usecase'
 
 const byRecency = (a: Conversation, b: Conversation) =>
   (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)
@@ -111,7 +112,7 @@ export default function App() {
     setRecent((l) => l.map((c) => (c.conversation_id === id ? { ...c, ...p } : c)))
   }
 
-  if (error) return <div className="fatal"><h2>Retail Insights Copilot</h2><p>{error}</p></div>
+  if (error) return <div className="fatal"><h2>{uc.app_name}</h2><p>{error}</p></div>
   if (who === undefined) return <div className="fatal muted">Loading…</div>
   if (!who) return <SignIn onSignedIn={setWho} />
   if (showAdmin) return <AdminView admin={who} onSignOut={signOut} onTryCopilot={() => setAdminView('chat')} />
@@ -120,7 +121,7 @@ export default function App() {
   if (!me) return <div className="fatal muted">Loading…</div>
 
   return (
-    <div className={`app ${me.access_level === 'DISTRICT' ? 'persona-dm' : 'persona-sm'} ${collapsed ? 'sidebar-collapsed' : ''}`}>
+    <div className={`app ${me.scope.length > 1 ? 'persona-wide' : 'persona-narrow'} ${collapsed ? 'sidebar-collapsed' : ''}`}>
       <Sidebar
         me={me} pinned={pinned} recent={recent} hasMore={hasMore} loading={loadingConvs}
         loadMore={() => loadMore()} activeId={activeId} onSelect={setActiveId} onNew={() => setActiveId(null)}

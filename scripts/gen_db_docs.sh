@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Generate schema docs for the tenant and app schemas into docs/db/:
-#   docs/db/index.html      interactive ERD explorer (offline, single file)
-#   docs/db/<schema>/       Markdown + SVG reference pages (tbls)
+# Generate schema docs for the tenant and app schemas into the active use-case pack (USECASE, or the only pack):
+#   usecases/<name>/docs/db/index.html      interactive ERD explorer (offline, single file)
+#   usecases/<name>/docs/db/<schema>/       Markdown + SVG reference pages (tbls; configs in usecases/<name>/.tbls/)
 #
 #   scripts/gen_db_docs.sh          # regenerate docs
 #   scripts/gen_db_docs.sh diff     # exit non-zero if docs are out of date with the live DB
@@ -12,9 +12,13 @@ cd "$(dirname "$0")/.."
 
 set -a; [ -f .env ] && source .env; set +a
 : "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+if [ -n "${USECASE:-}" ]; then PACK="usecases/${USECASE}"; else
+  packs=(usecases/*/usecase.yaml); [ ${#packs[@]} -eq 1 ] || { echo "set USECASE" >&2; exit 2; }
+  PACK="$(dirname "${packs[0]}")"; fi
+ROOT="$PWD"; cd "$PACK"
 HOST="${POSTGRES_HOST:-localhost}"
 PORT="${POSTGRES_PORT:-5433}"
-DB="${POSTGRES_DB:-retail_copilot}"
+DB="${POSTGRES_DB:-insights_copilot}"
 USER_="${POSTGRES_USER:-copilot_admin}"
 
 cmd="${1:-doc}"
@@ -44,5 +48,5 @@ for schema in tenant app; do
 done
 
 if [ "$cmd" = doc ]; then
-  python3 scripts/erd/build_erd.py
+  python3 "$ROOT/scripts/erd/build_erd.py" "$PWD" "$DB"
 fi

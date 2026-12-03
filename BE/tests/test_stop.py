@@ -8,9 +8,9 @@ import time
 
 import pytest
 
-from retail_insights_copilot.chat.context_cache import STOPPED_NOTE, window_entry
-from retail_insights_copilot.chat.service import ChatService, TurnRejected
-from retail_insights_copilot.copilot.orchestrator import TurnResult, finish_partial, stopped_calls
+from insights_copilot.chat.context_cache import STOPPED_NOTE, window_entry
+from insights_copilot.chat.service import ChatService, TurnRejected
+from insights_copilot.copilot.orchestrator import TurnResult, finish_partial, stopped_calls
 
 
 def _partial(citations: list[dict]) -> TurnResult:

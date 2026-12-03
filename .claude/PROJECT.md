@@ -1,17 +1,22 @@
-# Retail Insights Copilot: project brief
+# Insights Copilot: project brief
 
 A short brief for anyone (people or coding agents) starting work on this repo. It covers what the system is,
 how a chat turn flows through it, and the conventions that aren't obvious from the code.
 [README.md](../README.md) has the full detail of each feature; [ROADMAP.md](../ROADMAP.md) has what's planned.
 
 ## What it is
-A persona-aware chat assistant for retail field leaders: store managers and district managers. They ask
-plain-language questions about their stores' operational data (sales, traffic, inventory, labor, plan) and
-their company's SOPs. Answers are grounded and cited, and come with charts and tables. Users can also attach
-their own files for ad-hoc analysis. An admin screen shows usage, costs and an MLflow trace of every turn.
+A use-case-agnostic, persona-aware chat assistant platform. People ask plain-language questions about their part of an
+organisation's operational data and its knowledge documents (procedures, policies). Answers are grounded and cited, and
+come with charts, tables, driver-tree diagnoses, model estimates and generated files. Users can also attach their own
+files. An admin screen shows usage, costs and an MLflow trace of every turn.
 
-The data is a synthetic tenant ("Cascade Ridge Outfitters", Puget Sound district D10, stores S101–S104,
-fiscal 2026) with storylines built in. See [data/data_dictionary.md](../data/data_dictionary.md).
+**Platform vs use-case pack.** The platform (`BE/`, `FE/`, prompt templates, app schema, eval runner) names no domain.
+Everything client-specific (tenant DDL + data, KPIs, knowledge documents, personas, users, driver trees, wording, theme,
+eval set) is a pack in `usecases/<name>/`, selected with `USECASE`; its `usecase.yaml` **binding** maps the generic
+concepts (scope unit, period, knowledge, app-DB columns) onto the tenant's data. See [usecases/README.md](../usecases/README.md).
+
+The reference pack, `usecases/retail/`, is a synthetic retailer ("Cascade Ridge Outfitters", district D10, stores
+S101–S104, fiscal 2026) with storylines built in. See [usecases/retail/data_dictionary.md](../usecases/retail/data_dictionary.md).
 
 ## How a turn flows
 ```
@@ -19,16 +24,16 @@ FE (React 19 + Vite, :5173)
   → API (FastAPI, :8010): POST a turn, stream SSE back
     → Copilot orchestrator (LangGraph, copilot/orchestrator.py): plans, calls specialists as tools
       → A2A specialist agents (LangGraph):
-          data_analyst :9101   sop_advisor :9102   viz_designer :9103   document_analyst :9104
+          data_analyst :9101   knowledge_advisor :9102   viz_designer :9103   document_analyst :9104
           report_builder :9105 (orchestrator tool `create_output`)
           scenario_analyst :9106 (only offered when the persona has an enabled model)
           diagnostic_analyst :9107 (why-questions; only offered when the persona has an enabled driver tree)
         → MCP servers:  tenant_data :8101 (governed KPIs + guarded SQL, Postgres RLS)
-                        sop_knowledge :8102 (pgvector + full-text over SOPs)
+                        knowledge :8102 (pgvector + full-text over the knowledge documents, tenant.kb_*)
                         user_docs :8103 (uploaded files: search, read, DuckDB SQL over sheets)
                         outputs :8104 (documents, decks, spreadsheets, infographics, images)
                         models :8105 (registered predictive models) ──HTTP──► model endpoints (hosted elsewhere;
-                                                                            reference host BE/model_host :8201)
+                                                                            a pack's reference host :8201)
                         diagnostics :8106 (KPI driver trees: the deterministic walk, under RLS)
 ```
 - Infrastructure (docker compose): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow on 127.0.0.1:5050
@@ -44,7 +49,14 @@ FE (React 19 + Vite, :5173)
   `suggestions` (an empty list when follow-ups are skipped) and `done`.
 
 ## Key concepts
-- **Citations.** Ids are `D` for data results, `S` for SOP passages, `U` for uploaded files and `M` for model
+- **Use-case pack.** `insights_copilot/usecase.py` loads the pack (`usecase()`): `.scope` (table, id / name / group
+  columns, words), `.period` (column, calendar, loaded range), `.knowledge`, `.app_columns`, `.tenant`, `.data`, `.ui`,
+  `.describe(text)` (fills `{units}`, `{period}`, `{example:x}` in MCP tool descriptions). A user's data scope travels as
+  generic items `{id, name, group_id, group_name, attrs}` (`user["scope"]`; the agent-facing user carries the ids);
+  `security/scope.py` has `scope_items()` / `all_scope_ids()`. RLS contract: the platform sets `app.allowed_scope`,
+  `app.access_level`, `app.persona`; pack policies use `tenant.allowed_scope()`. The web app reads `GET /api/usecase`
+  (`FE/src/usecase.ts`: `uc`, `w()`, `scopeText()`, `personaTone()`, `money()`).
+- **Citations.** Ids are `D` for data results, `S` for knowledge-document sections (kind `knowledge`, `doc_id`), `U` for uploaded files and `M` for model
   estimates (forecasts, what-ifs; never presented as actuals). The prefixes live in `CITE_PREFIXES` (orchestrator) and
   the FE `Markdown.tsx` regex. Agents running
   in parallel reserve id ranges (D1, D101, …), and `renumber_citations` compacts them at the end of the turn.
@@ -59,8 +71,8 @@ FE (React 19 + Vite, :5173)
   last 5 messages, and assistant entries carry their `sources` (rows capped). A follow-up that those sources
   fully answer is answered without calling agents (the `orchestrator_prior_data` prompt).
 - **Prompts.** All prompts are generic `{{var}}` templates in the MLflow Prompt Registry
-  (`copilot.<name>@production`), with fallbacks in `BE/src/retail_insights_copilot/prompts/templates/`.
-  Domain values come from [data/usecase.yaml](../data/usecase.yaml) and persona seeds. At sign-in they're put
+  (`copilot.<name>@production`), with fallbacks in `BE/src/insights_copilot/prompts/templates/`.
+  Domain values come from the pack's `usecase.yaml` and persona seed. At sign-in they're put
   into a Redis session context and passed to agents as `prompt_vars`.
 - **Answer cache and verified queries.** A repeated first question in the same scope is served from cache.
   Approved, parameterised SQL is reused by the Data Analyst. See the README sections on both.
@@ -68,26 +80,27 @@ FE (React 19 + Vite, :5173)
   outputs MCP server checks it against the conversation (sources by id, numbers the user has seen) and renders
   DOCX / PDF / MD / PPTX / XLSX / CSV / PNG (`outputs/render_*.py`). Material = the user's saved messages + this
   turn's sources staged in Redis (`outputs:turn:{message_id}`). Format guidance = `skill_*` registry prompts read
-  on demand. Brand = `outputs.brand` in usecase.yaml. Files: object store + `app.generated_files`, `/api/outputs`.
+  on demand. Brand = `outputs.brand` in the pack's usecase.yaml. Files: object store + `app.generated_files`, `/api/outputs`.
 - **Predictive models.** Hosted outside the app, registered by admins in `app.models` (endpoint, protocol, input JSON
   Schema, scope input, personas, enabled). `predictive/`: protocol adapters (`ric-model/v1`, `mlflow-invocations`),
-  contract checks (schema validation, user's stores fill/refuse the scope input), repository, `/api/admin/models`.
+  contract checks (schema validation, the user's scope units fill/refuse the scope input), repository, `/api/admin/models`.
   The `models` MCP server reads the registry on every call. Contract: [docs/model-contract.md](../docs/model-contract.md).
-  `BE/model_host/` is a separate reference host (never imports the app; a test enforces it), seeded from
-  `db/app/seed/models.yaml`.
+  A pack may ship a reference host (`usecases/<name>/model_host/`, never imports the app; the pack's test enforces it),
+  seeded from the pack's `seed/models.yaml`.
 - **Settings.** `app.user_preferences` (migrations 001 + 016) via `accounts/preferences.py`; API `GET`/`PUT
   /api/me/settings` (`accounts/settings_router.py`); FE `settings.ts` (store, applies `data-theme/density/font/size`
   on `<html>`) + `components/SettingsPanel.tsx`. Personal settings live on the ACCOUNT row (follow the person into
   every workspace); `focus_scope` (default focus: one item of the data scope) on the WORKSPACE row. Prompts get `{{user_preferences}}` (end of
   `orchestrator.md`); the default focus is applied in code by `with_focus` in the orchestrator (`scope_wide_terms` in
-  usecase.yaml). `fingerprint()` of answer-shaping settings is appended to the answer-cache `scope_key`. Voice
+  the pack's usecase.yaml). `fingerprint()` of answer-shaping settings is appended to the answer-cache `scope_key`. Voice
   endpoints read the voice / language; dark mode is `useDarkMode()` (follows the setting). Saving clears the person's
   session contexts.
 - **Driver trees (diagnostics).** Why-questions go to the Diagnostic Analyst, which walks a governed tree
-  (`data/driver_trees/*.yaml` → `app.driver_trees`, migration 015; schema `diagnostics/tree.py`). The walk is
+  (the pack's `driver_trees/*.yaml` → `app.driver_trees`, migration 015; schema `diagnostics/tree.py`; a source's
+  `period` / `scope` columns default to the binding). The walk is
   deterministic (`diagnostics/engine.py`: LMDI for multiplicative nodes, mix/rate for ratios, segment drills with
-  hotspots, root causes with confidence); the engine only gets a tree and a `run(sql)` callable, so tests run it on
-  DuckDB over the CSVs. The result is one `kind: diagnosis` citation carrying the whole walk in `tree` (drawn by
+  hotspots, root causes with confidence); the engine only gets a tree, a `run(sql)` callable and `Words` (the pack's
+  period / unit names, `diagnostics/repository.usecase_words()`), so tests run it on DuckDB. The result is one `kind: diagnosis` citation carrying the whole walk in `tree` (drawn by
   `FE/src/components/Diagnosis.tsx` + lazy `DriverTreeCanvas.tsx`, React Flow), plus `driver_segments` evidence
   tables. A diagnosis is never a data card or a chart; the Redis window keeps its node table, not the tree.
   Seeded trees follow their file on `make db-app` until an admin edits one (origin `admin`). Admin: Driver trees tab,
@@ -99,7 +112,7 @@ FE (React 19 + Vite, :5173)
   `SpeechFeed` (`FE/src/liveVoice.ts`), which sends each finished sentence back to be read verbatim. Calls are logged
   in `app.voice_sessions`, charged as ledger kind `voice`. Prompt: registry `voice_agent` (reading instructions).
   The Vite proxy needs `ws: true` for it.
-- **Accounts.** Cookie sessions (`accounts/`), profiles (store vs district persona) and daily credits. Usage
+- **Accounts.** Cookie sessions (`accounts/`), profiles (the pack's seeded persona users) and daily credits. Usage
   is priced via `LLM_PRICING`.
 - **Tracing.** One MLflow trace per turn, with explicit spans across the API, agents and MCP servers
   (`observability.py`). Eval runs are logged to their own MLflow experiment.
@@ -107,27 +120,29 @@ FE (React 19 + Vite, :5173)
 ## Repo map (where things live)
 | Path | What |
 |---|---|
-| `BE/src/retail_insights_copilot/api/main.py` | FastAPI app and routes |
+| `BE/src/insights_copilot/api/main.py` | FastAPI app and routes |
 | `.../chat/` | one turn (`service.py`), Postgres repository, Redis context window, answer cache, follow-ups |
 | `.../copilot/orchestrator.py` | orchestrator: tools, prior-data reuse, data cards, citation renumbering |
 | `.../agents/` | A2A specialists, `vizspec.py` (chart validation) |
 | `.../mcp_servers/` | MCP servers; `common.py` has shared helpers (e.g. `result_title`) |
-| `.../prompts/` | registry client, templates, use-case profile, session context |
+| `.../usecase.py` | the use-case pack: profile, binding, words, UI config |
+| `.../prompts/` | registry client, templates, session context |
 | `.../outputs/` | generated files: document model, checks, renderers, repository, `/api/outputs` router |
 | `.../predictive/` | model registry: protocol adapters, contract checks, repository, admin router |
-| `.../diagnostics/` | driver trees: definition schema, the walk, registry, admin router (`data/driver_trees/` holds the trees) |
-| `BE/model_host/` | reference model host (3 models, `ric-model/v1`); stands in for externally hosted models |
+| `.../diagnostics/` | driver trees: definition schema, the walk, registry, admin router (trees live in the pack) |
 | `.../accounts/`, `admin/`, `verified/`, `uploads/`, `security/` | sign-in and credits, governance API, verified SQL, user files, service auth and SQL guard |
 | `.../llm.py`, `observability.py` | LLM client (incl. `repair_tool_names`), tracing |
-| `BE/db/tenant`, `BE/db/app` | SQL migrations (tenant data + RLS; app schema) |
+| `BE/db/tenant`, `BE/db/app` | platform SQL: tenant schema + scope contract + knowledge base; app schema migrations |
+| `usecases/<name>/` | a use-case pack (see usecases/README.md); `usecases/retail/` is the reference pack |
 | `BE/scripts/` | loaders, `run_backend.py`, `register_prompts.py`, `chat_cli.py` |
 | `FE/src/components/` | chat UI: `ChatView`, `MessageItem`, `Chart`, `DataTable`, `Sources`, `CiteChip`, `Outputs` (file cards, library tab), `admin/` (incl. `ModelsTab`) |
-| `eval/` | eval set `golden_set/*.csv` (questions, scenarios, difficulty, users, reference; Very easy rows carry exact outputs, `make eval-check`), `eval_set.py`, `fixtures/`, `run_regression.py`, `judge.py` (`make eval`) |
+| `eval/` | the eval runner: `eval_set.py`, `run_regression.py`, `judge.py` (`make eval`); the set itself is the pack's `eval/golden_set/*.csv` (+ `fixtures/`, `eval_config.yaml` users, `judge_context.md`) |
 
 ## Commands
 ```bash
 make setup && make infra db && make up   # first run; `make help` lists everything
-make status | make stop | make chat Q="..." USER_=laura.mitchell
+make status | make stop | make chat Q="..." USER_=<username>   # defaults: the pack's dev.user / dev.question
+make test             # platform tests + the active pack's tests (no services)
 make prompts          # register prompts (never overwrites UI edits)
 make prompts-update   # repo templates → new MLflow versions where they differ (alias unchanged)
 cd BE && uv run python scripts/register_prompts.py --update --promote   # …and move @production to them
@@ -135,12 +150,14 @@ cd BE && uv run python scripts/register_prompts.py --update --promote --only dia
 make eval ARGS="--conversations CV03,CV13"
 cd FE && npm run build && npm run lint   # tsc + vite build; lint is oxlint (no ESLint config)
 ```
-Seeded users: `daniel.okafor` (store manager, S101), `laura.mitchell` (district manager, S101–S104),
-`platform.admin`.
+Seeded users come from the pack (retail: `daniel.okafor` store manager S101, `laura.mitchell` district manager
+S101–S104, `platform.admin`).
 
 ## Conventions
-- **Generic core.** Never put client, industry or persona text in prompt templates or agent code. Add a
-  template variable and put its value in `usecase.yaml` or the persona seed. Prompt edits in the repo only
+- **Generic core.** Never put client, industry or persona text, tables or columns in platform code, prompt templates
+  or the UI. Read them from the pack (`usecase()`, `uc`); add a binding field or a template variable when something new
+  is needed. `tests/test_usecase_agnostic.py` checks every pack's `leak_terms`; platform tests use the non-retail
+  fixture pack `BE/tests/fixtures/clinics/`. Prompt edits in the repo only
   reach the running app after they're registered and promoted in MLflow.
 - **Presentation belongs to the app.** The model chooses what to chart; the theme (`chartTheme.ts`) and
   `chartLayout.ts` decide colours, sizing and labels. `vizspec.py` strips literal colours.
@@ -156,16 +173,18 @@ Seeded users: `daniel.okafor` (store manager, S101), `laura.mitchell` (district 
   usage cap, not account credit. Running agents keep the old key until the backend restarts.
 - Model ids: use them without a provider prefix (e.g. `openai/gpt-4.1-nano` returns 410).
 - Testing a backend change without touching the running app: start a second API with
-  `uv run python -m uvicorn retail_insights_copilot.api.main:app --port 8019`. It uses the running agents.
-  Changes in agent or MCP code need a backend restart.
+  `uv run python -m uvicorn insights_copilot.api.main:app --port 8019`. It uses the running agents.
+  Changes in agent or MCP code need a backend restart. For a full isolated check, run `scripts/run_backend.py` with
+  every `*_PORT` env var moved (API 8019) against a scratch `POSTGRES_DB`, `REDIS_URL=.../1` and `MLFLOW_TRACKING_URI=`.
 - The FE has no ESLint config; use oxlint (`npm run lint`).
-- Tests: `cd BE && uv run pytest` (outputs renderers and checks, predictive models and contract, and the driver-tree
-  engine on DuckDB run without services).
+- Tests: `make test` (platform `BE/tests` + the pack's `tests/`, no services). Pack tests put the pack on `sys.path`
+  (its `conftest.py`) for its `model_host`.
 - The FE's DataTable owns the `dt-` CSS prefix; the driver-tree diagram uses `dtree-`.
 - `register_prompts.py --update --promote` promotes EVERY template that differs from MLflow, not just the one you
   changed. To publish one prompt, add `--only <name> [<name> ...]`.
 - A `usecase.yaml` change reaches users only after their session context is rebuilt: Admin → flush session
-  contexts (or sign in again).
+  contexts (or sign in again). Agents and MCP servers read the pack at start-up: restart the backend.
+- The model contract id `ric-model/v1` is a protocol name stored in `app.models.protocol`; keep it.
 - Gemini speech models only return WAV / PCM (`response_format: mp3` is a 400).
 - Grok realtime (via the gateway) ignores `create_response: false` and replies after every utterance; the relay
   cancels untagged responses. It also ignores a `response.create` that adds no new conversation item, so each read

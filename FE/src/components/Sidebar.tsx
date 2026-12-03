@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CreditsMeter } from './Credits'
 import type { Conversation, Me } from '../types'
 import { BackIcon, FilesIcon, HelpIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, SidebarIcon } from './Icons'
+import { uc } from '../usecase'
 
 function group(c: Conversation): string {
   const t = new Date(c.last_message_at ?? c.created_at)
@@ -144,7 +145,7 @@ export function Sidebar(props: {
   const listRef = useRef<HTMLDivElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
   const [confirm, setConfirm] = useState<Conversation | null>(null)
-  const isDm = me.access_level === 'DISTRICT'
+  const wide = me.scope.length > 1          // several scope units: the wide-scope colour tone
 
   // Lazy-load older sessions when the bottom of the list scrolls into view
   useEffect(() => {
@@ -189,11 +190,11 @@ export function Sidebar(props: {
       <FilesIcon />
     </button>
   )
-  const avatar = <span className={`account-avatar ${isDm ? 'dm' : 'sm'}`} title={me.display_name}>{initials(me.display_name)}</span>
+  const avatar = <span className={`account-avatar ${wide ? 'wide' : 'narrow'}`} title={me.display_name}>{initials(me.display_name)}</span>
 
   if (props.collapsed) {
     return (
-      <aside className={`sidebar is-collapsed ${isDm ? 'theme-dm' : 'theme-sm'}`}>
+      <aside className={`sidebar is-collapsed ${wide ? 'theme-wide' : 'theme-narrow'}`}>
         <div className="rail">
           {back}
           {toggle}
@@ -212,13 +213,13 @@ export function Sidebar(props: {
 
   let lastGroup = ''
   return (
-    <aside className={`sidebar ${isDm ? 'theme-dm' : 'theme-sm'}`}>
+    <aside className={`sidebar ${wide ? 'theme-wide' : 'theme-narrow'}`}>
       <div className="brand">
         {back}
         <span className="logo">◆</span>
         <div className="brand-text">
-          <div className="brand-name">Retail Insights Copilot</div>
-          <div className="brand-sub">Cascade Ridge Outfitters</div>
+          <div className="brand-name">{uc.app_name}</div>
+          <div className="brand-sub">{uc.organization}</div>
         </div>
         {toggle}
       </div>

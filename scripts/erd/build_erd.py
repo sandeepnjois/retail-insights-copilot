@@ -14,10 +14,12 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+if len(sys.argv) > 1:              # the use-case pack whose docs/db to build (gen_db_docs.sh passes it)
+    ROOT = pathlib.Path(sys.argv[1]).resolve()
 SOURCES = [ROOT / "docs/db/tenant/schema.json", ROOT / "docs/db/app/schema.json"]
 TEMPLATE = pathlib.Path(__file__).with_name("template.html")
 OUT = ROOT / "docs/db/index.html"
-DB_NAME = "retail_copilot"
+DB_NAME = sys.argv[2] if len(sys.argv) > 2 else "insights_copilot"
 PLACEHOLDER = "/*__DATA__*/null"
 
 

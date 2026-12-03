@@ -1,9 +1,18 @@
-# Retail Insights Copilot
+# Insights Copilot
 
-A persona-aware chat assistant for retail field leaders. Store managers and district managers
-ask questions in plain language about their **structured operational data** (sales, traffic,
-inventory, labor, plan) and the **org standards** in their SOPs, and get grounded insights with
-conversation history.
+A use-case-agnostic, persona-aware chat assistant platform. People ask questions in plain language about their part
+of an organisation's **structured operational data** and its **knowledge documents** (standards, procedures,
+policies), and get grounded, cited insights with conversation history.
+
+**One platform, many clients.** The platform (`BE/`, `FE/`, prompt templates, app schema, eval runner) names no
+industry, table or persona. Everything client-specific lives in a **use-case pack** under [usecases/](usecases/)
+(tenant DDL + data, KPI catalog, knowledge documents, personas and users, driver trees, wording, theme, eval set),
+chosen with `USECASE` in `.env`. A pack's `usecase.yaml` *binding* maps the platform's generic concepts (the scope unit
+a user's access is made of, the time period, the knowledge base) onto the client's tables. Moving to a new client means
+writing a new pack, not changing code: see [usecases/README.md](usecases/README.md).
+
+The reference pack, [usecases/retail/](usecases/retail/), is a synthetic retailer; the examples in this README come
+from it.
 
 > **Status: Phase 1 — working chat system.** React chat UI → FastAPI (SSE) → LangGraph Copilot
 > orchestrator → A2A specialist agents → MCP servers → Postgres (row-level security, pgvector), with
@@ -26,7 +35,7 @@ conversation history.
 > extraction from Power BI / Tableau, embedded BI) and an enterprise context engine for decision
 > intelligence. See the [Vision & Roadmap](ROADMAP.md).
 
-## Business Scenario
+## Reference use case (the `retail` pack)
 **Cascade Ridge Outfitters** is a fictional specialty outdoor retailer. The data covers the
 **Puget Sound district (D10)**: 4 stores in FY2026 Q3 (2026-08-02 → 2026-10-31, NRF 4-5-4 weeks 27–39).
 
@@ -49,39 +58,40 @@ These give the assistant something real to find.
 
 ## Repository Layout
 ```
-retail-insights-copilot/
+.
 ├── ROADMAP.md                      # vision, what's shipped, and what's next
-├── data/
-│   ├── data_dictionary.md          # ERD, grains, columns, reconciliation rules, RLS model
-│   ├── structured/                 # silver-layer tables (CSV)
-│   │   ├── dim_store.csv  dim_product.csv  dim_employee.csv
-│   │   ├── fact_store_daily.csv  fact_sales_weekly.csv
-│   │   └── fact_inventory_weekly.csv  fact_sales_plan.csv
-│   ├── security/user_access.csv    # user → store entitlements (RLS)
-│   ├── security/app_roles.csv      # application roles (platform_admin) incl. admin-only users
-│   ├── kpis/kpi_catalog.yaml       # 10 governed KPI definitions with SQL + thresholds
-│   ├── driver_trees/*.yaml         # KPI driver trees: how each KPI is diagnosed (net sales, margin, labor, shrink)
-│   ├── usecase.yaml                # use-case profile: the domain values the generic prompts are filled with
-│   └── sops/
-│       ├── store_manager/          # SOP-SM-001 Inventory & OOS · SOP-SM-002 Labor & Productivity
-│       └── district_manager/       # SOP-DM-001 WBR & Performance · SOP-DM-002 Shrink & Margin
-├── BE/                             # backend (uv project, Python 3.12)
-│   ├── db/tenant/                  # 001 schema · 002 SOP knowledge base (pgvector) · 003 RLS + agent role
-│   ├── db/app/                     # 001-015 migrations + seed/personas.yaml (persona guidance, pinned KPIs),
-│   │                               #   seed/models.yaml (predictive models registered on first load)
-│   ├── model_host/                 # reference model host (ric-model/v1): 3 models, fitted at start; stands in
-│   │                               #   for models hosted elsewhere and never imports the app
-│   ├── scripts/                    # generate/validate data, loaders, run_backend.py, chat_cli.py
-│   └── src/retail_insights_copilot/
-│       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit
+├── usecases/                       # use-case packs: everything client-specific (see usecases/README.md)
+│   └── retail/                     # the reference pack
+│       ├── usecase.yaml            # profile + binding (scope unit, period, knowledge, app-DB columns, tenant load,
+│       │                           #   data guidance), web-app wording and theme, vocabulary, brand, leak_terms
+│       ├── tenant/                 # 001 schema · 002 RLS policies (on tenant.allowed_scope())
+│       ├── data/                   # silver-layer tables (CSV), one per tenant table
+│       ├── data_dictionary.md      # ERD, grains, columns, reconciliation rules, RLS model
+│       ├── knowledge/              # knowledge documents (SOPs here): markdown + front matter
+│       ├── kpis/kpi_catalog.yaml   # governed KPI definitions with SQL + thresholds
+│       ├── driver_trees/*.yaml     # KPI driver trees: how each KPI is diagnosed
+│       ├── seed/                   # personas.yaml (tenant, personas, KPI pins, knowledge grants), models.yaml, demo.py
+│       ├── security/               # user_access.csv (users → scope units), app_roles.csv
+│       ├── model_host/             # reference model host (ric-model/v1); never imports the platform
+│       ├── eval/                   # golden set + fixtures + eval_config.yaml (users) + judge_context.md
+│       ├── scripts/                # data generator and validator
+│       ├── tests/                  # the pack's tests (model host, driver-tree storylines)
+│       └── docs/db/, .tbls/        # schema docs for this deployment
+├── BE/                             # backend: the platform (uv project, Python 3.12)
+│   ├── db/tenant/                  # 000 tenant schema + scope contract · 900 knowledge base (pgvector) + grants
+│   ├── db/app/                     # app schema migrations (001-017)
+│   ├── scripts/                    # loaders (load_tenant_data / load_app_data read the pack), run_backend.py, chat_cli.py
+│   ├── tests/                      # platform tests, incl. a non-retail fixture pack and the use-case-agnostic guard
+│   └── src/insights_copilot/
+│       ├── usecase.py              # the use-case pack: profile, binding, words, UI config
+│       ├── api/main.py             # FastAPI: sessions, history, SSE turns, feedback, audit, GET /api/usecase
 │       ├── chat/                   # service (one turn), repository (Postgres), context_cache (Redis),
 │       │                           #   answer_cache (reuse a first answer for the same question and scope)
 │       ├── copilot/                # orchestrator (LangGraph) + A2A client
-│       ├── agents/                 # A2A specialists: data_analyst, sop_advisor, document_analyst, viz_designer,
+│       ├── agents/                 # A2A specialists: data_analyst, knowledge_advisor, document_analyst, viz_designer,
 │       │                           #   report_builder, scenario_analyst, diagnostic_analyst (LangGraph + MCP)
-│       ├── prompts/                # MLflow prompt registry client, generic templates, use-case profile,
-│       │                           #   session context (Redis)
-│       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), sop_knowledge (hybrid search),
+│       ├── prompts/                # MLflow prompt registry client, generic templates, session context (Redis)
+│       ├── mcp_servers/            # MCP: tenant_data (KPIs + guarded SQL), knowledge (hybrid search),
 │       │                           #      user_docs (the chat's uploaded files: search, read, SQL over sheets),
 │       │                           #      outputs (documents, decks, spreadsheets, infographics, images),
 │       │                           #      models (registered predictive models: forecasts, what-ifs),
@@ -90,16 +100,16 @@ retail-insights-copilot/
 │       │                           #   causes), registry, admin API
 │       ├── predictive/             # model registry: protocol adapters (ric-model/v1, MLflow), contract checks,
 │       │                           #   repository, admin API
-│       ├── security/               # service auth + user scope, SQL guard
+│       ├── security/               # service auth + user scope (scope items), SQL guard
 │       ├── admin/                  # governance API: usage dashboard, chat turns, turn + trace detail
 │       ├── verified/               # verified queries: templates + parameters, candidates, review API, LLM draft
 │       ├── uploads/                # user files: S3 storage, extraction, ingestion, DuckDB tables, REST API
 │       ├── outputs/                # generated files: document model, checks, DOCX/PDF/PPTX/XLSX/CSV/PNG renderers, API
 │       ├── observability.py        # MLflow tracing across API, A2A agents and MCP servers
-│       └── rag/sops.py             # SOP chunking + embedding
-├── FE/                             # React 19 + Vite + TypeScript chat UI
+│       └── rag/knowledge.py        # knowledge-document chunking + embedding
+├── FE/                             # React 19 + Vite + TypeScript chat UI (names, words, theme from GET /api/usecase)
 ├── docs/model-contract.md          # how to serve a model the copilot can call (ric-model/v1)
-├── eval/                           # question set + answer key, regression runner (make eval), LLM judge
+├── eval/                           # regression runner (make eval), LLM judge, eval-set checks; the set is the pack's
 ├── infra/mlflow/                   # MLflow tracking server image (adds the Postgres driver)
 ├── scripts/                        # repo tooling: gen_db_docs.sh, erd/
 └── docker-compose.yml              # Postgres 17 + pgvector, Redis 7, MLflow 3.18, RustFS (S3-compatible)
@@ -108,22 +118,23 @@ retail-insights-copilot/
 ## Quick Start
 Everything is wrapped in the root [Makefile](Makefile) (`make help` lists all targets):
 ```bash
-make setup          # .env from .env.example (fill in secrets + LLM key), uv + npm dependencies
-make infra db       # Postgres + Redis + MLflow, then load tenant data, SOP embeddings, RLS, the app schema,
+make setup          # .env from .env.example (fill in secrets + LLM key; USECASE picks the pack), uv + npm dependencies
+make infra db       # Postgres + Redis + MLflow, then load the pack's tenant data, knowledge embeddings, RLS, the app schema,
                     #   and register the agent prompts in MLflow (make prompts)
 make up             # all backend services + UI  ->  http://localhost:5173   (Ctrl-C stops)
 make set-password U=platform.admin   # seeded users (incl. the admin) need a password to sign in
 make share          # public link for others to try it (Cloudflare tunnel, in tmux); make share-stop
 make status         # containers, service ports, API health
 make stop           # stop app processes        (make infra-down stops the containers)
-make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from the terminal
+make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from the terminal (defaults: the pack's dev.user)
+make test           # platform tests + the pack's tests (no services needed)
 ```
 The same steps without make:
 ```bash
 docker compose up -d --wait                    # Postgres (pgvector) :5433 + Redis :6380 + MLflow :5050 + S3 :9000
 cp .env.example .env                           # fill in passwords + LLM_GATEWAY_API_KEY
 cd BE && uv sync
-uv run python scripts/load_tenant_data.py      # data + SOP embeddings + RLS
+uv run python scripts/load_tenant_data.py      # the pack's data + knowledge embeddings + RLS
 uv run python scripts/load_app_data.py --demo  # app schema, users, KPIs, demo chats
 uv run python scripts/register_prompts.py      # generic agent prompts -> MLflow Prompt Registry
 uv run python scripts/run_backend.py           # MCP x3, A2A agents x4, API :8010 (one command)
@@ -170,8 +181,9 @@ scripts/gen_db_docs.sh        # regenerate after a schema change (uses local tbl
 scripts/gen_db_docs.sh diff   # exit non-zero if docs/db is out of date with the live DB
 ```
 
-- **tenant** ([BE/db/tenant/](BE/db/tenant/)) is disposable. The loader drops and reloads it,
-  including `sop_documents` / `sop_chunks` (SOP sections embedded with pgvector) and the RLS policies.
+- **tenant** is disposable. The loader drops and reloads it: the platform's [BE/db/tenant/](BE/db/tenant/)
+  (schema, scope contract, `kb_documents` / `kb_chunks` knowledge sections embedded with pgvector) around the pack's
+  `tenant/*.sql` (tables and RLS policies) and CSVs.
 - **app** ([BE/db/app/](BE/db/app/)) is durable. Migrations are applied once each (tracked in
   `app.schema_migrations`), and seeds are upserts that keep user customisations. Only
   `--reset --yes` drops it.
@@ -225,7 +237,7 @@ The chat model works like Claude and ChatGPT:
                                 ▼
                      Copilot orchestrator (LangGraph; the LLM decides which agents to use)
                         ├──A2A (SSE)──► Data Analyst :9101 ──MCP──► tenant-data :8101 ──RLS──► tenant.*
-                        ├──A2A (SSE)──► SOP Advisor  :9102 ──MCP──► sop-knowledge :8102 ─► tenant.sop_chunks
+                        ├──A2A (SSE)──► Knowledge Adv. :9102 ──MCP──► knowledge :8102 ─► tenant.kb_chunks
                         ├──A2A (SSE)──► Document Analyst :9104 ─MCP─► user-docs :8103 ─► app.upload_chunks
                         │                 (only when the chat has files)            + DuckDB over Parquet (S3)
                         ├──A2A (SSE)──► Visualization Designer :9103 (writes + validates Vega-Lite specs)
@@ -260,8 +272,8 @@ their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are M
 
 | MCP server | Tools |
 |---|---|
-| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_week` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
-| `sop-knowledge` | `list_sops`, `search_sops` (pgvector cosine + full-text, RRF fused), `get_sop_section` |
+| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_period` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
+| `knowledge` | `list_documents`, `search_knowledge` (pgvector cosine + full-text, RRF fused), `get_section` |
 | `user-docs` | `list_documents`, `search_documents` (hybrid, like SOPs), `read_document` (page / slide range), `query_tables` (DuckDB SQL over spreadsheet sheets) |
 | `models` | `list_models` (the persona's enabled models and their inputs), `describe_model` (model card), `run_model` (inputs checked against the model's schema and the user's stores, then the endpoint is called) |
 
@@ -269,7 +281,7 @@ their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are M
 Visualization Designer agent, which runs in parallel while the answer streams. Its LLM writes a full
 **Vega-Lite v6** spec: it chooses the chart type, encodings, transforms, layers and target rules.
 It then calls `submit_chart`, which validates the spec and returns any errors so the agent can fix them
-and resubmit. The validator ([vizspec.py](BE/src/retail_insights_copilot/agents/vizspec.py)) enforces:
+and resubmit. The validator ([vizspec.py](BE/src/insights_copilot/agents/vizspec.py)) enforces:
 - **Schema:** the Vega-Lite JSON schema, the same version the browser renders.
 - **Grounding:** data by name only (`{"data": {"name": "D1"}}`). Inline `values` and `url` loading
   are rejected, so the model can't type numbers.
@@ -362,10 +374,11 @@ The MCP server resolves the user's stores from `app.user_data_access` itself. Ag
 four checks:
 1. A sqlglot guard: one SELECT, only tenant tables, no `set_config` or `pg_*` functions.
 2. The `copilot_agent_ro` role: SELECT-only and read-only, with a statement timeout.
-3. A READ ONLY transaction with `SET LOCAL app.allowed_stores`.
+3. A READ ONLY transaction with `SET LOCAL app.allowed_scope` (the user's scope unit ids; the pack's policies
+   filter on them with `tenant.allowed_scope()`).
 4. Postgres RLS on every store-scoped table. SOPs are also filtered by persona.
 
-**Conversation continuity** ([BE/src/retail_insights_copilot/chat/context_cache.py](BE/src/retail_insights_copilot/chat/context_cache.py)):
+**Conversation continuity** ([BE/src/insights_copilot/chat/context_cache.py](BE/src/insights_copilot/chat/context_cache.py)):
 - **Source of truth:** Postgres. Redis is a disposable hot window holding the last
   `CHAT_CONTEXT_MESSAGES=5` messages, written through after each message is saved.
 - **Expiry:** a sliding TTL (`CHAT_CONTEXT_TTL_SECONDS=18000`, 5h) is refreshed on every read and
@@ -459,7 +472,7 @@ The ⚙ button in the sidebar opens **Settings**. Changes apply at once and save
 
 - **Whose settings:** a person's settings live on their account, so they follow them into every profile they use;
   the default focus is per role (workspace), because each role has its own data scope. Table `app.user_preferences`
-  (migration 016), code in [accounts/preferences.py](BE/src/retail_insights_copilot/accounts/preferences.py),
+  (migration 016), code in [accounts/preferences.py](BE/src/insights_copilot/accounts/preferences.py),
   API `GET` / `PUT /api/me/settings` (voices, default focus and profile are checked against what the user may pick).
 - **Safe by construction:** settings change how answers are written, never what data a user can see or how sources
   are cited; custom instructions are framed that way in the prompt. Saving drops the person's session contexts, so
@@ -477,9 +490,9 @@ profile and personas. The prompts stay as they are.
 
 ```
  MLflow Prompt Registry                 Use-case profile               Postgres app.*
- copilot.orchestrator@production        data/usecase.yaml              personas: name, description,
+ copilot.orchestrator@production        usecases/<name>/usecase.yaml              personas: name, description,
  copilot.data_analyst@production        org, calendar, data topics,      guidance, knowledge sources
- copilot.sop_advisor ...                sanity ranges, root-cause      user: name, data scope, KPIs
+ copilot.knowledge_advisor ...                sanity ranges, root-cause      user: name, data scope, KPIs
    (edit + version in the MLflow UI)    method, chart conventions,     KPI catalog
         │                               agent cards                          │
         │                                      └──────────┬─────────────────┘
@@ -496,13 +509,13 @@ profile and personas. The prompts stay as they are.
 | `orchestrator` | Copilot (every turn) | `assistant_name`, `organization_*`, `persona_*`, `data_scope`, `kpi_list`, `knowledge_*`, `calendar_notes`, `data_topics`, `routing_guidance`, `answer_guidance` |
 | `orchestrator_files` / `orchestrator_wrap_up` | Copilot (files attached / step limit) | `file_list` / `findings` |
 | `data_analyst` | Data Analyst | `kpi_catalog`, `domain_notes`, `sanity_checks`, `root_cause_method`, `readability_rules`, `calendar_notes`, `preloaded_context` (schema) |
-| `sop_advisor` | SOP Advisor | `knowledge_name`, `knowledge_reference_example`, `domain_notes` |
+| `knowledge_advisor` | Knowledge Advisor (the pack names it, e.g. "SOP Advisor") | `knowledge_name`, `knowledge_reference_example`, `domain_notes` |
 | `document_analyst` | Document Analyst | `domain_notes`, `preloaded_context` (the chat's files) |
 | `viz_designer` | Visualization Designer | `chart_guidance`, `sources` |
 | `follow_ups` / `chat_title` | Ask-next suggestions / chat titles | `persona_name`, `scope_level`, `data_topics`, `out_of_scope_topics`, `files_note` |
 
 Where each variable comes from:
-- **Use-case profile** ([data/usecase.yaml](data/usecase.yaml), or `USECASE_FILE`). `context` values go to
+- **Use-case profile** (the pack's `usecase.yaml`, e.g. [usecases/retail/usecase.yaml](usecases/retail/usecase.yaml)). `context` values go to
   every prompt and `agents.<key>` values go to one agent. `agents.<key>.card` is that agent's A2A card,
   which the orchestrator also reads as the tool description. The file also holds the composer vocabulary.
 - **Persona** (`app.personas`, seeded from `personas.yaml`): `persona_name`, `persona_description`,
@@ -522,7 +535,7 @@ development). `GET /api/admin/prompts` lists the version each prompt is served a
 evaluations by prompt version.
 
 **Resilience.** The repo ships the same generic templates
-([prompts/templates/](BE/src/retail_insights_copilot/prompts/templates)). They are served if MLflow is
+([prompts/templates/](BE/src/insights_copilot/prompts/templates)). They are served if MLflow is
 unreachable or a prompt has not been registered yet, so chat keeps working. The span shows `source: bundled`
 when this happens. A placeholder with no value renders as empty text and is logged once.
 
@@ -602,7 +615,7 @@ file library's **Created** tab.
 ```
 
 - **A document model, not file bytes.** The Report Builder's LLM writes one format-neutral model
-  ([outputs/model.py](BE/src/retail_insights_copilot/outputs/model.py)): sections or slides of blocks (heading,
+  ([outputs/model.py](BE/src/insights_copilot/outputs/model.py)): sections or slides of blocks (heading,
   paragraph, bullets, KPI tiles, table, chart, image, callout). Renderers turn it into files deterministically:
   **DOCX** (python-docx), **PDF** (reportlab), **Markdown**, **PPTX** (python-pptx), **XLSX** (xlsxwriter) and **CSV**,
   and **PNG** infographics (SVG rasterised by vl-convert). The same model can become a DOCX and a PDF.
@@ -623,7 +636,7 @@ file library's **Created** tab.
   `z-image-turbo`; empty turns images off), at most `IMAGES_PER_TURN` per request. Generated images illustrate; they
   never carry data (charts, numbers and infographics are drawn from the data). They are labelled AI-generated.
 - **Brand.** Colours, font, logo and optional PowerPoint / Word templates come from `outputs.brand` in
-  [data/usecase.yaml](data/usecase.yaml), so a client's look applies without code changes.
+  the pack's `usecase.yaml`, so a client's look applies without code changes.
 - **Recorded.** `app.generated_files` keeps each file's owner, chat, message, format, sources, and the document
   model it was rendered from. The tool calls are in the turn's audit and MLflow trace.
 
@@ -651,7 +664,7 @@ speaks a registered API contract.
   kind, version, input JSON Schema, model card with training data, fit metrics and limitations), answers `/health` and
   runs `/predict`. MLflow / Databricks serving endpoints (`/invocations`) work too, with the inputs entered by hand.
   The contract is in [docs/model-contract.md](docs/model-contract.md); other platforms are one adapter in
-  [predictive/clients.py](BE/src/retail_insights_copilot/predictive/clients.py).
+  [predictive/clients.py](BE/src/insights_copilot/predictive/clients.py).
 - **Admins decide who gets what.** The **Models** tab lists every model with its endpoint, personas, health, runs and
   👍/👎. Admins register a model (paste a model's URL or a host's `/models` catalog, pick, grant personas), edit its
   description and examples (the agent reads them to choose a model), grant or revoke personas (none = nobody), switch
@@ -670,7 +683,7 @@ speaks a registered API contract.
 - **Audited.** Each run is a `run_model` row in `app.tool_calls` (inputs, duration, errors) and an `mcp.run_model`
   span in the turn's MLflow trace (endpoint, version, request id); `app.v_model_usage` rolls them up per model.
 
-**The three models today** (served by the reference host [BE/model_host](BE/model_host), fitted from the data when
+**The three models today** (served by the retail pack's reference host [usecases/retail/model_host](usecases/retail/model_host), fitted from the data when
 it starts; `make up` starts it on :8201, and `db/app/seed/models.yaml` registers them for both personas):
 
 | Model | Kind | Method | Answers |
@@ -690,7 +703,7 @@ baseline, asks for more evidence where the walk points, and explains the result.
 
 ```
  admin (Driver trees tab) ──► app.driver_trees registry: definition (YAML), version, personas, enabled
-                                 ▲ seeded from data/driver_trees/*.yaml          │ read on every call
+                                 ▲ seeded from the pack's driver_trees/*.yaml          │ read on every call
  orchestrator ──ask_diagnostic_analyst (offered only if the persona has an enabled tree)──► Diagnostic Analyst :9107
                                                   │ list_driver_trees (preloaded: the trees, their nodes, guidance)
                                                   │ diagnose(tree, focus weeks, baseline, stores, start node)
@@ -701,8 +714,8 @@ baseline, asks for more evidence where the walk points, and explains the result.
    ◄── walk: root causes with their path, share of the change, hotspot, confidence; cited [D#], drawn as a tree ──┘
 ```
 
-**What a tree holds** ([data/driver_trees](data/driver_trees), schema in
-[diagnostics/tree.py](BE/src/retail_insights_copilot/diagnostics/tree.py)):
+**What a tree holds** ([usecases/retail/driver_trees](usecases/retail/driver_trees), schema in
+[diagnostics/tree.py](BE/src/insights_copilot/diagnostics/tree.py)):
 - **Sources**: a `FROM` clause, the week and store columns, and the dimensions to slice by (category, vendor,
   product, weekday/weekend, store, promotion, ...).
 - **Nodes**: a governed measure (`sum`, or `num / den` as a ratio of sums), unit, direction, KPI code, materiality
@@ -714,7 +727,7 @@ baseline, asks for more evidence where the walk points, and explains the result.
 - **Policy**: when to follow a branch (share of the parent's change, default 25%), how many branches, how deep, and
   what share makes a segment a hotspot (50%).
 
-**How the walk works** ([diagnostics/engine.py](BE/src/retail_insights_copilot/diagnostics/engine.py)):
+**How the walk works** ([diagnostics/engine.py](BE/src/insights_copilot/diagnostics/engine.py)):
 - **Baselines**: the previous weeks of equal length, the rest of the data, explicit weeks, or peer stores over the
   same weeks. Sums are scaled to the focus period's size so different lengths compare fairly. Every diagnosis also
   reports the KPI against the other baselines and the plan, so "down vs plan but flat vs last month" is visible.
@@ -764,7 +777,7 @@ Signing in as an admin (`make set-password U=platform.admin` first) opens the go
 Usage, Agent traces, Verified queries (see [below](#verified-queries-known-good-sql)), Models (the predictive model
 registry, see [What-if simulation & forecasting](#what-if-simulation--forecasting)) and Users (accounts, today's credits, add
 user, reset password, per-user allowance). Admin access is an
-application *role* (`app.user_roles`, seeded from `data/security/app_roles.csv`), not a persona: an admin
+application *role* (`app.user_roles`, seeded from the pack's `security/app_roles.csv`), not a persona: an admin
 has no data scope and no chats. Every `/api/admin/*` route checks the `platform_admin` role.
 
 **Usage** (Postgres, `app.v_chat_turns`: one row per assistant reply and the question it answers):
@@ -785,7 +798,7 @@ or turns rated 👎. Opening a turn shows:
 There are links to the trace and to the whole conversation in the MLflow UI. Deep links work, e.g.
 `#/admin/traces/<assistant message id>`.
 
-### How tracing works ([observability.py](BE/src/retail_insights_copilot/observability.py))
+### How tracing works ([observability.py](BE/src/insights_copilot/observability.py))
 ```
 chat_turn                              [API]   question in; answer, sources, charts out
 ├─ Copilot · LLM                               messages, tool calls, tokens
@@ -796,7 +809,7 @@ chat_turn                              [API]   question in; answer, sources, cha
 │       │   └─ mcp.run_sql             [MCP]   traceparent in the MCP request `_meta`; resolved store
 │       │                                      scope, full result, SQL
 │       └─ Data Analyst · LLM
-├─ ask_sop_advisor → SOP Advisor → LLM, search_sops → mcp.search_sops, …
+├─ ask_knowledge_advisor → Knowledge Advisor → LLM, search_knowledge → mcp.search_knowledge, …
 ├─ ask_viz_designer → Visualization Designer → LLM, submit_chart (validation verdict)
 └─ Copilot · LLM                               the final answer
 ```
@@ -914,7 +927,7 @@ Agent traces tags those turns **⚡ answer cache**. `chat_cli.py --cache use|ref
 
 `make eval` runs the regression suite: 298 questions in 140 multi-turn conversations across 45 scenarios (data,
 SOPs, diagnoses, forecasts and what-ifs, generated files, uploads, security, robustness), asked as the three users
-and rated Very easy to Very difficult. The set is a folder of CSVs, [eval/golden_set/](eval/golden_set/)
+and rated Very easy to Very difficult. The set is a folder of CSVs in the pack, [usecases/retail/eval/golden_set/](usecases/retail/eval/golden_set/)
 (questions, scenarios, difficulty levels, users, reference); its Very easy rows carry the exact expected answer, re-checked against the data by `make eval-check`. Each answer is
 graded against the set and the run is logged to MLflow with three headline
 metrics: `accuracy` (0-100), `latency_p50_s` and `cost_per_question_usd`. Each run gets its own MLflow

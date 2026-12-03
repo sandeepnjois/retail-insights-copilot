@@ -1,0 +1,415 @@
+# Use-case profile of the `retail` pack: the domain-specific values the generic platform is filled with.
+#
+# The platform (BE/, FE/, prompts) names no domain. Everything it needs to know about this client lives in this pack
+# (usecases/retail/): this profile, the tenant DDL and data, KPI catalog, knowledge documents, personas, driver trees,
+# predictive-model seed and eval set. Point the platform at another pack with USECASE=<name>. See usecases/README.md.
+#
+# How a value reaches a prompt:
+#   sign-in -> POST /api/session builds the session context = this profile + the user's persona,
+#              data scope, KPIs and knowledge sources (from Postgres) -> Redis, with a TTL
+#   each turn -> the orchestrator reads it from Redis and passes it to every agent as prompt variables
+#
+#   `context` keys       -> variables available to every prompt (the binding's words are added as scope_unit,
+#                           scope_unit_singular, scope_group, period_name, period_names)
+#   `agents.<key>` keys  -> variables for that agent's prompt only (`orchestrator` = the copilot itself);
+#                           `card` is the agent's A2A card (name, description, skills), which the
+#                           orchestrator also sees as the tool description
+# Values may be multi-line. An omitted value renders as empty text.
+
+context:
+  assistant_name: Retail Insights Copilot
+  # organization_name comes from app.tenants.tenant_name; set it here to override
+  organization_description: a specialty outdoor retailer
+  domain_description: retail store operations
+  data_period: FY2026 Q3, fiscal weeks 27-39 (2026-08-02 to 2026-10-31)
+  calendar_notes: >-
+    NRF 4-5-4 fiscal calendar; weeks run Sunday-Saturday. "Last quarter", "this quarter", "Q3" and
+    "the quarter" all mean FY2026 Q3. Months are fiscal months: August = fiscal weeks 27-30,
+    September = weeks 31-35 (5 weeks, 2026-08-30 to 2026-10-03), October = weeks 36-39.
+  data_topics: >-
+    sales vs plan, traffic, conversion, ATV/UPT, inventory and out-of-stocks, labor, margin, shrink, employees
+  out_of_scope_topics: >-
+    other districts, competitors, periods outside that data (forecasts and what-if scenarios only through the
+    approved predictive models)
+  # Words that make a question about the whole data access rather than one unit (Settings > default focus is not
+  # applied to such questions); any id, name or attribute of the user's own scope counts as naming it too.
+  scope_wide_terms: district, all stores, every store, each store, all my stores, by store, across stores, stores, compare, comparison, versus, vs, region
+  knowledge_name: standard operating procedures (SOPs)
+  knowledge_short: SOP
+  knowledge_reference_example: SOP-SM-001 Section 5.4
+
+# How a user's data access is described in prompts ({{data_scope}}). Fields: id, name, group_id, group_name and the
+# attribute columns of the user's first scope unit, ids (comma list), count, and the words unit / units / group.
+scope_labels:
+  single: "{id} {name}"
+  multiple: "the {group_name} {group} ({group_id}: {ids})"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Binding: how the platform's generic concepts map onto this tenant's data. Identifiers are plain column / table names
+# in the tenant schema.
+# ---------------------------------------------------------------------------------------------------------------------
+binding:
+  # The unit a user's data access is made of. app.user_data_access holds one row per unit a user may see; the tenant
+  # RLS policies (tenant/002_rls.sql) filter `id` against tenant.allowed_scope(), which the platform sets per query.
+  scope:
+    table: dim_store
+    id: store_id
+    name: store_name
+    group_id: district_id
+    group_name: district_name
+    attributes: [store_format, city]
+    words: {unit: store, units: stores, group: district}
+
+  # The numbered time grain: KPIs by period, driver trees and verified queries count in it.
+  period:
+    column: fiscal_week
+    name: fiscal week
+    names: fiscal weeks
+    calendar: {start: 2026-02-01, days: 7, max: 53}     # period 1 starts on `start`
+    data: {first: 27, last: 39}                          # periods loaded
+
+  # The app schema's (BE/db/app) names for its scope columns: user_data_access / kpi_thresholds hold store ids
+  app_db: {scope_column: store_id, group_column: district_id, knowledge_refs_column: sop_refs}
+
+  knowledge:
+    folder: knowledge
+    pattern: "SOP-*.md"
+    reference_regex: "SOP-[A-Z]{2}-\\d{3}"                # how answers name a document (shown as a reference)
+
+  # Tenant load (BE/scripts/load_tenant_data.py): DDL in order, CSVs from `data`, then the checks below.
+  tenant:
+    ddl: [tenant/001_schema.sql, tenant/002_rls.sql]
+    data: data
+    tables: [dim_store, dim_employee, dim_product, fact_sales_plan, fact_store_daily, fact_sales_weekly,
+             fact_inventory_weekly]                      # load order (FKs); circular FKs are DEFERRABLE
+    checks:                                              # each must return 0
+      "daily vs weekly net sales, per store-week (cents off)": >-
+        SELECT COALESCE(SUM(ABS(d.ns - w.ns)) * 100, 0) FROM
+          (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM tenant.fact_store_daily GROUP BY 1, 2) d
+          FULL JOIN (SELECT store_id, fiscal_week, SUM(net_sales) ns FROM tenant.fact_sales_weekly GROUP BY 1, 2) w
+          USING (store_id, fiscal_week)
+      "daily vs weekly units": >-
+        SELECT (SELECT SUM(units_sold) FROM tenant.fact_store_daily) - (SELECT SUM(units_sold) FROM tenant.fact_sales_weekly)
+      "sales vs inventory units_sold mismatches": >-
+        SELECT COUNT(*) FROM tenant.fact_sales_weekly s JOIN tenant.fact_inventory_weekly i USING (store_id, sku, fiscal_week)
+        WHERE s.units_sold <> i.units_sold
+      "inventory continuity breaks (end wk n <> begin wk n+1)": >-
+        SELECT COUNT(*) FROM tenant.fact_inventory_weekly a JOIN tenant.fact_inventory_weekly b
+          ON b.store_id = a.store_id AND b.sku = a.sku AND b.fiscal_week = a.fiscal_week + 1
+        WHERE a.end_on_hand_units <> b.begin_on_hand_units
+      "net sales identity breaks (gross - disc - returns)": >-
+        SELECT COUNT(*) FROM tenant.fact_sales_weekly WHERE gross_sales - discount_amount - return_amount <> net_sales
+      "actual weeks without a plan row": >-
+        SELECT COUNT(*) FROM (SELECT DISTINCT store_id, fiscal_week FROM tenant.fact_store_daily) a
+        WHERE NOT EXISTS (SELECT 1 FROM tenant.fact_sales_plan p WHERE p.store_id = a.store_id AND p.fiscal_week = a.fiscal_week)
+    # Run as the agent role with the scope set: `scope` = unit ids, `expect` = the single value the query returns
+    rls_checks:
+      - {name: "no scope set -> no rows", scope: "", level: "", persona: "",
+         sql: "SELECT COUNT(DISTINCT store_id) FROM tenant.fact_store_daily", expect: 0}
+      - {name: "S101 manager sees only S101", scope: "S101", level: STORE, persona: store_manager,
+         sql: "SELECT string_agg(DISTINCT store_id, ',') FROM tenant.fact_sales_weekly", expect: "S101"}
+      - {name: "district manager sees 4 stores", scope: "S101,S102,S103,S104", level: DISTRICT, persona: district_manager,
+         sql: "SELECT COUNT(DISTINCT store_id) FROM tenant.dim_store", expect: 4}
+      - {name: "store manager can't see district staff", scope: "S101", level: STORE, persona: store_manager,
+         sql: "SELECT COUNT(*) FROM tenant.dim_employee WHERE store_id IS NULL", expect: 0}
+      - {name: "products visible to everyone", scope: "S101", level: STORE, persona: store_manager,
+         sql: "SELECT COUNT(*) FROM tenant.dim_product", expect: 40}
+
+  # What the data tools tell the agents about this tenant's data (get_data_catalog, the MCP server's instructions)
+  data:
+    instructions: >-
+      Read-only access to Cascade Ridge Outfitters' retail operational data (sales, traffic, inventory, labor, plan,
+      employees) for the stores the caller may see.
+    data_period:
+      fiscal_year: 2026
+      quarter: 3
+      fiscal_weeks: "27-39"
+      start_date: "2026-08-02"
+      end_date: "2026-10-31"
+      calendar: "NRF 4-5-4; weeks run Sunday-Saturday. August = wk 27-30, September = wk 31-35, October = wk 36-39."
+    guidance:
+      - "GRAIN: fact_store_daily = 1 row per store per day (store totals). fact_sales_weekly and fact_inventory_weekly =
+        1 row per store per SKU per week (40 SKUs). fact_sales_plan = 1 row per store per week."
+      - "FAN-OUT TRAP: never join fact_sales_weekly / fact_inventory_weekly directly to fact_sales_plan (the plan would
+        be summed 40 times). Aggregate actuals to (store_id, fiscal_week) in a CTE first, or use fact_store_daily for
+        store totals."
+      - "Months are fiscal (4-5-4): August = fiscal_week 27-30, September = 31-35, October = 36-39. Filter by
+        fiscal_week (or fact_store_daily.fiscal_month), never by calendar dates."
+      - "Ratios must be ratio-of-sums, e.g. SUM(transaction_count)::numeric / SUM(foot_traffic)."
+      - "Out-of-stock rate = SUM(days_out_of_stock) / (COUNT(*) * 7) on fact_inventory_weekly."
+    # Examples in tool descriptions (keep them real for this tenant)
+    examples:
+      kpi_code: '"SM_01" (Net Sales vs Plan) or "DM_03" (Shrink % of Sales)'
+      result_title: "'Weekly units sold and returned, SKU FW-1001 (weeks 27-39)'"
+      data_request: "'weekly net sales vs plan for S101 in September'"
+      verified_parameters: '{"store_id": "S103", "first_week": 31, "last_week": 35}'
+      verified_title: "'Weekly net sales vs plan, S103 (September)'"
+      chart_request: "'Weekly % of plan for S101 vs the 100% plan line, to show the late-August dip'"
+      scope_id: "S101"
+      model_title: '"Weekday labor hours -10% at S101"'
+
+agents:
+  orchestrator:
+    routing_guidance: >-
+      For "why" questions about a KPI a driver tree covers (sales, conversion, ATV, out-of-stocks, margin, labor cost,
+      SPLH, shrink), ask the Diagnostic Analyst, with the period in the user's words and no comparison unless the user
+      named one. Only for "why" questions no driver tree covers, ask the Data Analyst for a driver breakdown: traffic,
+      conversion, ATV, out-of-stock rate by category, and sales by category.
+    answer_guidance: |-
+      Name products by product name first, with the SKU in a table column or in parentheses. Example of a good
+      narrative for a top/bottom list: "Here are the top and bottom 3 SKUs at S101 for September: **hiking socks**
+      led with **2,017 units**, about 2x the next SKU, while the slowest movers were big-ticket items under 40 units."
+
+  data_analyst:
+    card:
+      name: Data Analyst
+      description: >-
+        Answers retail performance questions with governed KPIs and SQL over the tenant database (sales, plan,
+        traffic, conversion, inventory, out-of-stocks, labor, margin, shrink, employees). Results are
+        restricted to the requesting user's stores.
+      skills:
+        - id: kpi_analysis
+          name: KPI analysis
+          description: Compute governed KPIs against target with GREEN/AMBER/RED status, by store and period.
+          tags: [kpi, scorecard, plan]
+          examples: ["How did S101 do against plan in Q3?"]
+        - id: ad_hoc_sql
+          name: Ad-hoc data analysis
+          description: >-
+            Write and run read-only SQL to break results down by week, category, product, or driver (traffic,
+            conversion, basket).
+          tags: [sql, analysis, drivers]
+          examples: ["Which categories drove the footwear miss in weeks 30-32?"]
+    domain_notes: |-
+      - Foot traffic is not a KPI: get it from fact_store_daily.foot_traffic with run_sql.
+      - Months are FISCAL months (4-5-4), never calendar dates. For "September" filter fiscal_week BETWEEN 31 AND 35
+        (daily tables also have fiscal_month = 'September'). Never derive months from week_start_date / business_date.
+      - SKU-level weekly tables must be aggregated to store-week before joining the weekly plan.
+    sanity_checks: >-
+      Store sales vs plan is normally 80-120%, conversion 15-35%, and a weekly share of plan is never ~2%.
+    root_cause_method: >-
+      Compare the period in question with the rest of the quarter (the baseline) across: foot traffic,
+      conversion (SM_02), ATV (SM_03), out-of-stock rate (SM_04) overall and by category, and net sales by category.
+    readability_rules: >-
+      When listing products/SKUs, always join dim_product and return product_name (and category) with the sku.
+      Same for stores: include store_name.
+
+  knowledge_advisor:
+    card:
+      name: SOP Advisor
+      description: >-
+        Answers questions about the organisation's standard operating procedures: org standards, KPI thresholds,
+        required actions, escalation tiers and authority limits, with section citations.
+      skills:
+        - id: sop_lookup
+          name: SOP guidance
+          description: Find and quote the SOP sections that govern a situation, and the actions they require.
+          tags: [sop, policy, standards, escalation]
+          examples:
+            - What does the SOP say to do when a vendor delay causes stock-outs?
+            - When does shrink trigger a loss-prevention audit?
+
+  document_analyst:
+    card:
+      name: Document Analyst
+      description: >-
+        Answers questions from files the user uploaded to this chat (PDF, PowerPoint, Word, Excel, CSV, Markdown,
+        text): finds and quotes passages with page/slide citations, and runs SQL over spreadsheet data for
+        ad-hoc analysis.
+      skills:
+        - id: document_qa
+          name: Document Q&A
+          description: Find, quote and summarise what the user's uploaded documents and slides say, with page / slide citations.
+          tags: [documents, pdf, slides, summary]
+          examples:
+            - Summarise the vendor review deck I uploaded.
+            - What does the attached report say about markdown timing?
+        - id: spreadsheet_analysis
+          name: Spreadsheet analysis
+          description: "Ad-hoc analysis of uploaded spreadsheets and CSVs with SQL: totals, breakdowns, trends, rankings, comparisons."
+          tags: [excel, csv, sql, analysis]
+          examples: ["Which vendors in my spreadsheet had the lowest fill rate?"]
+
+  viz_designer:
+    card:
+      name: Visualization Designer
+      description: >-
+        Designs charts for analytical answers: writes validated Vega-Lite specs over the turn's data sources
+        (trends, comparisons, rankings, targets), grounded by referencing data by name.
+      skills:
+        - id: chart_design
+          name: Chart design
+          description: Turn tabular results into the most suitable chart (Vega-Lite spec), with targets, tooltips and clear titles.
+          tags: [chart, visualization, vega-lite]
+          examples: ["Show net sales vs plan by week for each store with the plan line"]
+    chart_guidance: |-
+      - Weekly trends: x = fiscal_week as ordinal.
+      - KPI results: `value` is usually % of plan; plot it, not plan $ next to it.
+      - Standards to draw as rules: 100% of plan; shrink green <= 1.5, red > 2.0.
+      - Forecasts (columns type actual/forecast, lower, upper): one line per series over fiscal_week, actuals solid and
+        forecast dashed (strokeDash by type), the lower-upper range as a light area band behind the forecast.
+      - What-if scenarios (columns metric, baseline, scenario, change_pct): metrics have different units, so never put
+        baseline and scenario values of different metrics on one axis; chart change_pct by metric as bars (with
+        a zero rule), or baseline vs scenario for one metric only.
+
+  scenario_analyst:
+    card:
+      name: Scenario Analyst
+      description: >-
+        Answers forecast and what-if questions (future sales, changes to labor hours, in-stock targets) by running
+        the organisation's approved predictive models for the user's stores, and reports the estimate with its
+        range, the baseline it is compared with, and the model's assumptions.
+      skills:
+        - id: forecast
+          name: Forecasts
+          description: Forecast a measure for the coming weeks with prediction intervals, from an approved model.
+          tags: [forecast, predictive]
+          examples: ["What will sales look like over the next 4 weeks?"]
+        - id: what_if
+          name: What-if scenarios
+          description: >-
+            Simulate a change to an operating lever (labor hours, out-of-stock rate, ...) and estimate its effect
+            on cost, conversion and sales compared with a baseline of actual weeks.
+          tags: [what-if, scenario, simulation]
+          examples: ["What if we cut weekday labor hours by 10%?", "If out-of-stocks drop to 3%, what does conversion do?"]
+    scenario_guidance: >-
+      "Next month" is the next fiscal month after the data (4 or 5 weeks); "next quarter" is 13 weeks. "Last month"
+      or "recent weeks" as a baseline means the latest fiscal weeks of data.
+
+  diagnostic_analyst:
+    card:
+      name: Diagnostic Analyst
+      description: >-
+        Explains why a KPI moved (sales, conversion, basket, out-of-stocks, margin, labor cost, productivity, shrink)
+        by walking the organisation's KPI driver trees: how the KPI breaks down, which drivers explain the change,
+        where in the business the move sits (category, vendor, product, day, store), and how confident the diagnosis
+        is. Restricted to the requesting user's stores.
+      skills:
+        - id: root_cause
+          name: Root-cause diagnosis
+          description: >-
+            Walk the governed driver tree for a KPI over a period against a baseline (earlier weeks, the rest of the
+            quarter, peer stores) and report the path to the root causes with each driver's share of the change.
+          tags: [why, root cause, drivers, diagnosis, variance]
+          examples:
+            - Why were sales down in weeks 29 to 32?
+            - Why is S103's labor cost so high in weeks 27 to 33?
+            - What drove the margin drop at S101 in weeks 33 to 36?
+        - id: drill_down
+          name: Drill-down evidence
+          description: Break a driver's change down by category, vendor, product, day or store, and show it week by week.
+          tags: [drill-down, segment, trend]
+          examples: ["Which products carry the footwear stock-out?"]
+    diagnostic_guidance: >-
+      "Why did we miss plan" is diagnosed against the tree's default baseline; also report the % of plan the diagnosis
+      returns, and say when the drivers held steady and the plan stepped up. For a district question about one store
+      ("why is S104 behind?"), use peers (the other stores) as the baseline. For promotional weeks, compare with the
+      previous weeks so the promotion's effect shows.
+
+  voice_agent:
+    voice_guidance: |-
+      - Pronunciation: store codes letter by letter ("S101" is "S one-oh-one"), "FY2026" is "fiscal twenty
+        twenty-six", "Q3" is "Q three", "SKU" is "skew".
+
+  report_builder:
+    card:
+      name: Report Builder
+      description: >-
+        Turns the conversation into files: documents (DOCX, PDF, Markdown), slide decks (PPTX), spreadsheets
+        (XLSX, CSV), infographics and generated images, built from the answers and data the user has seen.
+      skills:
+        - id: documents
+          name: Reports and summaries
+          description: Write the conversation up as a report, brief or summary in DOCX, PDF or Markdown.
+          tags: [report, summary, pdf, word]
+          examples: ["Summarise this chat as a PDF for my district manager"]
+        - id: decks
+          name: Slide decks
+          description: Build a branded PowerPoint deck with native charts and speaker notes.
+          tags: [deck, slides, powerpoint]
+          examples: ["Make a 5-slide deck of this for the weekly business review"]
+        - id: data_exports
+          name: Data exports
+          description: Export results as a formatted Excel workbook or CSV files.
+          tags: [excel, csv, export]
+          examples: ["Export that table to Excel"]
+        - id: visuals
+          name: Infographics and images
+          description: Create a one-page infographic from the data, or an AI illustration for a document or deck.
+          tags: [infographic, image]
+          examples: ["Make an infographic of Q3 for the break room"]
+    output_guidance: |-
+      - Weekly business review decks: result vs plan first, then drivers, then actions. Use fiscal weeks and months
+        as the conversation states them.
+      - Name stores by name with the store id in parentheses on first mention.
+
+# How generated files look (outputs/brand.py). Colours are hex; logo / templates are optional paths in the repo.
+outputs:
+  brand:
+    name: Cascade Ridge Outfitters
+    primary: "#1f3a5f"
+    accent: "#257de0"
+    # logo: data/brand/logo.png
+    # pptx_template: data/brand/template.pptx     # slide size and masters from the client's template
+    # docx_template: data/brand/template.docx
+
+# Inline completion in the composer: domain terms, plus values read live from the tenant (`sources`) and the user's own
+# KPIs, scope units, knowledge documents and files.
+vocabulary:
+  sources:
+    - table: dim_product
+      kind: product
+      columns: {category: 7, subcategory: 5, product_name: 5, brand: 4, vendor_name: 4}     # column: weight
+  metrics: [
+    "net sales", "sales vs plan", "percent of plan", "conversion rate", "foot traffic", "transactions",
+    "average transaction value", "units per transaction", "out-of-stock rate", "in-stock", "inventory",
+    "on-hand units", "weeks of supply", "replenishment", "sales per labor hour", "labor hours", "labor cost",
+    "overtime", "scheduling", "gross margin", "markdown", "discount rate", "price match", "service recovery",
+    "shrink", "loss prevention", "high-theft", "employee turnover", "headcount", "open positions",
+    "fiscal week", "fiscal month", "last quarter", "this quarter", "week over week", "versus plan",
+    "root cause", "year to date", "district average", "benchmark", "escalation", "corrective action",
+    "forecast", "what if", "scenario", "next week", "next month", "next quarter", "labor hours",
+    "driver tree", "root cause", "why did", "what drove"]
+  words: [
+    "compare", "comparison", "performance", "performing", "trend", "breakdown", "by category", "by week",
+    "by store", "which", "worst", "best", "highest", "lowest", "biggest", "drivers", "driven", "explain",
+    "summarise", "summarize", "summary", "recommend", "recommendations", "actions", "should", "required",
+    "requirement", "standard", "threshold", "target", "attention", "improve", "improvement", "impact",
+    "happened", "category", "categories", "products", "product", "vendor", "vendors", "September", "October",
+    "August", "quarter", "attached", "spreadsheet", "document", "presentation", "report"]
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Web app (GET /api/usecase): product name, wording and theme. `{scope}` in welcome is the user's data scope.
+# ---------------------------------------------------------------------------------------------------------------------
+ui:
+  app_name: Retail Insights Copilot
+  organization: Cascade Ridge Outfitters
+  period_label: FY26 Q3                       # the period KPI tiles on the welcome screen cover
+  composer_placeholder: Ask about sales, stock, labor, the SOPs, or attach files…
+  disclaimer: Answers are generated from your stores' data, SOPs and the files you attach. Check the sources.
+  welcome: "Ask about {scope}: performance, drivers, and what the SOPs require. Answers cite the exact tables and SOP
+    sections they come from."
+  picker_note: Each role sees its own stores' data and SOPs.
+  signup_note: "After signing up you can try any role: store and district manager views."
+  # Column-name parts the tables show in capitals (on top of the platform's own: id, kpi, pct, ...)
+  acronyms: [sku, oos, atv, upt, splh, sop, nps]
+  currency: USD                               # ISO code (web app number formatting)
+  currency_symbol: "$"                        # in generated text (driver-tree paths, tables)
+  theme:
+    accent: "#1f5f4a"                         # brand colour (light mode)
+    accent_dark: "#5fb894"
+
+# Local development defaults (make chat, scripts/chat_cli.py)
+dev:
+  user: daniel.okafor
+  question: How did my store do against plan last quarter?
+
+# Read-aloud rewrites (regex -> spoken form), applied after markdown is stripped
+speech:
+  - {pattern: "\\bSOP-([A-Z]{2})-0*(\\d+)", say: "S O P \\1 \\2"}     # "SOP-SM-001" -> "S O P SM 1"
+
+# Words of this pack that must never appear in platform code (BE/tests/test_usecase_agnostic.py checks BE/src, FE/src
+# and the prompt templates). Case-insensitive, whole words.
+leak_terms: [retail, store, stores, district, districts, sku, skus, fiscal, sop, sops, cascade, outfitters,
+             S101, S102, S103, S104, D10, dim_store, dim_product, fact_store_daily, foot_traffic, store_id, district_id,
+             daniel, laura, priya]

@@ -105,6 +105,9 @@ export interface Upload {
   conversations?: { conversation_id: string; title: string | null; attached_at: string }[]
 }
 
+/** A chat model the user can pick for a message (GET /api/me/models); `default` is LLM_MODEL_ID. */
+export interface ChatModel { id: string; label: string; group: string; default: boolean }
+
 export interface Message {
   message_id: string
   parent_message_id: string | null

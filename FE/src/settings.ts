@@ -10,6 +10,8 @@ import { useEffect, useState } from 'react'
  * The last settings are kept in localStorage too, so the theme is right before the first request returns.
  */
 
+import type { ChatModel } from './types'
+
 export type Theme = 'system' | 'light' | 'dark'
 export interface Settings {
   theme: Theme
@@ -26,6 +28,7 @@ export interface Settings {
   auto_read_aloud: boolean
   live_voice: string | null
   default_profile: string | null
+  chat_model: string | null           // the model that answers (null = the default model)
   focus_scope: string | null          // one item of the user's data scope (the default focus)
 }
 export interface SettingsOptions {
@@ -35,12 +38,13 @@ export interface SettingsOptions {
   scope_unit: string                   // the use case's word for the items of a data scope
   scope_items: { id: string; name: string }[]
   profiles: { profile: string; display_name: string; persona_name: string }[]
+  chat_models: ChatModel[]; default_chat_model: string   // models the person can answer with (default first)
 }
 
 export const DEFAULTS: Settings = {
   theme: 'system', density: 'comfortable', font_family: 'default', font_size: 'medium', response_style: 'balanced',
   number_format: 'full', custom_instructions: '', show_sql: false, stt_language: 'auto', tts_voice: null, tts_speed: 1,
-  auto_read_aloud: false, live_voice: null, default_profile: null, focus_scope: null,
+  auto_read_aloud: false, live_voice: null, default_profile: null, chat_model: null, focus_scope: null,
 }
 const LOCAL = 'ric:settings'
 

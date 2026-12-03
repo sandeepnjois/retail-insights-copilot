@@ -178,7 +178,8 @@ def llm_span(agent: str, messages: list, tools: list | None = None):
         return
     from mlflow.tracing.constant import SpanAttributeKey
 
-    attrs = {SpanAttributeKey.MODEL: settings().llm_model, "agent": agent}
+    from retail_insights_copilot.llm import active_model
+    attrs = {SpanAttributeKey.MODEL: active_model(), "agent": agent}
     if tools:
         attrs["llm.tools"] = [getattr(x, "name", str(x)) for x in tools]
     with span(f"{agent} · LLM", "CHAT_MODEL", inputs={"messages": [_chat_message(m) for m in messages]},

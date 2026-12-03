@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { api } from '../api'
+import { api, modelLabel } from '../api'
 import type { AttachmentBlock, CacheMeta, ChartBlock, CitationBlock, FileBlock, Message, Step } from '../types'
 import { downloadUpload } from '../api'
 import { formatBytes } from '../files'
@@ -137,7 +137,13 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
                       aria-label="Good response" onClick={() => rate(1)}><ThumbUpIcon /></button>
               <button type="button" className={`icon-btn ${rating === -1 ? 'on' : ''}`} title="Bad response"
                       aria-label="Bad response" onClick={() => rate(-1)}><ThumbDownIcon /></button>
-              {message.latency_ms ? <span className="muted small">{(message.latency_ms / 1000).toFixed(1)}s</span> : null}
+              {(message.model || message.latency_ms) ? (
+                <span className="msg-meta muted small">
+                  {message.model ? <span title={`Model: ${message.model}`}>{modelLabel(message.model)}</span> : null}
+                  {message.model && message.latency_ms ? <span className="msg-meta-sep" aria-hidden>·</span> : null}
+                  {message.latency_ms ? <span title="Time to the complete answer">{(message.latency_ms / 1000).toFixed(1)}s</span> : null}
+                </span>
+              ) : null}
             </div>
             {suggesting && !followUps?.length && (
               <div className="followups is-loading" aria-label="Loading suggested questions">

@@ -33,8 +33,11 @@ FE (React 19 + Vite, :5173)
 ```
 - Infrastructure (docker compose): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow on 127.0.0.1:5050
   and RustFS (S3-compatible, not MinIO) on :9000.
-- The LLM is reached through an OpenAI-compatible gateway (llmgateway.io). `LLM_MODEL_ID` in `.env` picks the
-  model.
+- The LLM is reached through an OpenAI-compatible gateway (llmgateway.io). `LLM_MODEL_ID` in `.env` is the default
+  model; each person picks another in Settings > Answers (`user_preferences.chat_model`) from the catalog
+  `BE/config/chat_models.yaml` (built by `scripts/sync_chat_models.py`, tool-calling checked). The turn's model is a contextvar
+  (`llm.use_model` / `active_model`), set by the chat service and by each agent from the A2A metadata `llm_model`;
+  `chat_model()` uses it. Read `active_model()`, not `settings().llm_model`, in turn code.
 - SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `answer.completed`
   (or `turn.cancelled` when the user presses Stop: `POST /api/conversations/{id}/stop`; the partial answer is saved as
   status `cancelled` and A2A agents get `tasks/cancel`),
@@ -118,7 +121,7 @@ FE (React 19 + Vite, :5173)
 | `.../llm.py`, `observability.py` | LLM client (incl. `repair_tool_names`), tracing |
 | `BE/db/tenant`, `BE/db/app` | SQL migrations (tenant data + RLS; app schema) |
 | `BE/scripts/` | loaders, `run_backend.py`, `register_prompts.py`, `chat_cli.py` |
-| `FE/src/components/` | chat UI: `ChatView`, `MessageItem`, `Chart`, `DataTable`, `Sources`, `CiteChip`, `Outputs` (file cards, library tab), `WorkingIndicator`, `admin/` (incl. `ModelsTab`) |
+| `FE/src/components/` | chat UI: `ChatView`, `MessageItem`, `Chart`, `DataTable`, `Sources`, `CiteChip`, `Outputs` (file cards, library tab), `admin/` (incl. `ModelsTab`) |
 | `eval/` | eval set `golden_set/*.csv` (questions, scenarios, difficulty, users, reference; Very easy rows carry exact outputs, `make eval-check`), `eval_set.py`, `fixtures/`, `run_regression.py`, `judge.py` (`make eval`) |
 
 ## Commands

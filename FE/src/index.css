@@ -834,24 +834,19 @@ a { color: var(--data); }
 .tile-as { margin-top: 2px; font-size: 11.5px; }
 .account-role .link-btn { font-size: 12px; }
 
-/* ---------- "still working" pill: pinned to the bottom of the chat while an answer is in progress ---------- */
-.working { position: sticky; bottom: 10px; z-index: 5; align-self: center; display: inline-flex; align-items: center; gap: 10px;
-  max-width: min(560px, 92%); padding: 7px 14px 7px 12px; border-radius: 999px; border: 1px solid var(--line);
-  font-size: 12.5px; color: var(--ink-2); box-shadow: 0 6px 22px rgb(0 0 0 / 0.08);
-  background: linear-gradient(90deg, var(--panel) 25%, color-mix(in srgb, var(--accent) 7%, var(--panel)) 50%, var(--panel) 75%);
-  background-size: 200% 100%; animation: shimmer 2.4s linear infinite, working-in 0.25s ease-out; }
-.working-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.working-time { color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.working-wave { display: inline-flex; align-items: center; gap: 2.5px; height: 14px; flex-shrink: 0; }
-.working-wave i { width: 3px; height: 100%; border-radius: 2px; background: var(--accent); opacity: 0.75;
-  animation: working-wave 1s ease-in-out infinite; transform-origin: center; }
-.working-wave i:nth-child(2) { animation-delay: 0.12s; }
-.working-wave i:nth-child(3) { animation-delay: 0.24s; }
-.working-wave i:nth-child(4) { animation-delay: 0.36s; }
-@keyframes working-wave { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
-@keyframes working-in { from { opacity: 0; transform: translateY(6px); } }
+/* ---------- jump to the latest: shown only when scrolled up; a ring spins while the answer is still written ---------- */
+.jump-wrap { position: sticky; bottom: 12px; height: 0; z-index: 5; display: flex; justify-content: center; pointer-events: none; }
+.jump-bottom { pointer-events: auto; position: relative; transform: translateY(-100%); width: 32px; height: 32px;
+  border-radius: 50%; border: 1px solid var(--line); background: var(--panel); color: var(--ink-2);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.08); animation: jump-in 0.18s ease-out; }
+.jump-bottom:hover { color: var(--ink); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.jump-bottom.is-writing::after { content: ""; position: absolute; inset: -3px; border-radius: 50%;
+  border: 1.5px solid transparent; border-top-color: var(--accent); opacity: 0.7; animation: jump-spin 1.1s linear infinite; }
+@keyframes jump-spin { to { transform: rotate(360deg); } }
+@keyframes jump-in { from { opacity: 0; transform: translateY(calc(-100% + 6px)); } }
 @media (prefers-reduced-motion: reduce) {
-  .working, .working-wave i { animation: none; }
+  .jump-bottom, .jump-bottom.is-writing::after { animation: none; }
 }
 
 .sources-more { display: block; margin: 6px 0 0 2px; font-size: 12.5px; }
@@ -992,7 +987,7 @@ tr.is-off td:last-child { opacity: 1; }
 /* Stop: the send button while an answer is generated, and the note on a stopped answer */
 .send.stop { background: var(--ink); color: var(--panel); }
 .send.stop:hover:not(:disabled) { filter: brightness(1.15); }
-.working.stopping { display: flex; align-items: center; gap: 8px; padding: 6px 0 6px 44px; }
+.stopping-note { display: flex; align-items: center; gap: 8px; padding: 6px 0 6px 44px; }
 .stopped-note { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12.5px; color: var(--muted); }
 .check.is-stopped { color: var(--muted); font-size: 10px; }
 
@@ -1173,3 +1168,15 @@ tr.is-off td:last-child { opacity: 1; }
 .settings-preview { margin-top: 10px; border: 1px dashed var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: var(--ink-2); }
 .counter { font-size: 12px; color: var(--muted); text-align: right; margin-top: 2px; }
 @media (max-width: 640px) { .settings-body { grid-template-columns: 1fr; } .settings-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); } }
+
+
+/* answer footer: copy / read / rate buttons, then the model and the time, all on one even rhythm */
+.msg-actions { gap: 4px; }
+.msg-meta { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; white-space: nowrap; }
+.msg-meta-sep { opacity: 0.7; }
+
+/* composer: dictate, voice mode and send are one evenly spaced group of equal-size buttons */
+.composer-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.composer-actions .voice-btn, .composer-actions .send { width: 34px; height: 34px; }
+.composer-actions .send { border-radius: 10px; font-size: 17px; }
+.composer-actions .live-wrap { display: inline-flex; }

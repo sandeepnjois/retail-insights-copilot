@@ -132,6 +132,9 @@ async def sse(resp: httpx.Response):
             event, data = None, []
 
 
+_run_model: dict = {"id": None}     # --model: the chat model every turn of this run asks for
+
+
 async def upload(c: httpx.AsyncClient, base: str, rel_path: str, timeout: float = 180) -> str:
     """Upload an eval fixture for the signed-in user and wait until it is processed; returns the upload id."""
     path = HERE / rel_path
@@ -157,7 +160,8 @@ async def run_turn(c: httpx.AsyncClient, base: str, cid: str, question: str, tim
     async def consume() -> None:
         headers = {"X-Eval-Experiment": _mlflow_state["experiment_id"]} if _mlflow_state["experiment_id"] else {}
         body = {"content": question, "cache": "off",   # measure the system, not the answer cache
-                **({"attachment_ids": attachment_ids} if attachment_ids else {})}
+                **({"attachment_ids": attachment_ids} if attachment_ids else {}),
+                **({"model": _run_model["id"]} if _run_model["id"] else {})}
         async with c.stream("POST", f"{base}/conversations/{cid}/messages", json=body, headers=headers) as r:
             if r.status_code != 200:
                 turn["error"] = f"HTTP {r.status_code}: {(await r.aread()).decode()[:300]}"
@@ -208,7 +212,12 @@ async def run_turn(c: httpx.AsyncClient, base: str, cid: str, question: str, tim
 
 # ===================================================================================== trace -> tokens, cost, timings
 def price_for(model: str | None) -> dict | None:
+    """eval_config.yaml prices first (exact id or prefix), then the app's (chat-model catalog + LLM_PRICING)."""
     name = (model or "").split("/", 1)[-1].lower()
+    from retail_insights_copilot.accounts.credits import pricing
+    app = {k.split("/", 1)[-1].lower(): v for k, v in pricing().items()}
+    if name in app and not any(name == k for k in CFG["prices"]):
+        return {"input": app[name][0], "output": app[name][1]}
     best = None
     for key, p in CFG["prices"].items():
         if name == key or name.startswith(key + "-") or name.startswith(key):
@@ -854,6 +863,8 @@ def main() -> int:
     ap.add_argument("--groups", help="comma-separated category groups, e.g. 'Security & governance'")
     ap.add_argument("--difficulty", help="comma-separated levels, e.g. 'Very easy,Easy' (whole conversations are asked; "
                                          "only the matching turns are graded)")
+    ap.add_argument("--model", help="chat model for every turn (one of CHAT_MODELS, e.g. claude-sonnet-5-5); "
+                                     "default LLM_MODEL_ID")
     ap.add_argument("--limit", type=int, help="run only the first N selected conversations (smoke test)")
     ap.add_argument("--concurrency", type=int, default=CFG["run"]["concurrency"], help="conversations in parallel")
     ap.add_argument("--name", help="MLflow run name (default eval-<timestamp>)")
@@ -868,6 +879,7 @@ def main() -> int:
     a = ap.parse_args()
 
     s = settings()
+    _run_model["id"] = a.model
     judge = Judge(async_openai_client(), CFG["judge"]["model"], CFG["judge"].get("temperature", 0),
                   CFG["judge"].get("concurrency", 4))
     started = dt.datetime.now()
@@ -901,6 +913,7 @@ def main() -> int:
             prompts_used.setdefault(k, set()).add(str(v))
     params = {
         "models_used": ", ".join(models_used) or s.llm_model, "llm_model_env": s.llm_model,
+        "chat_model": a.model or s.llm_model,
         "suggest_model_env": s.suggest_model, "embedding_model": s.embedding_model,
         "judge_model": CFG["judge"]["model"], "prompt_alias": os.getenv("PROMPT_ALIAS", ""),
         "prompts": ", ".join(f"{k}@{'/'.join(sorted(v))}" for k, v in sorted(prompts_used.items())) or "-",

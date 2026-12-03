@@ -15,6 +15,7 @@ from retail_insights_copilot.accounts.preferences import (STT_LANGUAGES, Prefere
                                                           live_voices, scope_items, tts_voices)
 from retail_insights_copilot.accounts.router import COOKIE
 from retail_insights_copilot.config import settings
+from retail_insights_copilot.llm import chat_models
 from retail_insights_copilot.prompts.usecase import usecase
 
 router = APIRouter(prefix="/api/me/settings", tags=["settings"])
@@ -36,7 +37,9 @@ async def _options(request: Request, user: dict) -> dict:
             "scope_unit": usecase().context.get("scope_unit") or "items",
             "scope_items": [{"id": x["id"], "name": x["name"]} for x in scope_items(user.get("stores") or [])],
             "profiles": [{"profile": p["profile"], "display_name": p["display_name"], "persona_name": p["persona_name"]}
-                         for p in profiles]}
+                         for p in profiles],
+            # the chat models the person can answer with (default first); grouped by provider in the UI
+            "chat_models": chat_models(), "default_chat_model": s.llm_model}
 
 
 @router.get("")
@@ -59,7 +62,11 @@ async def put_settings(request: Request, body: PreferencesPatch) -> dict:
         raise HTTPException(422, "The default focus must be within your data access.")
     if patch.get("default_profile") and patch["default_profile"] not in {p["profile"] for p in opts["profiles"]}:
         raise HTTPException(422, "Unknown profile.")
-    for k in ("tts_voice", "live_voice", "focus_scope", "default_profile"):
+    if patch.get("chat_model") and patch["chat_model"] not in {m["id"] for m in opts["chat_models"]}:
+        raise HTTPException(422, "Unknown chat model.")
+    if patch.get("chat_model") == opts["default_chat_model"]:
+        patch["chat_model"] = None                      # the default: follows LLM_MODEL_ID if an admin changes it
+    for k in ("tts_voice", "live_voice", "focus_scope", "default_profile", "chat_model"):
         if k in patch and not patch[k]:
             patch[k] = None
     if "custom_instructions" in patch:

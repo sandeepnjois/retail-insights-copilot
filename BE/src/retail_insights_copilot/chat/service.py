@@ -40,7 +40,7 @@ from retail_insights_copilot.chat.context_cache import ConversationContext, mess
 from retail_insights_copilot.chat.repository import ChatRepository
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.orchestrator import Copilot, TurnCancelled, TurnResult, finish_partial
-from retail_insights_copilot.llm import async_openai_client
+from retail_insights_copilot.llm import active_model, async_openai_client, resolve_model, use_model
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import SessionContextStore, prompt_vars
 from retail_insights_copilot.uploads.repository import UploadRepository
@@ -97,15 +97,28 @@ class ChatService:
 
     async def start_turn(self, user: dict, conversation_id: str, text: str,
                          parent_message_id: str | None = None, attachment_ids: list[str] | None = None,
-                         trace_experiment_id: str | None = None, cache_mode: str = "use") -> AsyncIterator[str]:
+                         trace_experiment_id: str | None = None, cache_mode: str = "use",
+                         model: str | None = None) -> AsyncIterator[str]:
         """Validate synchronously (so HTTP errors are real status codes), then stream.
+        `model`: a chat model for this message (one of the offered models); without it the user's setting (Settings >
+        Answers), then LLM_MODEL_ID. Every agent answers the turn with it.
         `trace_experiment_id`: MLflow experiment for this turn's trace (eval runs); default MLFLOW_EXPERIMENT.
         `cache_mode`: use (reuse a cached answer if there is one) | refresh (answer anew and replace it) | off."""
+        model_asked = bool(model)
         text = (text or "").strip()
         if not text:
             raise TurnRejected(422, "Message is empty.")
         if len(text) > 8000:
             raise TurnRejected(413, "Message is too long (max 8,000 characters).")
+        try:
+            model = resolve_model(model)
+        except ValueError as e:
+            raise TurnRejected(422, str(e)) from None
+        if not model_asked and user.get("chat_model"):           # the person's setting
+            try:
+                model = resolve_model(user["chat_model"])
+            except ValueError:
+                log.warning("chat model %s is no longer offered; using the default", user["chat_model"])
         conv = await self.repo.get_conversation(conversation_id, user["user_id"])
         if not conv or conv["status"] != "active":
             raise TurnRejected(404, "Conversation not found.")
@@ -123,7 +136,7 @@ class ChatService:
             await queue.put((event, data))
 
         task = asyncio.create_task(self._run(user, conv, text, parent_message_id, attachments, emit, lock,
-                                             trace_experiment_id, cache_mode))
+                                             trace_experiment_id, cache_mode, model))
         self._tasks.add(task)
         task.add_done_callback(lambda t: (self._tasks.discard(t), queue.put_nowait(None)))
         return self._stream(queue)
@@ -163,12 +176,14 @@ class ChatService:
             yield sse(*item)
 
     async def _run(self, user: dict, conv: dict, text: str, parent_message_id: str | None, attachments: list[dict],
-                   emit, lock: str, trace_experiment_id: str | None = None, cache_mode: str = "use") -> None:
+                   emit, lock: str, trace_experiment_id: str | None = None, cache_mode: str = "use",
+                   model: str | None = None) -> None:
         cid, persona = conv["conversation_id"], conv["persona_code"]
-        with obs.span("chat_turn", "AGENT", inputs={"question": text}, experiment_id=trace_experiment_id,
-                      attributes={"conversation_id": cid, "user.username": user["username"], "user.persona": persona,
-                                  "user.stores": ",".join(s["store_id"] for s in user["stores"]),
-                                  "attachments": len(attachments)}) as root:
+        with use_model(model) as chosen, obs.span(
+                "chat_turn", "AGENT", inputs={"question": text}, experiment_id=trace_experiment_id,
+                attributes={"conversation_id": cid, "user.username": user["username"], "user.persona": persona,
+                            "user.stores": ",".join(s["store_id"] for s in user["stores"]),
+                            "attachments": len(attachments), "llm.model": chosen}) as root:
             obs.tag_trace(session_id=cid, user=user["username"], request_preview=text[:300],
                           tags={"persona": persona, "conversation_id": cid, "user_id": user["user_id"]})
             await self._turn(user, conv, text, parent_message_id, attachments, emit, lock, root, cache_mode)
@@ -212,7 +227,7 @@ class ChatService:
             await self.context.append(cid, {"id": user_msg["message_id"], "role": "user", "text": text},
                                       user_msg["message_id"])
             assistant = await self.repo.insert_message(
-                cid, user_msg["message_id"], "assistant", [], status="streaming", model=settings().llm_model,
+                cid, user_msg["message_id"], "assistant", [], status="streaming", model=active_model(),
                 metadata={"context_source": window.source, "context_messages": len(window.messages),
                           **({"trace_id": root.trace_id} if root.trace_id else {})})
             obs.tag_trace(tags={"message_id": assistant["message_id"]})
@@ -360,7 +375,7 @@ class ChatService:
                 await self.repo.complete_message(
                     assistant["message_id"],
                     [{"type": "text", "text": "Sorry, something went wrong while answering. Please try again."}],
-                    status="error", model=settings().llm_model, stop_reason="error", usage={},
+                    status="error", model=active_model(), stop_reason="error", usage={},
                     latency_ms=int((time.perf_counter() - t0) * 1000), metadata={},
                     error={"type": type(e).__name__, "message": str(e)[:1000]})
             await emit("error", {"message": "Something went wrong while answering. Please try again.",
@@ -381,7 +396,7 @@ class ChatService:
                    *({"type": "file", **f} for f in files), *({"type": "citation", **c} for c in citations)]
         agents = sorted({t["agent_name"] for t in tool_calls if t.get("agent_name") not in (None, "copilot")})
         final = await self.repo.complete_message(
-            assistant["message_id"], content, status="cancelled", model=partial.model if partial else settings().llm_model,
+            assistant["message_id"], content, status="cancelled", model=partial.model if partial else active_model(),
             stop_reason="cancelled", usage=usage, latency_ms=ms,
             metadata={"agents": agents, "llm_calls": usage.get("llm_calls", 0), "citations": len(citations),
                       "charts": len(charts), "stopped": {"by": "user", "after_ms": ms, "answer_chars": len(text)},

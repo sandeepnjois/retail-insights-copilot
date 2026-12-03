@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, ApiError, streamTurn, uploadFile } from '../api'
+import { api, ApiError, rememberModelLabels, streamTurn, uploadFile } from '../api'
 import { makeCompleter, type Vocabulary } from '../complete'
 import { MAX_FILES_PER_CHAT, MAX_UPLOAD_MB, kindOf, pendingState, type PendingFile } from '../files'
 import type { Block, ChartBlock, CitationBlock, Conversation, Credits, FileBlock, Me, Message, Step, Upload } from '../types'
@@ -11,7 +11,6 @@ import { VoiceFloater } from './VoiceFloater'
 import { SpeechFeed, type LiveVoiceCall } from '../liveVoice'
 import { useSettings } from '../settings'
 import { Welcome } from './Welcome'
-import { WorkingIndicator } from './WorkingIndicator'
 
 interface LiveTurn {
   user: Message
@@ -20,7 +19,6 @@ interface LiveTurn {
   charts: ChartBlock[]
   sources: CitationBlock[]                 // rows of the live charts (sent with each chart event)
   files: FileBlock[]                       // files the Report Builder created this turn
-  startedAt: number
   draft: string
   running: boolean
   stopping: boolean                        // Stop pressed; waiting for the server to save what was done
@@ -60,8 +58,15 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
 
   useEffect(() => { api.autocomplete().then(setVocab).catch(() => {}) }, [])
 
+  // Display names of the chat models, for the model shown under each answer (the model is picked in Settings)
+  useEffect(() => { api.chatModels().then(({ models }) => rememberModelLabels(models)).catch(() => {}) }, [])
+
   const scroller = useRef<HTMLDivElement>(null)
+  const inner = useRef<HTMLDivElement>(null)
+  // Follow the answer while it streams, like a terminal: stay pinned to the bottom until the user scrolls up, then
+  // leave the view alone and offer a jump-to-bottom button (with a ring while the answer is still being written).
   const stickToBottom = useRef(true)
+  const [atBottom, setAtBottom] = useState(true)
   const keepOffset = useRef<number | null>(null)
   const justCreated = useRef<string | null>(null)
   const runningCid = useRef<string | null>(null)     // the conversation whose turn is streaming (for Stop)
@@ -186,11 +191,31 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     }
   }, [messages, live])
 
+  // Content also grows after a state change (charts and the driver-tree diagram render later): keep following it
+  useEffect(() => {
+    const el = scroller.current, box = inner.current
+    if (!el || !box || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (stickToBottom.current && keepOffset.current == null) el.scrollTop = el.scrollHeight
+    })
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [])
+
   const onScroll = () => {
     const el = scroller.current
     if (!el) return
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    setAtBottom(stickToBottom.current)
     if (el.scrollTop < 80) loadOlder()
+  }
+
+  const jumpToBottom = () => {
+    const el = scroller.current
+    if (!el) return
+    stickToBottom.current = true
+    setAtBottom(true)
+    el.scrollTop = el.scrollHeight
   }
 
   // Refresh a cached answer: ask the same question again from the same point, bypassing the answer cache. The
@@ -217,7 +242,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     if (opts.replaceFrom == null) setPending((l) => l.filter((p) => pendingState(p) === 'failed'))
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
       content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
-    setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], files: [], startedAt: Date.now(), draft: '',
+    setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], files: [], draft: '',
               running: true, stopping: false, error: null, context: null })
 
     let cid = conversationId
@@ -383,7 +408,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
       </header>
 
       <div className="messages" ref={scroller} onScroll={onScroll}>
-        <div className="messages-inner">
+        <div className="messages-inner" ref={inner}>
           {empty && <Welcome me={me} onPick={send} />}
           {loading && <div className="muted center">Loading conversation…</div>}
           {loadingOlder && <div className="muted center small">Loading earlier messages…</div>}
@@ -408,12 +433,26 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                                content: [], status: 'streaming', created_at: '' }}
                     live={{ steps: live.steps, running: live.running, draft: live.draft, charts: live.charts,
                             sources: live.sources, files: live.files }} />}
-              {live.running && !live.error && (live.stopping
-                ? <div className="working stopping muted small" role="status"><span className="spinner" /> Stopping… saving what was done so far</div>
-                : <WorkingIndicator steps={live.steps} writing={!!live.draft} startedAt={live.startedAt} />)}
+              {live.running && !live.error && live.stopping &&
+                <div className="stopping-note muted small" role="status"><span className="spinner" /> Stopping… saving what was done so far</div>}
             </>
           )}
           {notice && <div className="error-text center">{notice}</div>}
+          {!atBottom && (() => {
+            const writing = !!live?.running && !live.error
+            return (
+              <div className="jump-wrap">
+                <button type="button" className={`jump-bottom${writing ? ' is-writing' : ''}`} onClick={jumpToBottom}
+                        aria-label={writing ? 'Still writing: jump to the latest' : 'Jump to the latest'}
+                        title={writing ? 'Still writing… jump to the latest' : 'Jump to the latest'}>
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path d="M8 3v9M3.5 7.5 8 12l4.5-4.5" fill="none" stroke="currentColor" strokeWidth="1.6"
+                          strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            )
+          })()}
         </div>
       </div>
 

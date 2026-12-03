@@ -38,7 +38,7 @@ from retail_insights_copilot.agents.specialist import Specialist, serve_agent
 from retail_insights_copilot.agents.vizspec import validate_spec
 from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import unfloat
-from retail_insights_copilot.llm import chat_model
+from retail_insights_copilot.llm import chat_model, use_model
 
 log = logging.getLogger("a2a")
 MAX_CHARTS = 1              # one card per result: a second chart would repeat the same table
@@ -72,7 +72,8 @@ class VizExecutor(AgentExecutor):
                                 inputs={"request": context.get_user_input(),
                                         "sources": [{"id": s.get("id"), "columns": s.get("columns"),
                                                      "rows": len(s.get("rows", []))} for s in sources]},
-                                attributes={"agent": self.spec.key, "a2a.task_id": task.id}) as sp:
+                                attributes={"agent": self.spec.key, "a2a.task_id": task.id}) as sp, \
+                use_model(meta.get("llm_model")):        # the model the user picked for this turn
             try:
                 charts, trace, usage, prompt_ref, declined = await self._run(context.get_user_input(), sources, meta,
                                                                              updater, task.id)

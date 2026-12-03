@@ -50,9 +50,8 @@ from pydantic import BaseModel, Field
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.accounts.preferences import with_focus
 from retail_insights_copilot.agents.citations import citation_key, describe
-from retail_insights_copilot.config import settings
 from retail_insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
-from retail_insights_copilot.llm import chat_model
+from retail_insights_copilot.llm import active_model, chat_model
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import prompt_vars
 
@@ -350,7 +349,6 @@ class Copilot:
                   conversation_id: str, message_id: str, emit: Emit,
                   documents: list[dict] | None = None) -> TurnResult:
         """`session` is the user's session context (prompts/session.py): the prompt variables for every agent."""
-        s = settings()
         documents = documents or []
         citations: list[dict] = []
         counters = {p: 1 for p in CITE_PREFIXES}
@@ -398,7 +396,7 @@ class Copilot:
                         reply = await asyncio.wait_for(agent.ask(request, {
                             "user": user, "conversation_id": conversation_id, "message_id": message_id,
                             "citation_start": start, "today": today,
-                            "prompt_vars": prompt_vars(session, agent.key, today=today),
+                            "prompt_vars": prompt_vars(session, agent.key, today=today), "llm_model": active_model(),
                             "trace_context": obs.propagation_headers()}, emit, step, interrupted), timeout=240)
                         sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
                         sp.set_outputs({"state": reply.state, "findings": reply.text,
@@ -501,7 +499,7 @@ class Copilot:
                               attributes={"a2a.agent": agent.card.name}) as sp:
                     reply = await asyncio.wait_for(agent.ask(request, {
                         "user": user, "sources": payload, "today": today,
-                        "prompt_vars": prompt_vars(session, agent.key, today=today),
+                        "prompt_vars": prompt_vars(session, agent.key, today=today), "llm_model": active_model(),
                         "trace_context": obs.propagation_headers()}, emit, step), timeout=120)
                     sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
                     sp.set_outputs({"state": reply.state, "result": reply.text,
@@ -574,7 +572,7 @@ class Copilot:
                               attributes={"a2a.agent": agent.card.name}) as sp:
                     reply = await asyncio.wait_for(agent.ask(req, {
                         "user": user, "conversation_id": conversation_id, "message_id": message_id, "today": today,
-                        "prompt_vars": prompt_vars(session, agent.key, today=today),
+                        "prompt_vars": prompt_vars(session, agent.key, today=today), "llm_model": active_model(),
                         "trace_context": obs.propagation_headers()}, emit, step, interrupted), timeout=420)
                     sp.set_attributes({"a2a.task_id": reply.task_id, "a2a.state": reply.state})
                     sp.set_outputs({"state": reply.state, "result": reply.text,
@@ -775,7 +773,7 @@ class Copilot:
             if self.redis is not None and report_agent:
                 await self.redis.delete(STAGE_KEY.format(message_id=message_id))
             return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
-                              usage=usage, charts=charts, stop_reason=stop_reason, model=s.llm_model, prompts=prompts,
+                              usage=usage, charts=charts, stop_reason=stop_reason, model=active_model(), prompts=prompts,
                               files=files, extra_cost_usd=round(extra_cost["usd"], 6))
         except asyncio.CancelledError:
             # The user pressed Stop: stop the charts still being designed and hand back what was done so far.
@@ -784,7 +782,7 @@ class Copilot:
             prompts = list({(p["name"], p["version"]): p for p in prompts}.values())
             raise TurnCancelled(TurnResult(
                 answer="", blocks=blocks, citations=[*citations, *prior], tool_calls=tool_calls, usage=usage,
-                charts=charts, stop_reason="cancelled", model=s.llm_model, prompts=prompts, files=files,
+                charts=charts, stop_reason="cancelled", model=active_model(), prompts=prompts, files=files,
                 extra_cost_usd=round(extra_cost["usd"], 6))) from None
 
     async def _wrap_up(self, model, msgs, blocks, emit, variables: dict, prompts: list[dict]) -> AIMessage:

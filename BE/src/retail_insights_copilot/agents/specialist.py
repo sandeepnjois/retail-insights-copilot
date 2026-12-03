@@ -56,8 +56,7 @@ from starlette.applications import Starlette
 
 from retail_insights_copilot import observability as obs
 from retail_insights_copilot.agents.citations import CitationCollector
-from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import chat_model
+from retail_insights_copilot.llm import active_model, chat_model, use_model
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import fallback_vars
 from retail_insights_copilot.prompts.usecase import usecase
@@ -166,7 +165,8 @@ class SpecialistExecutor(AgentExecutor):
         with obs.continue_trace(meta.get("trace_context"), self.spec.name, "AGENT", inputs={"request": question},
                                 attributes={"agent": self.spec.key, "a2a.task_id": task.id,
                                             "user.persona": user.get("persona"),
-                                            "user.stores": ",".join(user.get("stores", []))}) as sp:
+                                            "user.stores": ",".join(user.get("stores", []))}) as sp, \
+                use_model(meta.get("llm_model")):        # the model the user picked for this turn
             trace: list[dict] = []
             self._live[task.id] = trace
             try:
@@ -251,7 +251,7 @@ class SpecialistExecutor(AgentExecutor):
                 usage["llm_calls"] += 1
         prompts = [prompt_ref, *(t["prompt"] for t in trace if t.get("prompt"))]
         return answer, {"agent": self.spec.key, "citations": collector.items, "tool_trace": trace,
-                        "usage": usage, "model": settings().llm_model, "prompts": prompts, "files": files}
+                        "usage": usage, "model": active_model(), "prompts": prompts, "files": files}
 
     def _wrap(self, tool, session, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str,
               files: list | None = None):

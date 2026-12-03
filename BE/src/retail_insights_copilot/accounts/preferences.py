@@ -27,7 +27,7 @@ from retail_insights_copilot.config import settings
 
 ACCOUNT_FIELDS = ("theme", "density", "font_family", "font_size", "response_style", "number_format",
                   "custom_instructions", "show_sql", "stt_language", "tts_voice", "tts_speed", "auto_read_aloud",
-                  "live_voice", "default_profile")
+                  "live_voice", "default_profile", "chat_model")
 WORKSPACE_FIELDS = ("focus_scope",)
 
 # Dictation languages offered (speech-to-text detects the language when "auto")
@@ -51,6 +51,7 @@ class Preferences(BaseModel):
     auto_read_aloud: bool = False
     live_voice: str | None = None
     default_profile: str | None = None
+    chat_model: str | None = Field(None, max_length=120)      # None = the default model (LLM_MODEL_ID)
     focus_scope: str | None = Field(None, max_length=40)
 
     @field_validator("custom_instructions", mode="before")
@@ -76,6 +77,7 @@ class PreferencesPatch(BaseModel):
     auto_read_aloud: bool | None = None
     live_voice: str | None = None
     default_profile: str | None = None
+    chat_model: str | None = Field(None, max_length=120)
     focus_scope: str | None = Field(None, max_length=40)
 
 

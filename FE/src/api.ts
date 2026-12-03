@@ -1,5 +1,5 @@
 import type {
-  AccountRow, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
+  AccountRow, ChatModel, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
   DriverTreeDetail, DriverTreeList, GeneratedFile, TreeValidation,
   KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
   ModelTestResult, NewAccount,
@@ -58,6 +58,8 @@ export const api = {
   kpis: () => req<KpiCard[]>('/me/kpis'),
   kpiDefinitions: () => req<KpiDef[]>('/me/kpi-definitions'),
   autocomplete: () => req<Vocabulary>('/me/autocomplete'),
+  /** The chat models the user can pick per message (composer drop-down); the default first. */
+  chatModels: () => req<{ models: ChatModel[]; default: string }>('/me/models'),
   conversations: (cursor?: string | null, limit = 20, pinned?: boolean) =>
     req<{ items: Conversation[]; next_cursor: string | null }>(
       `/conversations?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}` +
@@ -242,13 +244,15 @@ export async function streamTurn(
   signal?: AbortSignal,
   attachmentIds: string[] = [],
   // parentMessageId: answer again from that point (a sibling); cache: 'refresh' answers anew instead of reusing
-  opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh' | 'off' } = {},
+  // model: the chat model for this turn (one of api.chatModels(); omitted = the default)
+  opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh' | 'off'; model?: string | null } = {},
 ): Promise<void> {
   const res = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({ content, attachment_ids: attachmentIds, cache: opts.cache ?? 'use',
-                           ...(opts.parentMessageId ? { parent_message_id: opts.parentMessageId } : {}) }),
+                           ...(opts.parentMessageId ? { parent_message_id: opts.parentMessageId } : {}),
+                           ...(opts.model ? { model: opts.model } : {}) }),
     signal,
   })
   if (!res.ok || !res.body) {
@@ -277,4 +281,13 @@ export async function streamTurn(
       if (event) onEvent(event as TurnEvent, data.length ? JSON.parse(data.join('\n')) : {})
     }
   }
+}
+
+// Display names of the chat models (filled when the composer loads them), for the model shown under an answer
+const modelLabels: Record<string, string> = {}
+export function rememberModelLabels(models: ChatModel[]): void {
+  for (const m of models) modelLabels[m.id] = m.label
+}
+export function modelLabel(id: string): string {
+  return modelLabels[id] ?? id.replace(/^[^/]+\//, '')
 }

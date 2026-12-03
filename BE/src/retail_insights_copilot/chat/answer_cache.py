@@ -34,7 +34,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from retail_insights_copilot.chat.assist import vocabulary
 from retail_insights_copilot.config import settings
-from retail_insights_copilot.llm import aembed
+from retail_insights_copilot.llm import active_model, aembed
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.usecase import usecase
 
@@ -196,7 +196,7 @@ class AnswerCache:
                   AND e.model = %(model)s AND e.invalidated_at IS NULL AND e.expires_at > now()
                 ORDER BY e.embedding <=> %(v)s::vector, e.created_at DESC
                 LIMIT 5""", {"v": _vector(probe.embedding), "scope": probe.scope_key, "dv": probe.data_version,
-                             "cv": probe.context_version, "model": s.llm_model})).fetchall()
+                             "cv": probe.context_version, "model": active_model()})).fetchall()
         for r in rows:
             if r["similarity"] < s.answer_cache_min_similarity:
                 break

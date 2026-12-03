@@ -393,8 +393,18 @@ uv run python scripts/chat_cli.py --user laura.mitchell "Which stores need my at
 uv run python scripts/chat_cli.py --conversation <id> "Why, and what does the SOP require?"
 ```
 
-**Model.** `LLM_MODEL_ID` in `.env` (default `openai/gpt-4.1-mini`, via llmgateway.io).
-`openai/gpt-4.1` gave noticeably better root-cause analysis in testing, at higher cost.
+**Model.** `LLM_MODEL_ID` in `.env` is the default (via llmgateway.io). Each person can pick another one in
+**Settings > Answers > Model**, out of the catalog [BE/config/chat_models.yaml](BE/config/chat_models.yaml) (id,
+label, provider group, price), grouped by provider. Each answer shows the model that wrote it.
+- The catalog is built from the gateway's model list by `cd BE && uv run python scripts/sync_chat_models.py --match
+  '^gpt-' '^qwen' ... --write`: text chat models only, each checked for tool calling (the agents need it), with the
+  gateway's labels and prices. It is read on every turn; edit it freely.
+- The choice is saved on the person's account (`app.user_preferences.chat_model`, migration 017; NULL = the default)
+  and answers the whole turn: the orchestrator and every specialist agent (the model travels in the A2A message
+  metadata). Titles, suggestions and file summaries stay on their own models. API clients can also send `model` on a
+  message (`GET /api/me/models` lists them); a model that isn't offered is a 422.
+- Credits use the chosen model's price (the catalog's prices, overridden by `LLM_PRICING`). Cached answers are kept
+  per model. `make eval ARGS="--model <id>"` compares models on the eval set.
 
 ## Sign-in and daily credits
 
@@ -443,7 +453,7 @@ The ⚙ button in the sidebar opens **Settings**. Changes apply at once and save
 | Section | Setting | Where it acts |
 |---|---|---|
 | Appearance | Theme (system / light / dark), density (comfortable / compact), font (Inter / system / serif), text size of the conversation | The browser (`data-*` attributes on `<html>`, read by `index.css`; charts and the driver-tree diagram follow the theme). Kept in localStorage too, so the theme is right before the first request |
-| Answers | Answer length (concise / balanced / detailed), numbers (12,345 or 12.3k), default focus (one item of the user's data scope, when it has several), custom instructions (up to 1,500 characters), show the queries | The orchestrator prompt as `{{user_preferences}}` (from the session context). The default focus is applied in code: a question that names no part of the user's scope (no id, name or attribute of its items) and none of `scope_wide_terms` (use-case profile) is passed to the model with a note that it is about the default focus; the saved message is unchanged and the trace shows the note. Labels use the profile's `scope_unit`, so nothing is specific to a use case. "Show the queries" opens the SQL in Sources |
+| Answers | Model (the AI model that answers, from the chat-model catalog), answer length (concise / balanced / detailed), numbers (12,345 or 12.3k), default focus (one item of the user's data scope, when it has several), custom instructions (up to 1,500 characters), show the queries | The orchestrator prompt as `{{user_preferences}}` (from the session context). The default focus is applied in code: a question that names no part of the user's scope (no id, name or attribute of its items) and none of `scope_wide_terms` (use-case profile) is passed to the model with a note that it is about the default focus; the saved message is unchanged and the trace shows the note. Labels use the profile's `scope_unit`, so nothing is specific to a use case. "Show the queries" opens the SQL in Sources |
 | Voice | Dictation language, read-aloud voice (`TTS_VOICES`), reading speed, read answers aloud automatically, live-voice voice (`VOICE_AGENT_VOICES`) | `/api/voice/transcribe` and `/api/voice/speak` read the user's choice; the speed is the browser's playback rate; the live voice call uses the chosen voice |
 | Start-up | Open this profile (accounts that work in several profiles) | After sign-in the app opens that profile instead of the role tiles (once per page load; Switch role still shows them) |
 

@@ -63,6 +63,7 @@ make eval                                      # everything (~30-45 min at concu
 make eval ARGS="--conversations CV03,CV13"     # a subset
 make eval ARGS="--scenarios SC07,SC27,SC28"    # e.g. only the security scenarios
 make eval ARGS="--difficulty 'Very easy'"      # the grounding questions (whole conversations asked, matching turns graded)
+make eval ARGS="--model claude-sonnet-5-5"      # answer every turn with another chat model (one of CHAT_MODELS)
 make eval ARGS="--groups Diagnostics,'Simulation & forecasting'"   # by category group
 make eval ARGS="--limit 5 --name smoke"        # quick smoke test
 make eval ARGS="--rejudge <run_id>"            # re-grade a past run's saved answers, no chat turns
@@ -157,7 +158,7 @@ that run's saved answers without calling the app, so you see the effect of the g
 ## Typical loop
 
 1. Run the full set once and treat it as the baseline.
-2. Change one thing: a prompt version, the model in `.env` (e.g. `gpt-4.1` vs `gpt-4.1-mini`), agent
+2. Change one thing: a prompt version, the chat model (`--model`, or `LLM_MODEL_ID` in `.env`), agent
    logic or the routing rules. Restart the app.
 3. Run `make eval ARGS="--notes '<the change>'"` and read the vs-baseline line. Then open
    `comparison.md` and `failures.md`, and from a failing question open its trace.

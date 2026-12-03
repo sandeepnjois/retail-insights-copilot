@@ -33,7 +33,9 @@ def _pair(v: str) -> tuple[float, float]:
 
 @lru_cache
 def pricing() -> dict[str, tuple[float, float]]:
-    out = {}
+    """USD per 1M tokens per model: the chat-model catalog's prices, then LLM_PRICING (which wins)."""
+    from retail_insights_copilot.llm import catalog_prices
+    out = dict(catalog_prices())
     for item in filter(None, (x.strip() for x in settings().llm_pricing.split(","))):
         model, prices = item.rsplit("=", 1)
         out[model.strip()] = _pair(prices)

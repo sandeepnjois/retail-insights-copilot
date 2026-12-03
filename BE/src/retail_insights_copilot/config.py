@@ -37,6 +37,9 @@ class Settings:
     llm_model: str = os.getenv("LLM_MODEL_ID", "openai/gpt-4.1")
     # Follow-up question suggestions (a short, cheap call after each answer); defaults to the chat model
     suggest_model: str = os.getenv("SUGGEST_MODEL_ID", "") or os.getenv("LLM_MODEL_ID", "openai/gpt-4.1")
+    # Models a user may pick for a chat turn (composer drop-down): a YAML catalog (id, label, group, price), relative
+    # to BE/ unless absolute; LLM_MODEL_ID is always offered and is the default. scripts/sync_chat_models.py builds it.
+    chat_models_file: str = os.getenv("CHAT_MODELS_FILE", "config/chat_models.yaml")
     embedding_model: str = os.getenv("EMBEDDING_MODEL_ID", "openai/text-embedding-3-small")
     embedding_dims: int = _int("EMBEDDING_DIMS", 1536)
     stt_model: str = os.getenv("STT_MODEL_ID", "grok-stt-1-0")          # speech -> text

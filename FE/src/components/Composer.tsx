@@ -9,6 +9,7 @@ import { CheckIcon, CloseIcon, MicIcon, PaperclipIcon, StopIcon, WaveIcon } from
 
 const MAX_SECONDS = 120
 
+
 export function Composer({ onSend, disabled, locked, placeholder, attachments = [], onAttach, onRemoveAttachment, completer, fill, onStop, stopping, onLiveVoice, liveOn, liveFloater }: {
   onSend: (text: string) => void
   disabled: boolean
@@ -236,6 +237,7 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
         </>
       ) : (
         <>
+          <span className="composer-actions">
           <button type="button" className="icon-btn voice-btn" onClick={startRecording}
                   disabled={mode === 'transcribing' || speaking || !!locked}
                   title={speaking ? 'Stop read-aloud to dictate' : 'Dictate'} aria-label="Dictate a message"><MicIcon /></button>
@@ -259,6 +261,7 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
               {disabled ? <span className="spinner light" /> : '↑'}
             </button>
           )}
+          </span>
         </>
       )}
     </form>

@@ -34,6 +34,7 @@ run:
   turn_timeout_s: 240
 
 # Token prices in USD per 1M tokens, for cost. Keys match the model id with or without the provider prefix.
+# Models not listed here are priced from the app (BE/config/chat_models.yaml + LLM_PRICING).
 # These are OpenAI list prices; replace them with your gateway's prices if they differ.
 prices:
   gpt-4.1:       {input: 2.00, output: 8.00}

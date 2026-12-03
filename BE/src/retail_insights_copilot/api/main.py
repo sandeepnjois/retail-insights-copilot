@@ -132,7 +132,9 @@ async def current_user(request: Request) -> dict:
         raise HTTPException(401, "Please sign in.")
     user["metered"] = session["metered"]          # False only for local scripts (chat_cli, eval runs)
     # what in the user's settings changes an answer's text: part of the answer-cache key (empty = defaults)
-    user["prefs_fingerprint"] = fingerprint(await request.app.state.preferences.get(user["user_id"]))
+    prefs = await request.app.state.preferences.get(user["user_id"])
+    user["prefs_fingerprint"] = fingerprint(prefs)
+    user["chat_model"] = prefs.chat_model            # Settings > Answers: the model this person answers with
     return user
 
 
@@ -216,6 +218,14 @@ async def my_credits(request: Request, user: User) -> dict:
 async def my_kpi_definitions(request: Request, user: User) -> list[dict]:
     """Help panel: the user's KPIs with definitions, formulas and targets."""
     return await repo(request).kpi_definitions(user["user_id"], user["default_persona"])
+
+
+@app.get("/api/me/models")
+async def my_models(user: User) -> dict:
+    """The chat models the user can pick for a message (CHAT_MODELS + LLM_MODEL_ID, the default, first)."""
+    from retail_insights_copilot.llm import chat_models
+    models = chat_models()
+    return {"models": models, "default": next(m["id"] for m in models if m["default"])}
 
 
 @app.get("/api/me/autocomplete")
@@ -317,6 +327,7 @@ class NewMessage(BaseModel):
     attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)   # files from POST /api/uploads
     # answer cache (first question of a chat): use a cached answer | refresh = answer anew and replace it | off
     cache: Literal["use", "refresh", "off"] = "use"
+    model: str | None = Field(default=None, max_length=200)   # chat model for this turn (GET /api/me/models)
 
 
 @app.post("/api/conversations/{conversation_id}/messages")
@@ -333,7 +344,8 @@ async def send_message(request: Request, user: User, conversation_id: str, body:
         stream = await request.app.state.chat.start_turn(user, conversation_id, body.content, body.parent_message_id,
                                                          [str(a) for a in body.attachment_ids],
                                                          trace_experiment_id=trace_experiment,
-                                                         cache_mode="off" if x_eval_experiment else body.cache)
+                                                         cache_mode="off" if x_eval_experiment else body.cache,
+                                                         model=body.model)
     except TurnRejected as e:
         raise HTTPException(e.status, e.detail) from e
     return StreamingResponse(stream, media_type="text/event-stream",

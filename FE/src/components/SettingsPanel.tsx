@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import type { ChatModel } from '../types'
 import { settingsStore, useSettings, type Settings } from '../settings'
 import { CloseIcon } from './Icons'
 
@@ -21,6 +22,13 @@ function Segmented<T extends string>({ value, options, onChange, label }: {
       ))}
     </div>
   )
+}
+
+/** Models by provider, in the order the API lists them (the default's provider first). */
+function modelGroups(models: ChatModel[]): [string, ChatModel[]][] {
+  const groups = new Map<string, ChatModel[]>()
+  for (const m of models) groups.set(m.group, [...(groups.get(m.group) ?? []), m])
+  return [...groups.entries()]
 }
 
 function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
@@ -108,6 +116,17 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
               <>
                 <h3>Answers</h3>
                 <p className="section-sub">How the copilot writes answers for you. Applies from your next question; the numbers always come from your data.</p>
+                {opts && opts.chat_models.length > 1 && (
+                  <Row label="Model" help="The AI model that answers your questions. Each answer shows the model that wrote it.">
+                    <select value={s.chat_model ?? opts.default_chat_model} aria-label="Model"
+                            onChange={(e) => set({ chat_model: e.target.value === opts.default_chat_model ? null : e.target.value })}>
+                      {modelGroups(opts.chat_models).map(([group, list]) => {
+                        const options = list.map((m) => <option key={m.id} value={m.id}>{m.label}{m.default ? ' (default)' : ''}</option>)
+                        return group ? <optgroup key={group} label={group}>{options}</optgroup> : options
+                      })}
+                    </select>
+                  </Row>
+                )}
                 <Row label="Answer length" help={s.response_style === 'concise' ? 'The direct answer and its key figure, then a few bullets.'
                   : s.response_style === 'detailed' ? 'The answer, then drivers, comparisons and actions under headings.' : 'A short answer with the detail that matters.'}>
                   <Segmented label="Answer length" value={s.response_style} onChange={(v) => set({ response_style: v })}

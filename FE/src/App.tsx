@@ -1,3 +1,4 @@
+import { loadAgentNames } from './agents'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, authApi, UNAUTHORIZED } from './api'
 import { AdminView } from './components/admin/AdminView'
@@ -65,6 +66,7 @@ export default function App() {
   // The signed-in person's settings (theme, answers, voice) follow them to any screen
   useEffect(() => {
     if (who) settingsStore.load().catch(() => { /* keep the last known settings */ })
+    if (who) loadAgentNames()     // agent display names, from their Agent Cards
   }, [who?.username])     // eslint-disable-line react-hooks/exhaustive-deps
 
   // Admins choose between the governance screen and trying the copilot like everyone else.

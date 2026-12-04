@@ -112,7 +112,7 @@ def _cite(d: dict, location: str, text: str, page: int | None = None) -> dict:
             "location": location, "page": page, "title": f"{d['filename']} · {location}", "excerpt": _excerpt(text)}
 
 
-@mcp.tool()
+@mcp.tool(title="Your files")
 async def list_documents(ctx: Context) -> dict:
     """List the files attached to this chat: name, kind, pages/slides/sheets, a short summary, an outline of
     their parts, and for spreadsheets the SQL tables (name, columns with types, row count) for query_tables."""
@@ -134,7 +134,7 @@ async def list_documents(ctx: Context) -> dict:
     } for d in docs], "sql_dialect": "DuckDB"}
 
 
-@mcp.tool()
+@mcp.tool(title="File search")
 async def search_documents(ctx: Context, query: str, top_k: int = 6, document: str | None = None) -> dict:
     """Find the passages of the attached files most relevant to a question (semantic + keyword search).
     Returns passage text with its location (page / slide / section / sheet) and ids you can cite.
@@ -161,7 +161,7 @@ async def search_documents(ctx: Context, query: str, top_k: int = 6, document: s
     } for r in rows]}
 
 
-@mcp.tool()
+@mcp.tool(title="File read")
 async def read_document(ctx: Context, document: str, page_from: int | None = None, page_to: int | None = None,
                         start_part: int = 1) -> dict:
     """Read the full text of one attached file, in order. For PDFs and slides give a page / slide range
@@ -207,7 +207,7 @@ async def read_document(ctx: Context, document: str, page_from: int | None = Non
             "citation": _cite(d, re.sub(r" \(part \d+\)", "", loc), out[0]["content"], out[0]["page_number"])}
 
 
-@mcp.tool()
+@mcp.tool(title="File query")
 async def query_tables(ctx: Context, sql: str, purpose: str) -> dict:
     """Run ONE read-only DuckDB SELECT over the spreadsheet tables of the attached files and return the rows.
     Use the exact table and column names from list_documents. Aggregate in SQL; results are capped.

@@ -54,7 +54,7 @@ def _card(m: dict, full: bool = False) -> dict:
     return out
 
 
-@mcp.tool()
+@mcp.tool(title="Models")
 async def list_models(ctx: Context) -> dict:
     """The predictive models this user may run: what each answers, its inputs (name, type, range, default), examples
     of questions and its limitations."""
@@ -65,7 +65,7 @@ async def list_models(ctx: Context) -> dict:
                     "user's access." if models else "No predictive models are available to this user."}
 
 
-@mcp.tool()
+@mcp.tool(title="Model details")
 async def describe_model(ctx: Context, model_key: str) -> dict:
     """A model's full card: input JSON Schema, output columns, training data and period, fit metrics, limitations."""
     _, models = await _available(ctx)
@@ -74,7 +74,7 @@ async def describe_model(ctx: Context, model_key: str) -> dict:
     return _card(models[model_key], full=True)
 
 
-@mcp.tool()
+@mcp.tool(title="Model run")
 async def run_model(ctx: Context, model_key: str, inputs: dict[str, Any], purpose: str) -> dict:
     """Run a model with inputs that follow its input schema (see list_models). `purpose`: what this run answers, as
     a short title, e.g. "Weekday labor hours -10% at S101". Returns the estimate table, a summary, the model's

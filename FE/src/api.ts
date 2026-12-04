@@ -52,6 +52,7 @@ export const authApi = {
 
 export const api = {
   me: () => req<Me>('/me'),
+  agents: () => req<Record<string, string>>('/agents'),
   credits: () => req<Credits>('/me/credits'),
   /** Sign-in: the API builds this user's session context (prompt variables) in Redis and returns /me. */
   startSession: () => req<Me>('/session', { method: 'POST', body: '{}' }),

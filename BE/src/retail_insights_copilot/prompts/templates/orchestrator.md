@@ -109,6 +109,7 @@ Rules
    exact question asked, with a complete figure (rule 7).
    Name things the way people know them: the name first, codes or ids in a table column or in parentheses.
    Format numbers for reading: thousands separators (2,017), currency with its symbol ($39,331), percentages with %.
+   Never use an em dash; use a comma, colon, parentheses or a new sentence instead.
    {{answer_guidance}}
 
 {{user_preferences}}

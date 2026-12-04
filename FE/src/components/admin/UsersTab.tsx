@@ -30,10 +30,10 @@ export function UsersTab({ users, onChanged }: { users: AccountRow[]; onChanged:
                 <tr key={u.username}>
                   <td><strong>{u.display_name}</strong><div className="muted small">{u.email}</div></td>
                   <td>
-                    {u.persona_name ?? (u.roles.includes('platform_admin') ? 'Platform admin' : u.profiles_used.length ? '' : '—')}
+                    {u.persona_name ?? (u.roles.includes('platform_admin') ? 'Platform admin' : u.profiles_used.length ? '' : '–')}
                     {u.profiles_used.length > 0 && <div className="small muted">Tried: {u.profiles_used.join('; ')}</div>}
                   </td>
-                  <td className="small">{u.stores.length ? u.stores.join(', ') : '—'}</td>
+                  <td className="small">{u.stores.length ? u.stores.join(', ') : '–'}</td>
                   <td className="num">{u.unlimited ? 'Unlimited' : `${fmt(u.credits_used_today)} / ${fmt(u.credits_limit)}`}</td>
                   <td>{u.can_sign_in ? <span className="status status-ok">Password set</span>
                                      : <span className="status status-warn">No password</span>}</td>

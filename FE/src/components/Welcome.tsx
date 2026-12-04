@@ -3,7 +3,7 @@ import { api } from '../api'
 import type { KpiCard, Me } from '../types'
 
 const fmt = (v: number | null, unit: string) =>
-  v == null ? '—' : unit === 'percent' ? `${v}%` : unit === 'usd' ? `$${v.toLocaleString()}` : String(v)
+  v == null ? '–' : unit === 'percent' ? `${v}%` : unit === 'usd' ? `$${v.toLocaleString()}` : String(v)
 
 export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void }) {
   const [kpis, setKpis] = useState<KpiCard[] | null>(null)

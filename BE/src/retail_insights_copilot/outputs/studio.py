@@ -12,6 +12,7 @@ from retail_insights_copilot.outputs.material import Material
 from retail_insights_copilot.outputs.model import FORMAT_INFO, DeckSpec, DocumentSpec, InfographicSpec
 from retail_insights_copilot.outputs.text import safe_filename
 from retail_insights_copilot.outputs.validate import Check, Resolver, problems
+from retail_insights_copilot.typography import no_em_dash, scrub
 
 
 class SpecRejected(ValueError):
@@ -53,6 +54,7 @@ class Studio:
 
     # -- documents ------------------------------------------------------------------------------
     def document(self, spec: DocumentSpec, formats: list[str], attempt: int = 0) -> list[Rendered]:
+        spec = DocumentSpec.model_validate(scrub(spec.model_dump()))       # house style: no em dashes
         formats = [f for f in dict.fromkeys(formats or ["docx"]) if f in ("docx", "pdf", "md")] or ["docx"]
         chk = self.r.check_document(spec)
         self._gate(chk, attempt)
@@ -63,11 +65,12 @@ class Studio:
         renderers = {"docx": render_docx.render, "pdf": render_pdf.render, "md": render_data.markdown}
         out = []
         for f in formats:
-            data, meta = renderers[f](resolved, self.b)
+            data, meta = renderers[f](scrub(resolved), self.b)   # incl. quoted sources
             out.append(self._file(f, spec.title, data, meta, chk, spec.model_dump()))
         return out
 
     def deck(self, spec: DeckSpec, attempt: int = 0) -> Rendered:
+        spec = DeckSpec.model_validate(scrub(spec.model_dump()))
         chk = self.r.check_deck(spec, self.max_slides)
         self._gate(chk, attempt)
         slides = []
@@ -79,10 +82,11 @@ class Studio:
             slides.append({"layout": s.layout, "title": s.title, "subtitle": s.subtitle, "notes": s.notes,
                            "blocks": [self.r.resolve_block(b) for b in s.blocks],
                            "sources": self.r.source_list(per.sources)})
-        data, meta = render_pptx.render({"title": spec.title, "subtitle": spec.subtitle, "slides": slides}, self.b)
+        data, meta = render_pptx.render(scrub({"title": spec.title, "subtitle": spec.subtitle, "slides": slides}), self.b)
         return self._file("pptx", spec.title, data, meta, chk, spec.model_dump())
 
     def infographic(self, spec: InfographicSpec, attempt: int = 0) -> Rendered:
+        spec = InfographicSpec.model_validate(scrub(spec.model_dump()))
         chk = self.r.check_infographic(spec)
         self._gate(chk, attempt)
         chart = self.r.resolve_block(spec.chart.model_copy(update={"type": "chart"})) if spec.chart else None
@@ -91,11 +95,12 @@ class Studio:
              "chart": chart, "takeaways": spec.takeaways, "orientation": spec.orientation,
              "footnote": spec.footnote, "sources": self.r.source_list(chk.sources),
              "image_png": self.r.load_image(img.storage_key) if img and self.r.load_image else None}
-        data, meta = render_infographic.render(g, self.b)
+        data, meta = render_infographic.render(scrub(g), self.b)
         return self._file("png", spec.title, data, meta, chk, spec.model_dump(), kind="infographic")
 
     # -- data -----------------------------------------------------------------------------------
     def data(self, source_ids: list[str], fmt: str, title: str = "") -> list[Rendered]:
+        title = no_em_dash(title)
         ids = list(dict.fromkeys(source_ids))
         missing = [s for s in ids if s not in self.m.sources]
         empty = [s for s in ids if s in self.m.sources and not self.m.sources[s].rows]

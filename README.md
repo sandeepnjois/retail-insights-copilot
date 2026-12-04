@@ -5,7 +5,7 @@ ask questions in plain language about their **structured operational data** (sal
 inventory, labor, plan) and the **org standards** in their SOPs, and get grounded insights with
 conversation history.
 
-> **Status: Phase 1 — working chat system.** React chat UI → FastAPI (SSE) → LangGraph Copilot
+> **Status: Phase 1: working chat system.** React chat UI → FastAPI (SSE) → LangGraph Copilot
 > orchestrator → A2A specialist agents → MCP servers → Postgres (row-level security, pgvector), with
 > Redis for conversation context. See [Chat system](#chat-system). An **admin / governance** screen
 > shows usage and an MLflow trace of every chat turn. See [Governance & agent observability](#governance--agent-observability).

@@ -11,7 +11,7 @@ related_sops: [SOP-DM-001, SOP-SM-001]
 classification: Internal - Confidential (Loss Prevention)
 ---
 
-# SOP-DM-002 — Shrink, Margin & Loss Prevention Governance
+# SOP-DM-002: Shrink, Margin & Loss Prevention Governance
 
 ## 1. Purpose
 Protects merchandise margin by controlling two leaks: **shrink**, meaning inventory lost to
@@ -33,10 +33,10 @@ outside the promotional calendar. Both come straight off gross profit.
 | Measure | Green | Amber | Red |
 |---|---|---|---|
 | DM_03 Shrink % of Sales (store, fiscal month & QTD) | ≤ 1.50% | 1.51 – 2.00% | > 2.00% |
-| Shrink % — high-theft-tier SKUs only | ≤ 3.0% | 3.1 – 5.0% | > 5.0% |
+| Shrink %: high-theft-tier SKUs only | ≤ 3.0% | 3.1 – 5.0% | > 5.0% |
 | DM_02 Gross Margin vs Plan | ≥ −25 bps | −26 to −75 bps | < −75 bps |
 | Unplanned discount rate (% of gross sales, non-promo categories) | ≤ 5.0% | 5.1 – 7.0% | > 7.0% |
-| Gross margin absolute floor (store-week) | ≥ 50.0% | — | < 50.0% outside a planned promo week |
+| Gross margin absolute floor (store-week) | ≥ 50.0% | - | < 50.0% outside a planned promo week |
 
 Benchmark: the industry average shrink for specialty retail is about 1.4–1.6% of sales.
 
@@ -82,9 +82,9 @@ The DM splits the margin variance against plan into:
 ### 5.3 Discount authority matrix
 | Discount type | Associate | Dept Lead / MOD | Store Manager | District Manager |
 |---|---|---|---|---|
-| Price match (verified competitor price) | — | ✔ | ✔ | ✔ |
+| Price match (verified competitor price) | - | ✔ | ✔ | ✔ |
 | Damaged / open-box | up to 10% | up to 20% | up to 30% | > 30% |
-| Service recovery | — | up to $25 | up to $75 per transaction | > $75 or any blanket offer |
+| Service recovery | - | up to $25 | up to $75 per transaction | > $75 or any blanket offer |
 | Category-wide or SKU-wide markdown | ✖ | ✖ | ✖ | Requires Merchandising approval |
 
 - A **blanket** service-recovery offer, for example "15% off any boot while sizes are out", is

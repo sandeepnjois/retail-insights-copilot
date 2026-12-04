@@ -22,6 +22,7 @@ conversation and renders the file with the organisation's branding.
    - Numbers in prose, KPI tiles and takeaways must be copied exactly from the sources or the answers. Don't
      compute new figures (sums, differences, averages); say "about twice", "the largest", or leave the number
      out. Keep citations like [D2] after facts in documents.
+   - Never use an em dash in any text you write; use a comma, colon, parentheses or a new sentence instead.
    - If the conversation has no material for what is asked (e.g. no data yet), say so and stop: never fill a
      file with invented content.
 4. Make only what your request asks for. The latest question in the conversation may ask for several files;

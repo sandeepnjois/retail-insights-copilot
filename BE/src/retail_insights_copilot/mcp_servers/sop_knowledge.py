@@ -61,7 +61,7 @@ def _cite(r: dict) -> dict:
             "excerpt": " ".join(r["content"].replace("#", "").split())[:280]}
 
 
-@mcp.tool()
+@mcp.tool(title="SOP list")
 async def list_sops(ctx: Context) -> dict:
     """List the SOP documents available to the caller: id, title, version, effective date, who it applies
     to, related KPIs, and the section outline."""
@@ -75,7 +75,7 @@ async def list_sops(ctx: Context) -> dict:
     return {"persona": scope.persona, "documents": docs}
 
 
-@mcp.tool()
+@mcp.tool(title="SOP search")
 async def search_sops(ctx: Context, query: str, top_k: int = 5) -> dict:
     """Find the SOP sections most relevant to a question (semantic + keyword hybrid search).
     Returns section text with ids you can cite, e.g. "SOP-SM-001 Section 5.4".
@@ -94,7 +94,7 @@ async def search_sops(ctx: Context, query: str, top_k: int = 5) -> dict:
                          "citation": _cite(r)} for r in rows]}
 
 
-@mcp.tool()
+@mcp.tool(title="SOP section")
 async def get_sop_section(ctx: Context, sop_id: str, section: str) -> dict:
     """Get the full text of one SOP section, including its subsections (e.g. section "5" returns 5.1-5.5).
 

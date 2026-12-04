@@ -9,3 +9,6 @@
 - Before finishing FE work, run `npm run build` and `npm run lint` in `FE/`.
 - When you change a prompt template, say whether it still needs registering/promoting in MLflow.
 - Entire project has to be usecase agnostic, never build any feature specific to the current usecase.
+- Never use an em dash anywhere: UI text, code, comments, prompts, docs, seed content. Use a comma, colon,
+  parentheses or a new sentence. Generated text (answers, titles, reports) is scrubbed by
+  `BE/src/retail_insights_copilot/typography.py`; `BE/tests/test_typography.py` fails on any em dash in the repo.

@@ -1,8 +1,9 @@
+import { useAgentNames } from '../../agents'
 import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'
 import type { AdminFilters, AnswerCacheStats, TurnOnly, UsageOverview } from '../../types'
 import { DayChart } from './DayChart'
-import { AGENT_LABEL, fmtCompact, fmtDateTime, fmtInt, fmtMs, fmtPct } from './format'
+import { fmtCompact, fmtDateTime, fmtInt, fmtMs, fmtPct } from './format'
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: React.ReactNode }) {
   return (
@@ -19,6 +20,7 @@ export function UsageTab({ filters, onDrill }: {
   filters: AdminFilters
   onDrill: (patch: Partial<AdminFilters> & { only?: TurnOnly }) => void
 }) {
+  const agentName = useAgentNames()
   const [data, setData] = useState<UsageOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cache, setCache] = useState<AnswerCacheStats | null>(null)
@@ -122,7 +124,7 @@ export function UsageTab({ filters, onDrill }: {
                 <tr key={`${r.agent_name}-${r.tool_name}`}
                     className={i > 0 && data.by_tool[i - 1].agent_name !== r.agent_name ? 'group-start' : ''}>
                   <td>{i === 0 || data.by_tool[i - 1].agent_name !== r.agent_name
-                    ? <span className={`agent-tag a-${r.agent_name}`}>{AGENT_LABEL[r.agent_name] ?? r.agent_name}</span> : ''}</td>
+                    ? <span className={`agent-tag a-${r.agent_name}`}>{agentName(r.agent_name)}</span> : ''}</td>
                   <td><code>{r.tool_name}</code></td>
                   <td className="num">{fmtInt(r.calls)}</td><td className="num">{fmtInt(r.errors)}</td>
                   <td className="num">{r.errors ? fmtPct(r.errors, r.calls) : '–'}</td>

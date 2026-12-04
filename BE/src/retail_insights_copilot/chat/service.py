@@ -43,6 +43,7 @@ from retail_insights_copilot.copilot.orchestrator import Copilot, TurnCancelled,
 from retail_insights_copilot.llm import active_model, async_openai_client, resolve_model, use_model
 from retail_insights_copilot.prompts.registry import registry
 from retail_insights_copilot.prompts.session import SessionContextStore, prompt_vars
+from retail_insights_copilot.typography import no_em_dash, scrub
 from retail_insights_copilot.uploads.repository import UploadRepository
 
 log = logging.getLogger("chat")
@@ -65,7 +66,8 @@ def clean_title(raw: str) -> str:
 
 
 def sse(event: str, data: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+    """Every event the user sees goes out here, so the house style (no em dashes) is applied here."""
+    return f"event: {event}\ndata: {json.dumps(scrub(data), default=str)}\n\n"
 
 
 class ChatService:
@@ -288,6 +290,8 @@ class ChatService:
                 self._answering.pop(cid, None)
                 watch.cancel()
 
+            result.answer, result.charts, result.citations = (           # house style: no em dashes
+                no_em_dash(result.answer), scrub(result.charts), scrub(result.citations))
             content = [*result.blocks, {"type": "text", "text": result.answer}, *result.charts,
                        *({"type": "file", **f} for f in result.files),
                        *({"type": "citation", **c} for c in result.citations)]

@@ -1,9 +1,10 @@
+import { useAgentNames } from '../../agents'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { adminApi, ApiError } from '../../api'
 import type { AuditCall, TurnDetail } from '../../types'
 import { CloseIcon } from '../Icons'
 import { Markdown } from '../Markdown'
-import { AGENT_LABEL, fmtDateTime, fmtInt, fmtMs, pretty } from './format'
+import { fmtDateTime, fmtInt, fmtMs, pretty } from './format'
 import { SpanDetail } from './SpanDetail'
 import { SpanTree } from './SpanTree'
 import { SqlBlock } from '../Sql'
@@ -21,6 +22,7 @@ const TRACE_NOTE: Record<TurnDetail['trace_status'], string> = {
 
 /** One chat turn in full: the MLflow trace (span waterfall + span details), the answer, and the tool-call audit. */
 export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose: () => void }) {
+  const agentName = useAgentNames()
   const [turn, setTurn] = useState<TurnDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('trace')
@@ -119,7 +121,7 @@ export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose:
                     <tbody>
                       {turn.sources.map((s) => (
                         <tr key={s.id}>
-                          <td><code>{s.id}</code></td><td>{AGENT_LABEL[s.agent ?? ''] ?? s.agent}</td>
+                          <td><code>{s.id}</code></td><td>{agentName(s.agent)}</td>
                           <td>{s.title ?? s.sop_id}{s.sql && <details><summary className="small muted">SQL</summary><SqlBlock sql={s.sql} /></details>}</td>
                           <td>{s.cited ? 'yes' : <span className="muted">no</span>}</td>
                           <td className="num">{s.row_count ?? ''}</td>
@@ -155,7 +157,7 @@ export function TurnDrawer({ messageId, onClose }: { messageId: string; onClose:
                 <tbody>
                   {turn.audit.map((c) => (
                     <tr key={c.tool_use_id} className={c.status !== 'success' ? 'is-error' : ''}>
-                      <td><span className={`agent-tag a-${c.agent_name}`}>{AGENT_LABEL[c.agent_name] ?? c.agent_name}</span></td>
+                      <td><span className={`agent-tag a-${c.agent_name}`}>{agentName(c.agent_name)}</span></td>
                       <td><code>{c.tool_name}</code></td>
                       <td>{c.status === 'success' ? <span className="status status-ok">✓ ok</span>
                         : <span className="status status-bad">● {c.status}</span>}</td>

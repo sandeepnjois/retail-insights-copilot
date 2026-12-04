@@ -226,6 +226,7 @@ export interface Step {
   status: 'running' | 'done' | 'error'
   detail?: string
   tool?: string
+  tool_title?: string
   target?: string
   source_ids?: string[]
   row_count?: number | null

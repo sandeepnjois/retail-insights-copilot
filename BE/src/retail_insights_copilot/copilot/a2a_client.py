@@ -100,11 +100,13 @@ class RemoteAgent:
                 kind = meta.get("event")
                 if kind == "tool_call":
                     await emit("agent.step", {"id": meta["step_id"], "parent_id": parent_step, "agent": self.key,
-                                              "kind": "tool_call", "tool": meta.get("tool"), "label": status_text,
+                                              "kind": "tool_call", "tool": meta.get("tool"),
+                                              "tool_title": meta.get("tool_title"), "label": status_text,
                                               "input": meta.get("input", {}), "status": "running"})
                 elif kind == "tool_result":
                     await emit("agent.step", {"id": meta["step_id"], "parent_id": parent_step, "agent": self.key,
-                                              "kind": "tool_call", "tool": meta.get("tool"), "label": status_text,
+                                              "kind": "tool_call", "tool": meta.get("tool"),
+                                              "tool_title": meta.get("tool_title"), "label": status_text,
                                               "status": "error" if meta.get("status") == "error" else "done",
                                               "row_count": meta.get("row_count"),
                                               "source_ids": meta.get("source_ids", []),

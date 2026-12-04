@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { downloadCsv, slug } from '../csv'
 import type { CitationBlock } from '../types'
-import { AGENT_NAMES } from './AgentActivity'
+import { useAgentNames } from '../agents'
 import { DataTable } from './DataTable'
 import { DownloadIcon, TableIcon } from './Icons'
 import { SqlBlock } from './Sql'
@@ -14,6 +14,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
   setOpen: (v: boolean) => void
   highlight: string | null
 }) {
+  const agentName = useAgentNames()
   const refs = useRef<Record<string, HTMLLIElement | null>>({})
   const [preview, setPreview] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
@@ -77,7 +78,7 @@ export function Sources({ citations, open, setOpen, highlight }: {
                 <div className="source-top">
                   {c.id && <span className={`cite cite-${c.id[0]}`}>{c.id}</span>}
                   <span className="source-title">{(c.title ?? `${c.source} Section ${c.section}`).replace(/§\s?/g, 'Section ')}</span>
-                  {c.agent && <span className="muted small">via {AGENT_NAMES[c.agent] ?? c.agent}</span>}
+                  {c.agent && <span className="muted small">via {agentName(c.agent)}</span>}
                   {c.verified && <span className="pill pill-verified" title={`Verified query “${c.verified.name}” (v${c.verified.version}): known-good SQL approved by your organisation, not written for this answer.`}>✓ verified</span>}
                   {c.reused && <span className="pill pill-reused" title="This answer reused a source from earlier in the conversation; no new query was run.">earlier in this chat</span>}
                 </div>

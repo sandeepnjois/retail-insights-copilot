@@ -145,7 +145,7 @@ class VizExecutor(AgentExecutor):
             step = f"viz-{uuid.uuid4().hex[:8]}"
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
                 [new_text_part(f"Validating chart spec: {title}")],
-                metadata={"event": "tool_call", "step_id": step, "tool": "submit_chart", "label": f"Validating chart spec: {title}"}))
+                metadata={"event": "tool_call", "step_id": step, "tool": "submit_chart", "tool_title": "Chart check", "label": f"Validating chart spec: {title}"}))
             t0 = time.perf_counter()
             clean, errors = validate_spec(spec, columns, data_rows)
             ok = clean is not None and len(charts) < MAX_CHARTS
@@ -161,7 +161,7 @@ class VizExecutor(AgentExecutor):
                      else f"Spec rejected ({len(errors)} issue(s)), revising")
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
                 [new_text_part(label)],
-                metadata={"event": "tool_result", "step_id": step, "tool": "submit_chart",
+                metadata={"event": "tool_result", "step_id": step, "tool": "submit_chart", "tool_title": "Chart check",
                           "status": "success" if ok else "error"}))
             if ok:
                 return "Accepted. It will be rendered with the real data."

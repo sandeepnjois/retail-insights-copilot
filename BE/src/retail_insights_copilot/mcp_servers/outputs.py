@@ -151,7 +151,7 @@ async def _render(ctx: Context, tool: str, make) -> dict:
 
 
 # -- tools --------------------------------------------------------------------------------------------------
-@mcp.tool()
+@mcp.tool(title="Material")
 async def get_material(ctx: Context) -> dict:
     """What you can build from: the conversation's questions and answers, its data sources (D#), passages (S#, U#),
     the charts the user saw (C#), generated images (I#), and the format skills you can read."""
@@ -161,7 +161,7 @@ async def get_material(ctx: Context) -> dict:
             "brand": brand().name}
 
 
-@mcp.tool()
+@mcp.tool(title="Skill")
 async def read_skill(ctx: Context, name: Literal["document", "deck", "spreadsheet", "infographic", "image"]) -> dict:
     """Read the guidance for one output format before you create it."""
     p = await registry().aget(f"skill_{name}")
@@ -169,7 +169,7 @@ async def read_skill(ctx: Context, name: Literal["document", "deck", "spreadshee
     return {"skill": name, "guidance": p.template, "prompt": p.ref}
 
 
-@mcp.tool()
+@mcp.tool(title="Source")
 async def read_source(ctx: Context, source_id: str, offset: int = 0, limit: int = 50) -> dict:
     """More rows of a data source (the material shows only a sample)."""
     m, _, _, _ = await _material(ctx)
@@ -181,33 +181,33 @@ async def read_source(ctx: Context, source_id: str, offset: int = 0, limit: int 
             "rows": s.rows[offset:offset + limit], "excerpt": s.excerpt or None}
 
 
-@mcp.tool()
+@mcp.tool(title="Document")
 async def create_document(ctx: Context, document: DocumentSpec,
                           formats: list[Literal["docx", "pdf", "md"]] = ["docx"]) -> dict:  # noqa: B006
     """Create a document (report, summary, brief) in one or more formats from one document model."""
     return await _render(ctx, "create_document", lambda st, a: st.document(document, list(formats), a))
 
 
-@mcp.tool()
+@mcp.tool(title="Deck")
 async def create_deck(ctx: Context, deck: DeckSpec) -> dict:
     """Create a slide deck (PPTX). New charts become native, editable PowerPoint charts."""
     return await _render(ctx, "create_deck", lambda st, a: st.deck(deck, a))
 
 
-@mcp.tool()
+@mcp.tool(title="Infographic")
 async def create_infographic(ctx: Context, infographic: InfographicSpec) -> dict:
     """Create a one-page infographic (PNG): headline numbers, one chart, takeaways, sources."""
     return await _render(ctx, "create_infographic", lambda st, a: st.infographic(infographic, a))
 
 
-@mcp.tool()
+@mcp.tool(title="Export")
 async def export_data(ctx: Context, source_ids: list[str], format: Literal["xlsx", "csv"] = "xlsx",  # noqa: A002
                       title: str = "") -> dict:
     """Export data sources as an Excel workbook (one formatted sheet per source + an About sheet) or CSV files."""
     return await _render(ctx, "export_data", lambda st, a: st.data(source_ids, format, title))
 
 
-@mcp.tool()
+@mcp.tool(title="Image")
 async def generate_image(ctx: Context, prompt: str, title: str,
                          aspect: Literal["square", "landscape", "portrait"] = "landscape") -> dict:
     """Generate an illustration (PNG) with the image model. Never for charts, numbers or text: those are drawn from

@@ -113,7 +113,7 @@ async def _allowed_tables(ctx: Context) -> set[str]:
     return {t["name"] for t in (await _catalog(ctx))["tables"]}
 
 
-@mcp.tool()
+@mcp.tool(title="Data catalog")
 async def get_data_catalog(ctx: Context) -> dict:
     """Describe the tenant database: every table and column with its business meaning, keys and
     join paths, the data period and SQL guidance. Call this before writing SQL for run_sql."""
@@ -121,7 +121,7 @@ async def get_data_catalog(ctx: Context) -> dict:
     return await _catalog(ctx)
 
 
-@mcp.tool()
+@mcp.tool(title="KPI list")
 async def list_kpis(ctx: Context) -> dict:
     """List the caller's KPIs: code, name, definition, formula, unit, direction (higher/lower is better),
     targets per store and related SOPs. Use the code with run_kpi."""
@@ -174,7 +174,7 @@ async def _targets(conn, kpi_id, stores: list[str]) -> dict:
     return out
 
 
-@mcp.tool()
+@mcp.tool(title="KPI")
 async def run_kpi(ctx: Context, kpi_code: str, start_date: date | None = None, end_date: date | None = None,
                   first_week: int | None = None, last_week: int | None = None) -> dict:
     """Compute a governed KPI per unit of the caller's scope (plus the roll-up across all of it) for a period, with
@@ -245,7 +245,7 @@ async def run_kpi(ctx: Context, kpi_code: str, start_date: date | None = None, e
     }
 
 
-@mcp.tool()
+@mcp.tool(title="KPI by week")
 async def run_kpi_by_week(ctx: Context, kpi_code: str, first_week: int = 27, last_week: int = 39) -> dict:
     """Compute a governed KPI for each fiscal week (per store, with GREEN/AMBER/RED status). Use this for
     trends and "which weeks were worst/best" questions.
@@ -299,7 +299,7 @@ async def run_kpi_by_week(ctx: Context, kpi_code: str, first_week: int = 27, las
     }
 
 
-@mcp.tool()
+@mcp.tool(title="SQL query")
 async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
     """Run ONE read-only PostgreSQL SELECT against the tenant schema and return the rows.
 
@@ -338,7 +338,7 @@ def _verified(ctx: Context) -> VerifiedQueryRepository:
     return VerifiedQueryRepository(pools(ctx).meta)
 
 
-@mcp.tool()
+@mcp.tool(title="Verified search")
 async def search_verified_queries(ctx: Context, question: str) -> dict:
     """Find verified queries: known-good SQL approved by the organisation, that answer a request like this one.
     Check this before writing SQL. If a match answers the request (possibly with other parameter values, e.g.
@@ -363,7 +363,7 @@ async def search_verified_queries(ctx: Context, question: str) -> dict:
                     "their default. Write SQL with run_sql only for what no match answers."}
 
 
-@mcp.tool()
+@mcp.tool(title="Verified query")
 async def run_verified_query(ctx: Context, query_id: str, parameters: dict[str, Any] | None = None,
                              purpose: str = "") -> dict:
     """Run a verified query (from search_verified_queries) with parameter values. Values are checked against

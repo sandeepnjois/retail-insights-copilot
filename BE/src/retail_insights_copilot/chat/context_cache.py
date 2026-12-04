@@ -40,6 +40,7 @@ from psycopg_pool import AsyncConnectionPool
 from redis.asyncio import Redis
 
 from retail_insights_copilot.config import settings
+from retail_insights_copilot.typography import scrub
 
 RELEASE_LOCK = """
 if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end
@@ -147,6 +148,7 @@ class ConversationContext:
     # -- write --------------------------------------------------------------------------
     async def append(self, conversation_id: str, message: dict, new_leaf: str) -> None:
         """Write-through after Postgres commit. Keeps the last N, moves the leaf, refreshes TTL."""
+        message = scrub(message) if message.get("role") == "assistant" else message   # house style
         ctx_k, meta_k, _ = self._keys(conversation_id)
         if not await self.redis.exists(meta_k):
             return       # nothing cached (expired); the next load rehydrates from Postgres

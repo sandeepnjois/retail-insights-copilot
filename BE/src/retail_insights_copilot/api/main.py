@@ -208,6 +208,13 @@ async def me(request: Request, user: User) -> dict:
     return await _me(request, user, ctx)
 
 
+@app.get("/api/agents")
+async def agents(request: Request, user: User) -> dict[str, str]:
+    """Display names of the specialist agents, from their Agent Cards (the use-case profile can rename them):
+    the one place the UI takes agent names from."""
+    return {a.key: a.card.name for a in await request.app.state.directory.all()}
+
+
 @app.get("/api/me/credits")
 async def my_credits(request: Request, user: User) -> dict:
     """Today's credit balance: used, remaining, and when it resets (the user's local midnight)."""

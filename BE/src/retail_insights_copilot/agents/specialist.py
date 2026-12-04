@@ -65,6 +65,7 @@ from retail_insights_copilot.security.scope import InternalAuthMiddleware, inter
 log = logging.getLogger("a2a")
 MAX_ROWS_TO_LLM = 120
 MAX_ROWS_KEPT = 500          # rows kept with a citation (charts, CSV download)
+ROLLUP_LABEL = "All (total)"  # the roll-up row of a KPI result, next to one row per unit of the user's scope
 
 
 def _result_of(tool: str, data: dict) -> dict | None:
@@ -74,6 +75,9 @@ def _result_of(tool: str, data: dict) -> dict | None:
             else data.get("weeks") if tool == "run_kpi_by_week" else None)
     if not rows:
         return None
+    roll = data.get("rollup_across_your_stores") if tool == "run_kpi" else None
+    if roll and roll.get("value") is not None:      # the whole scope's figure is part of the cited result
+        rows = [*rows, {"store_id": ROLLUP_LABEL, **roll}]
     cols = data.get("columns") or list(dict.fromkeys(k for r in rows for k in r))
     return {"columns": cols, "rows": rows[:MAX_ROWS_KEPT],
             "truncated": bool(data.get("truncated")) or len(rows) > MAX_ROWS_KEPT}

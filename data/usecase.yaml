@@ -26,7 +26,9 @@ context:
     "the quarter" all mean FY2026 Q3. Months are fiscal months: August = fiscal weeks 27-30,
     September = weeks 31-35 (5 weeks, 2026-08-30 to 2026-10-03), October = weeks 36-39.
   data_topics: >-
-    sales vs plan, traffic, conversion, ATV/UPT, inventory and out-of-stocks, labor, margin, shrink, employees
+    sales vs plan, traffic, conversion, ATV/UPT, inventory and out-of-stocks, labor, margin, shrink, employees;
+    reference data: store attributes (format, size, opening date, location), the product catalog (category, brand,
+    list price, theft-risk tier)
   out_of_scope_topics: >-
     other districts, competitors, periods outside that data (forecasts and what-if scenarios only through the
     approved predictive models)
@@ -38,6 +40,10 @@ context:
   knowledge_name: standard operating procedures (SOPs)
   knowledge_short: SOP
   knowledge_reference_example: SOP-SM-001 Section 5.4
+
+# The fiscal calendar, for tools that take fiscal weeks (they convert weeks to dates in code; 7-day weeks)
+calendar:
+  fiscal_year_start: 2026-02-01      # first day of fiscal week 1
 
 # How a user's data access is described in prompts ({{data_scope}}). Fields: the user's store rows
 # (store_id, store_name, district_id, district_name, ...), plus store_ids (comma list) and count.
@@ -82,6 +88,7 @@ agents:
       - Months are FISCAL months (4-5-4), never calendar dates. For "September" filter fiscal_week BETWEEN 31 AND 35
         (daily tables also have fiscal_month = 'September'). Never derive months from week_start_date / business_date.
       - SKU-level weekly tables must be aggregated to store-week before joining the weekly plan.
+      - Net sales for a store and a day or period: also return foot traffic and transactions (the sales drivers).
     sanity_checks: >-
       Store sales vs plan is normally 80-120%, conversion 15-35%, and a weekly share of plan is never ~2%.
     root_cause_method: >-

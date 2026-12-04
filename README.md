@@ -260,7 +260,7 @@ their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are M
 
 | MCP server | Tools |
 |---|---|
-| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_week` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
+| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi` (governed SQL from `app.kpi_definitions`, per store plus the roll-up across the user's stores, with status, the target bands behind it and the components the value is computed from; periods as dates or fiscal weeks), `run_kpi_by_week`, `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
 | `sop-knowledge` | `list_sops`, `search_sops` (pgvector cosine + full-text, RRF fused), `get_sop_section` |
 | `user-docs` | `list_documents`, `search_documents` (hybrid, like SOPs), `read_document` (page / slide range), `query_tables` (DuckDB SQL over spreadsheet sheets) |
 | `models` | `list_models` (the persona's enabled models and their inputs), `describe_model` (model card), `run_model` (inputs checked against the model's schema and the user's stores, then the endpoint is called) |
@@ -863,6 +863,9 @@ one are faster, cheaper and consistent, and say so with a **✓ verified** badge
   and they are listed in its prompt. It runs a match with `run_verified_query`, setting parameters from the request
   ("September" → weeks 31-35). Values are checked against their types and inserted as typed SQL literals (never
   pasted as text), then the SQL goes through the same guard, read-only role and row-level security as `run_sql`.
+  Governed KPIs come first: when the request names a KPI from the catalog (its name, or the acronym in its name),
+  the same step tells the analyst to answer it with `run_kpi`, and a verified query is used only when it answers
+  the same measure at the same grain (a breakdown by category doesn't answer a request for the overall figure).
 - **Badge.** The result cites like any data source (`[D1]`), with **✓ verified** in the sources panel and the query
   name on its SQL.
 - **Measured.** Every use is a `run_verified_query` row in `app.tool_calls` (query id, parameters, exact SQL, store

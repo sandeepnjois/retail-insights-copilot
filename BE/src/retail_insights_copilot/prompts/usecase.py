@@ -4,6 +4,7 @@ generic prompts need, kept out of code and out of the prompt templates. See the 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -47,6 +48,13 @@ class UseCase:
         fields = _Blank({**stores[0], "store_ids": ", ".join(s["store_id"] for s in stores), "count": len(stores)})
         tpl = labels.get("single" if len(stores) == 1 else "multiple") or "{store_ids}"
         return tpl.format_map(fields).strip()
+
+    @property
+    def fiscal_year_start(self) -> date | None:
+        """First day of fiscal week 1 (`calendar.fiscal_year_start`), so tools can turn fiscal weeks into dates
+        in code instead of the model doing date arithmetic. None when the use case has no fiscal calendar."""
+        v = (self.raw.get("calendar") or {}).get("fiscal_year_start")
+        return v if isinstance(v, date) else date.fromisoformat(str(v)) if v else None
 
     @property
     def vocabulary(self) -> dict[str, list[str]]:

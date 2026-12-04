@@ -16,6 +16,7 @@ security and robustness. Each answer is graded against the set, and every run is
 | `fixtures/` | Files the upload questions attach (vendor scorecard CSV, store visit notes, a supplier memo carrying a prompt injection). |
 | `run_regression.py` | Runs the conversations against the live app, grades the answers and logs the run to MLflow. |
 | `judge.py` | LLM judge prompt and output schema. |
+| `dashboard.py` | Cross-run dashboard (`make eval-dashboard`): iterations, accuracy, cost, latency, what each run covered, per-question grid. |
 | `eval_config.yaml` | Users, judge model, scoring weights, concurrency, token prices. |
 | `runs/<run name>/` | Local copy of each run's results (git-ignored). |
 
@@ -62,7 +63,8 @@ make up                                        # the app must be running
 make eval                                      # everything (~30-45 min at concurrency 2)
 make eval ARGS="--conversations CV03,CV13"     # a subset
 make eval ARGS="--scenarios SC07,SC27,SC28"    # e.g. only the security scenarios
-make eval ARGS="--difficulty 'Very easy'"      # the grounding questions (whole conversations asked, matching turns graded)
+make eval ARGS="--difficulty 'Very easy'"      # the grounding questions (turns up to the last matching one asked, matching turns graded)
+make eval ARGS="--difficulty 'Very easy' --campaign very-easy-accuracy --notes 'what changed'"   # one iteration of an improvement effort
 make eval ARGS="--model claude-sonnet-5-5"      # answer every turn with another chat model (one of CHAT_MODELS)
 make eval ARGS="--groups Diagnostics,'Simulation & forecasting'"   # by category group
 make eval ARGS="--limit 5 --name smoke"        # quick smoke test
@@ -70,8 +72,13 @@ make eval ARGS="--rejudge <run_id>"            # re-grade a past run's saved ans
 make eval ARGS="--min-accuracy 85 --fail-on-regression"   # CI gate: exit 1 on failure
 ```
 
-Each run opens a new chat per conversation for the listed user and asks the turns in order. The chats are
-deleted afterwards (`--keep-conversations` keeps them). Use `--notes "what changed"` to describe the run.
+Each run opens a new chat per conversation for the listed user and asks the turns in order, up to the last turn
+that is graded (later turns can't change any grade, so they aren't asked; earlier ones are, as context). The chats
+are deleted afterwards (`--keep-conversations` keeps them). Use `--notes "what changed"` to describe the run.
+
+**What a run covered** is recorded with it: the `eval_scope` tag and param (filters, e.g. `difficulty=Very easy`,
+and "N graded of M turns asked"), `difficulty_levels` and `turns_asked`. `--campaign <name>` tags the runs of one
+improvement effort; the dashboard numbers them Run 1, Run 2, ... in order.
 
 ## The three metrics
 
@@ -155,6 +162,19 @@ more.
 **Re-judging.** Use `--rejudge <run_id>` after editing the answer key or the judge prompt. It re-grades
 that run's saved answers without calling the app, so you see the effect of the grading change alone.
 
+## Dashboard
+
+```bash
+make eval-dashboard                                   # all eval runs; pick a campaign on the page
+make eval-dashboard ARGS="--campaign very-easy-accuracy"
+```
+
+One self-contained page (`eval/runs/dashboard.html`, read from MLflow): the latest run against the first of the
+campaign (accuracy, pass rate, cost per question, latency p50), a trend chart per headline metric, a table of every
+run (what it covered, accuracy, pass / partial, correctness, route, violations, cost, latency, questions fixed and
+broken vs the previous run, git sha, model, notes, link to the MLflow run) and a question x run grid of Pass /
+Partial / Fail. It is rebuilt after every eval run and logged with the run as an artifact.
+
 ## Typical loop
 
 1. Run the full set once and treat it as the baseline.
@@ -164,3 +184,7 @@ that run's saved answers without calling the app, so you see the effect of the g
    `comparison.md` and `failures.md`, and from a failing question open its trace.
 4. Keep the change if accuracy holds or improves and latency and cost don't get worse, or if the
    trade-off is worth it.
+
+Keep the judge, its model and the answer key fixed across the runs of a campaign, so a change in accuracy is a
+change in the copilot, not in the grading. Fix the copilot generically (prompt rules, tools, the semantic layer),
+never with question-specific wording: the same fixes have to work for the next use case.

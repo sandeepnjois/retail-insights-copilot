@@ -21,10 +21,11 @@ import uuid
 from datetime import date, timedelta
 from typing import Any
 
-from retail_insights_copilot.kpis import to_psycopg
+from retail_insights_copilot.kpis import kpis_named, to_psycopg
 from retail_insights_copilot.llm import aembed
-from retail_insights_copilot.mcp_servers.common import (Context, caller, jsonable, new_server, pools, result_title,
-                                                        scoped_query, serve, settings)
+from retail_insights_copilot.mcp_servers.common import (Context, caller, column_units, jsonable, new_server, pools,
+                                                        result_title, scoped_query, serve, settings)
+from retail_insights_copilot.prompts.usecase import usecase
 from retail_insights_copilot.security.sql_guard import SqlRejected, check_sql
 from retail_insights_copilot.verified.repository import VerifiedQueryRepository
 from retail_insights_copilot.verified.template import (TemplateError, describe_params, parse_params, render,
@@ -149,18 +150,52 @@ async def list_kpis(ctx: Context) -> dict:
                            "lower_is_better: <= green is GREEN, > red is RED, else AMBER."}
 
 
+def week_dates(first_week: int, last_week: int) -> tuple[date, date]:
+    """Fiscal weeks -> (first day, last day), from the use case's fiscal calendar (calendar.fiscal_year_start)."""
+    fy = usecase().fiscal_year_start
+    if fy is None:
+        raise ValueError("This data has no fiscal calendar configured; pass start_date and end_date instead.")
+    if not 1 <= first_week <= last_week <= 53:
+        raise ValueError("Weeks must satisfy 1 <= first_week <= last_week <= 53.")
+    return fy + timedelta(days=(first_week - 1) * 7), fy + timedelta(days=last_week * 7 - 1)
+
+
+async def _targets(conn, kpi_id, stores: list[str]) -> dict:
+    """The target bands a KPI's status is judged against, per unit of the caller's scope (plus the default used for
+    the roll-up), so an answer can say *why* a value is GREEN / AMBER / RED, not just that it is."""
+    rows = await (await conn.execute(
+        "SELECT store_id, green_threshold, red_threshold FROM app.kpi_thresholds WHERE kpi_id = %s", (kpi_id,))).fetchall()
+    by = {r["store_id"]: r for r in rows}
+    out = {}
+    for key in [*stores, None]:
+        t = by.get(key) or by.get(None)
+        if t:
+            out[key or "rollup"] = {"green": jsonable(t["green_threshold"]), "red": jsonable(t["red_threshold"])}
+    return out
+
+
 @mcp.tool()
-async def run_kpi(ctx: Context, kpi_code: str, start_date: date = date(2026, 8, 2),
-                  end_date: date = date(2026, 10, 31)) -> dict:
-    """Compute a governed KPI per store (plus the rollup across the caller's stores) for a date range,
-    with GREEN/AMBER/RED status against target. Weekly KPIs include whole fiscal weeks inside the range.
+async def run_kpi(ctx: Context, kpi_code: str, start_date: date | None = None, end_date: date | None = None,
+                  first_week: int | None = None, last_week: int | None = None) -> dict:
+    """Compute a governed KPI per unit of the caller's scope (plus the roll-up across all of it) for a period, with
+    GREEN/AMBER/RED status, the target bands behind the status, and the components the KPI is computed from.
+
+    Give the period EITHER as fiscal weeks (first_week/last_week, preferred for fiscal months, quarters and weeks:
+    the dates are worked out for you) OR as dates (start_date/end_date). Weekly KPIs include whole fiscal weeks
+    inside the range. Default: the whole data period.
 
     Args:
-        kpi_code: e.g. "SM_01" (Net Sales vs Plan) or "DM_03" (Shrink % of Sales). See list_kpis.
-        start_date: first day of the range (default: start of FY2026 Q3, 2026-08-02).
-        end_date: last day of the range (default: end of FY2026 Q3, 2026-10-31).
+        kpi_code: a governed KPI code (see list_kpis).
+        start_date: first day of the range.
+        end_date: last day of the range.
+        first_week: first fiscal week of the range (instead of dates).
+        last_week: last fiscal week of the range (instead of dates; defaults to first_week).
     """
     scope = await caller(ctx)
+    if first_week is not None or last_week is not None:
+        start_date, end_date = week_dates(first_week or last_week, last_week or first_week)
+    start_date = start_date or date.fromisoformat(DATA_PERIOD["start_date"])
+    end_date = end_date or date.fromisoformat(DATA_PERIOD["end_date"])
     async with pools(ctx).meta.connection() as conn:
         d = await (await conn.execute("""
             SELECT kpi_id, kpi_code, kpi_name, unit, direction, evaluate_on, formula, sql_template,
@@ -181,23 +216,33 @@ async def run_kpi(ctx: Context, kpi_code: str, start_date: date = date(2026, 8, 
             r["status"] = (await (await conn.execute("SELECT app.kpi_status(%s, %s::varchar, %s::numeric) s",
                            (d["kpi_id"], r["store_id"], r.get(field)))).fetchone())["s"]
         roll = rollup[0] if rollup else {}
-        if roll.get("value") is not None and len(scope.stores) > 1:
+        multi = len(scope.stores) > 1
+        # the roll-up's status is judged on the same field as each unit's (e.g. a variance, not the raw value)
+        if multi and roll.get(field) is not None:
             roll["status"] = (await (await conn.execute("SELECT app.kpi_status(%s, NULL, %s::numeric) s",
-                              (d["kpi_id"], roll["value"]))).fetchone())["s"]
+                              (d["kpi_id"], roll[field]))).fetchone())["s"]
+        targets = await _targets(conn, d["kpi_id"], list(scope.stores) if multi else
+                                 [r["store_id"] for r in rows])
+    if not multi:
+        targets.pop("rollup", None)
     return {
         "kpi": {"code": d["kpi_code"], "name": d["kpi_name"], "unit": d["unit"], "direction": d["direction"],
                 "formula": d["formula"], "status_evaluated_on": field},
-        "period": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
+        "period": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat(),
+                   **({"fiscal_weeks": f"{first_week or last_week}-{last_week or first_week}"}
+                      if first_week or last_week else {})},
         "by_store": rows,
-        "rollup_across_your_stores": roll,
+        "rollup_across_your_stores": roll if multi else {},
+        "column_units": column_units(list(rows[0]) if rows else []),
+        "targets": targets,
+        "status_rule": f"{d['direction']} on {field}: " + (
+            "GREEN at or above green, RED below red, AMBER in between" if d["direction"] == "higher_is_better"
+            else "GREEN at or below green, RED above red, AMBER in between"),
         "citation": {"kind": "kpi", "kpi_code": d["kpi_code"], "title": f"{d['kpi_code']} {d['kpi_name']}",
                      "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": to_psycopg(d["sql_template"]),
                      "params": {k: v.isoformat() for k, v in params.items()}, "row_count": len(rows),
                      "scope": list(scope.stores), "duration_ms": ms},
     }
-
-
-FY_START = date(2026, 2, 1)
 
 
 @mcp.tool()
@@ -236,9 +281,8 @@ async def run_kpi_by_week(ctx: Context, kpi_code: str, first_week: int = 27, las
     t0 = time.perf_counter()
     weeks = []
     for w in range(first_week, last_week + 1):
-        ws = FY_START + timedelta(days=(w - 1) * 7)
-        _, rows, _ = await scoped_query(pools(ctx).agent, scope, sql_text,
-                                        {"start_date": ws, "end_date": ws + timedelta(days=6)})
+        ws, we = week_dates(w, w)
+        _, rows, _ = await scoped_query(pools(ctx).agent, scope, sql_text, {"start_date": ws, "end_date": we})
         for r in rows:
             weeks.append({"fiscal_week": w, "week_start": ws.isoformat(), "store_id": r["store_id"],
                           "value": r.get("value"), "status": status(r["store_id"], r.get(d["evaluate_on"])),
@@ -284,7 +328,7 @@ async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
     ms = int((time.perf_counter() - t0) * 1000)
     return {
         "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
-        "row_limit": settings().sql_row_limit,
+        "row_limit": settings().sql_row_limit, "column_units": column_units(cols),
         "citation": {"kind": "sql", "title": result_title(purpose), "tables": checked.tables, "sql": checked.sql,
                      "row_count": len(rows), "scope": list(scope.stores), "duration_ms": ms},
     }
@@ -307,7 +351,11 @@ async def search_verified_queries(ctx: Context, question: str) -> dict:
     [vector] = await aembed([" ".join(question.split())[:2000]])
     hits = await _verified(ctx).search(scope.user_id, scope.persona, vector, k=settings().verified_matches,
                                        min_similarity=settings().verified_min_similarity)
-    return {"matches": [{"query_id": h["query_id"], "name": h["name"], "description": h["description"] or "",
+    async with pools(ctx).meta.connection() as conn:
+        catalog = await (await conn.execute(
+            "SELECT kpi_code AS code, kpi_name AS name FROM app.kpi_definitions WHERE is_active")).fetchall()
+    return {"kpis_named": [dict(k) for k in kpis_named(question, [dict(k) for k in catalog])],
+            "matches": [{"query_id": h["query_id"], "name": h["name"], "description": h["description"] or "",
                          "parameters": describe_params(parse_params(h["parameters"])),
                          "similarity": h["similarity"], "answers_questions_like": h["matched_question"],
                          "tables": h["tables"]} for h in hits],

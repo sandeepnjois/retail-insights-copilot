@@ -20,7 +20,8 @@ Calendar: {{calendar_notes}}
    model's period inputs using the calendar above.
    {{scenario_guidance}}
 3. Leave the data-scope input out unless the user names specific {{scope_unit}} within their access; it defaults
-   to everything they may see.
+   to everything they may see. Likewise leave every other optional input (baseline period, assumptions) at the
+   model's default unless the user asked for a specific value.
 4. Run each scenario with run_model and a short `purpose` title. To compare options ("10% vs 20%", "weekdays or
    weekends"), run each one; every run is its own result. If a run fails on its inputs, fix them and retry (at
    most twice).

@@ -106,7 +106,9 @@ def select_questions(a) -> list[dict]:
                        "expected_sources": r["expected_sources"], "must_not": r["must_not"],
                        "attachments": [x.strip() for x in r["attachments"].split(";") if x.strip()],
                        "graded": not levels or r["difficulty"].lower() in levels})
-        out.append({"conversation_id": cv, "username": username, "questions": qs})
+        # turns after the last graded one can't affect any grade: don't ask them (earlier turns are context)
+        last = max(i for i, q in enumerate(qs) if q["graded"]) if any(q["graded"] for q in qs) else -1
+        out.append({"conversation_id": cv, "username": username, "questions": qs[: last + 1]})
     return out[: a.limit] if a.limit else out
 
 
@@ -869,6 +871,8 @@ def main() -> int:
     ap.add_argument("--concurrency", type=int, default=CFG["run"]["concurrency"], help="conversations in parallel")
     ap.add_argument("--name", help="MLflow run name (default eval-<timestamp>)")
     ap.add_argument("--notes", default="", help="free-text description of what changed in this run")
+    ap.add_argument("--campaign", default="", help="groups the runs of one improvement effort (e.g. very-easy-accuracy); "
+                                                  "the dashboard shows them in order as iterations")
     ap.add_argument("--experiment", default=None,
                     help="name of this run's new MLflow experiment (default <experiment_prefix>/<run name>)")
     ap.add_argument("--baseline", default="last", help="compare with: last | best | <run_id> | none (default last)")
@@ -911,7 +915,14 @@ def main() -> int:
     for r in rows:
         for k, v in (r.get("prompts") or {}).items():
             prompts_used.setdefault(k, set()).add(str(v))
+    asked = sum(len(c["questions"]) for c in convs) if not a.rejudge else len(rows)
+    filters = {k: getattr(a, k) for k in ("conversations", "scenarios", "users", "groups", "difficulty", "limit")
+               if getattr(a, k)}
+    scope = (", ".join(f"{k}={v}" for k, v in filters.items()) or "full set") + \
+        f" · {len(rows)} graded of {asked} turns asked" + (f" · re-judged {a.rejudge}" if a.rejudge else "")
     params = {
+        "eval_scope": scope, "difficulty_levels": a.difficulty or "all", "turns_asked": asked,
+        "campaign": a.campaign or "-",
         "models_used": ", ".join(models_used) or s.llm_model, "llm_model_env": s.llm_model,
         "chat_model": a.model or s.llm_model,
         "suggest_model_env": s.suggest_model, "embedding_model": s.embedding_model,
@@ -919,9 +930,7 @@ def main() -> int:
         "prompts": ", ".join(f"{k}@{'/'.join(sorted(v))}" for k, v in sorted(prompts_used.items())) or "-",
         "dataset_version": dataset_version(), "questions": len(rows),
         "conversations": len({r["conversation_id"] for r in rows}), "concurrency": a.concurrency,
-        "filters": json.dumps({k: getattr(a, k) for k in ("conversations", "scenarios", "users", "groups", "difficulty",
-                                                          "limit")
-                               if getattr(a, k)}) or "{}",
+        "filters": json.dumps(filters),
         "weights": json.dumps(CFG["scoring"]["weights"]),
         **git_info(),
     }
@@ -941,7 +950,10 @@ def main() -> int:
         import mlflow
 
         run = mlflow.start_run(run_name=run_name, description=a.notes or None,
-                               tags={"eval_type": "regression", **extra_tags, **{k: params[k] for k in ("git_sha", "dataset_version")}})
+                               tags={"eval_type": "regression", **extra_tags, "eval_scope": scope,
+                                     "difficulty_levels": params["difficulty_levels"],
+                                     **({"campaign": a.campaign} if a.campaign else {}),
+                                     **{k: params[k] for k in ("git_sha", "dataset_version")}})
         run_id = run.info.run_id
     # re-judging: by default compare with the run whose answers were re-graded (isolates the grading change)
     baseline = find_baseline(a.rejudge if a.rejudge and a.baseline == "last" else a.baseline, run_id,
@@ -982,6 +994,13 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             print(f"MLflow logging failed: {e}")
             mlflow.end_run("FAILED")
+        try:   # the cross-run dashboard, now including this run; a copy goes with the run
+            import dashboard
+            page = dashboard.build(a.campaign or None)
+            mlflow.MlflowClient().log_artifact(run_id, str(page))
+            print(f"Dashboard: {page}")
+        except Exception as e:  # noqa: BLE001 - the dashboard is a view; never fail the run for it
+            print(f"could not build the dashboard: {e}")
 
     # ---- console summary
     print("\n" + "=" * 72)

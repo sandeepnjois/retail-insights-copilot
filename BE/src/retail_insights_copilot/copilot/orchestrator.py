@@ -329,6 +329,16 @@ def tree_list(trees: list[dict]) -> str:
                      + f": {first_sentence(t.get('description') or '')}" for t in trees)
 
 
+def with_user_message(request: str, question: str) -> str:
+    """What a specialist receives: the orchestrator's self-contained request, plus the user's own words this turn.
+    A paraphrase can lose what the user actually asked for (the items, not just their count; the unit they used),
+    so the agent sees both: the request for scope and period, the message for intent and wording."""
+    q = " ".join((question or "").split())
+    if not q or q.lower() in " ".join(request.split()).lower():
+        return request
+    return f"{request}\n\nThe user's message this turn (for intent and wording; answer the request above): \"{q[:1000]}\""
+
+
 def first_sentence(text: str) -> str:
     text = " ".join(text.split())
     i = text.find(". ")
@@ -390,10 +400,11 @@ class Copilot:
                     counters[p] = start + 100
                 t0 = time.perf_counter()
                 interrupted: list[dict] = []
+                sent = with_user_message(request, question)
                 try:
-                    with obs.span(agent.tool_name, "TOOL", inputs={"request": request},
+                    with obs.span(agent.tool_name, "TOOL", inputs={"request": sent},
                                   attributes={"a2a.agent": agent.card.name, "a2a.citation_start": start}) as sp:
-                        reply = await asyncio.wait_for(agent.ask(request, {
+                        reply = await asyncio.wait_for(agent.ask(sent, {
                             "user": user, "conversation_id": conversation_id, "message_id": message_id,
                             "citation_start": start, "today": today,
                             "prompt_vars": prompt_vars(session, agent.key, today=today), "llm_model": active_model(),
@@ -453,7 +464,9 @@ class Copilot:
                 note = (f"\n\nNOTE: the results you cite among {', '.join(carded)} are shown to the user as data cards "
                         f"under your answer (at most {MAX_DATA_CARDS}, in the order you cite them; the rest stay in the "
                         "sources list). Do not list those rows or repeat their values in your text; summarise the "
-                        "insight. Cite the results that carry the answer, not every result you received."
+                        "insight. Exception: when the user asked which items, to list them or how many there are "
+                        "(at most 10), or which is highest / lowest, name the items with their values as your rules "
+                        "say. Cite the results that carry the answer, not every result you received."
                         if carded else "")
                 estimates = [c["id"] for c in found if c.get("kind") == "model"]
                 if estimates:

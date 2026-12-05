@@ -1,5 +1,5 @@
-import { Children, isValidElement, useRef, type ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { Children, createContext, isValidElement, useContext, useMemo, useRef, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { downloadCsv } from '../csv'
 import type { CitationBlock } from '../types'
@@ -60,42 +60,52 @@ function DownloadableTable({ children }: { children: ReactNode }) {
   )
 }
 
+/** What the source chips need; passed by context so the renderer's components below stay the same between renders. */
+const Cites = createContext<{ byId: Record<string, CitationBlock>; onCite?: (id: string) => void }>({ byId: {} })
+
+function Link({ href, children }: { href?: string; children?: ReactNode }) {
+  const { byId, onCite } = useContext(Cites)
+  if (href?.startsWith('#cite-')) {
+    const id = href.slice(6)
+    return <CiteChip id={id} source={byId[id]} onCite={onCite}>{children}</CiteChip>
+  }
+  if (href === '#ref') return <em className="ref">[{children}]</em>
+  if (href === '#ref-inline') return <em className="ref">{children}</em>
+  return <a href={href} target="_blank" rel="noreferrer">{children}</a>
+}
+
+// Defined once, not per render: a new component type on every render would remount the answer's paragraphs, and
+// whatever holds on to their text (the read-aloud highlight, a selection) would lose it.
+const COMPONENTS: Components = {
+  h1: ({ children }) => <Section>{children}</Section>,
+  h2: ({ children }) => <Section>{children}</Section>,
+  h3: ({ children }) => <Section>{children}</Section>,
+  h4: ({ children }) => <Section>{children}</Section>,
+  p: ({ children }) => {
+    const t = plain(children).trim()
+    const kids = Children.toArray(children)
+    const boldOnly = kids.length === 1 && isValidElement(kids[0]) && kids[0].type === 'strong' && t.length <= 50
+    if (LABEL.test(t) || boldOnly) return <Section>{t.replace(/:$/, '')}</Section>
+    return <p>{children}</p>
+  },
+  a: ({ href, children }) => <Link href={href}>{children}</Link>,
+  table: ({ children }) => <DownloadableTable>{children}</DownloadableTable>,
+}
+const PLUGINS = [remarkGfm]
+
 /** Markdown answer: [D1]/[S2] become source chips, SOP references read as italic citations, headings and
  *  "Label:" lines become section headers, and tables can be downloaded. */
 export function Markdown({ text, onCite, sources }: {
   text: string; onCite?: (id: string) => void; sources?: CitationBlock[]
 }) {
-  const byId = Object.fromEntries((sources ?? []).filter((c) => c.id).map((c) => [c.id!, c]))
+  const byId = useMemo(() => Object.fromEntries((sources ?? []).filter((c) => c.id).map((c) => [c.id!, c])), [sources])
+  const cites = useMemo(() => ({ byId, onCite }), [byId, onCite])
+  const body = useMemo(() => prepare(text), [text])
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          h1: ({ children }) => <Section>{children}</Section>,
-          h2: ({ children }) => <Section>{children}</Section>,
-          h3: ({ children }) => <Section>{children}</Section>,
-          h4: ({ children }) => <Section>{children}</Section>,
-          p: ({ children }) => {
-            const t = plain(children).trim()
-            const kids = Children.toArray(children)
-            const boldOnly = kids.length === 1 && isValidElement(kids[0]) && kids[0].type === 'strong' && t.length <= 50
-            if (LABEL.test(t) || boldOnly) return <Section>{t.replace(/:$/, '')}</Section>
-            return <p>{children}</p>
-          },
-          a: ({ href, children }) => {
-            if (href?.startsWith('#cite-')) {
-              const id = href.slice(6)
-              return <CiteChip id={id} source={byId[id]} onCite={onCite}>{children}</CiteChip>
-            }
-            if (href === '#ref') return <em className="ref">[{children}]</em>
-            if (href === '#ref-inline') return <em className="ref">{children}</em>
-            return <a href={href} target="_blank" rel="noreferrer">{children}</a>
-          },
-          table: ({ children }) => <DownloadableTable>{children}</DownloadableTable>,
-        }}
-      >
-        {prepare(text)}
-      </ReactMarkdown>
+      <Cites.Provider value={cites}>
+        <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>{body}</ReactMarkdown>
+      </Cites.Provider>
     </div>
   )
 }

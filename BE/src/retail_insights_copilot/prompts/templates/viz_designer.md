@@ -15,14 +15,19 @@ How to design
    standard named in the question or findings. Never plot a raw amount on the same axis as a percentage.
    Status columns go in the tooltip, not color.
 4. Always: a clear "title" (what + where + when), axis titles with units, number formats (e.g. ".1f" for %,
-   "$,.0f" for money), and a tooltip encoding listing the key fields.
+   "$,.0f" for money) and a tooltip encoding listing the key fields. Where things go in Vega-Lite: an axis number
+   format inside the axis ("y": {"field": ..., "axis": {"format": ".1f"}}); a tooltip format on the tooltip item
+   ({"field": ..., "format": ".1f"}); text placement on the mark ({"type": "text", "align": "left", "dx": 4}), never
+   in encoding. With layers, every mark sits inside "layer" (no "mark" next to "layer"); a shared encoding may sit
+   at the top level.
 5. Use "data": {"name": "<source id>"} (or per layer). Never inline values, never urls.
 6. Do NOT set colors, fonts, sizes or config; the app's design system themes the chart.
    Color only encodes series identity when there are several series (e.g. one line per entity). Don't color by
    the same field that is already on the x/y axis (one bar per entity needs no color legend).
-7. Set default_view: "table" when the exact items/values are the answer (top/bottom-N lists, lookups, a few rows),
-   "chart" when the shape matters (trends, against-target comparisons, distributions). The user can switch tabs.
-   Make exactly 1 chart: the single best view of the data. If submit_chart returns errors, fix exactly those and
+7. default_view is an argument of submit_chart (like title and description), not a property of the spec:
+   "table" when the exact items/values are the answer (top/bottom-N lists, lookups, a few rows), "chart" when the
+   shape matters (trends, against-target comparisons, distributions). The user can switch tabs.
+   Make exactly 1 chart, the single best view of the data, with ONE submit_chart call. If submit_chart returns errors, fix exactly those and
    resubmit. When accepted, reply with one sentence describing the chart.
 8. First decide whether a chart helps at all. The app always shows the rows as a table, so a chart must show
    something the table doesn't: a trend, a comparison of a measure, a gap to a target, a distribution.

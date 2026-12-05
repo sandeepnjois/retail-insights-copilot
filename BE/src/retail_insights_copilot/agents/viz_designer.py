@@ -45,7 +45,9 @@ MAX_CHARTS = 1              # one card per result: a second chart would repeat t
 SAMPLE_ROWS = 40
 
 class SubmitChart(BaseModel):
-    spec: Any = Field(description="A complete Vega-Lite v6 spec as a JSON object. Data by name only, e.g. {'name': 'D1'}.")
+    spec: Any = Field(description="A complete Vega-Lite v6 spec as a JSON object, and nothing else (title, description "
+                                  "and default_view are arguments of this tool). Data by name only, e.g. "
+                                  "{'name': 'D1'}.")
     title: str = Field("", description="Short title shown above the chart.")
     description: str = Field("", description="One sentence: what the chart shows and the takeaway.")
     default_view: Literal["table", "chart"] = Field("chart", description=(
@@ -128,7 +130,7 @@ class VizExecutor(AgentExecutor):
                                                           "default_view": default_view, "spec": spec}) as sp:
                 result = await validate_and_keep(spec, title, description, default_view)
                 verdict = ("accepted" if result.startswith("Accepted") else
-                           "limit_reached" if result.startswith("Limit") else "rejected")
+                           "not_used" if result.startswith("A chart was already accepted") else "rejected")
                 sp.set_attributes({"validation": verdict})
                 sp.set_outputs({"verdict": verdict, "feedback_to_model": result})
                 if verdict == "rejected":
@@ -142,13 +144,25 @@ class VizExecutor(AgentExecutor):
                     spec = json.loads(spec)
                 except json.JSONDecodeError as e:
                     return f"Rejected: `spec` is not valid JSON ({e.msg} at char {e.pos}). Send it as a JSON object."
+            if isinstance(spec, dict) and spec.get("default_view") in ("table", "chart") and default_view == "chart":
+                default_view = spec["default_view"]       # a tool argument written inside the spec still counts
+            if charts:
+                # one chart per result: a second submission (often a parallel call in the same response) is not a
+                # failed chart, so it isn't recorded as one
+                log.info("viz designer: extra chart '%s' ignored (limit %d)", title, MAX_CHARTS)
+                return f"A chart was already accepted (limit {MAX_CHARTS}); this one was not used. Stop."
             step = f"viz-{uuid.uuid4().hex[:8]}"
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
                 [new_text_part(f"Validating chart spec: {title}")],
                 metadata={"event": "tool_call", "step_id": step, "tool": "submit_chart", "tool_title": "Chart check", "label": f"Validating chart spec: {title}"}))
             t0 = time.perf_counter()
             clean, errors = validate_spec(spec, columns, data_rows)
-            ok = clean is not None and len(charts) < MAX_CHARTS
+            ok = clean is not None
+            if ok and charts:          # a parallel call got there first (no await between this check and append)
+                await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
+                    [new_text_part("Extra chart not used")],
+                    metadata={"event": "tool_result", "step_id": step, "tool": "submit_chart", "tool_title": "Chart check", "status": "success"}))
+                return f"A chart was already accepted (limit {MAX_CHARTS}); this one was not used. Stop."
             if ok:
                 used = sorted({n["name"] for n in _named(clean)})
                 charts.append({"spec": clean, "title": title, "description": description, "source_ids": used,
@@ -157,16 +171,13 @@ class VizExecutor(AgentExecutor):
                           "a2a_task_id": task_id, "input": {"title": title, "mark": _marks(spec)},
                           "status": "success" if ok else "error", "duration_ms": int((time.perf_counter() - t0) * 1000),
                           "error_message": "; ".join(errors)[:1000] or None})
-            label = (f"Chart accepted: {title}" if ok else f"Chart limit ({MAX_CHARTS}) reached" if clean is not None
-                     else f"Spec rejected ({len(errors)} issue(s)), revising")
+            label = f"Chart accepted: {title}" if ok else f"Spec rejected ({len(errors)} issue(s)), revising"
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
                 [new_text_part(label)],
                 metadata={"event": "tool_result", "step_id": step, "tool": "submit_chart", "tool_title": "Chart check",
                           "status": "success" if ok else "error"}))
             if ok:
                 return "Accepted. It will be rendered with the real data."
-            if clean is not None:
-                return f"Limit of {MAX_CHARTS} charts reached; stop."
             nonlocal rejections
             rejections += 1
             log.info("viz spec rejected (%d): %s", rejections, "; ".join(errors)[:500])
@@ -174,7 +185,8 @@ class VizExecutor(AgentExecutor):
             return "Rejected. Fix these and resubmit:\n- " + "\n- ".join(errors) + hint
 
         tool = StructuredTool.from_function(coroutine=submit_chart, name="submit_chart", args_schema=SubmitChart,
-                                            description="Validate and submit a Vega-Lite chart spec.")
+                                            description="Validate and submit ONE Vega-Lite chart spec (one call; "
+                                                        "resubmit only after a rejection).")
         model = chat_model().bind_tools([tool])
 
         async def agent(state: MessagesState):

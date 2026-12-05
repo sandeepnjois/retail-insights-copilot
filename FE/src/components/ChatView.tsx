@@ -29,7 +29,7 @@ interface LiveTurn {
 const PAGE = 20
 const textOf = (m: Message) => m.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n\n')
 
-export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity, pick, onFilesChanged, onChatFiles, onCredits }: {
+export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity, pick, prefill, onFilesChanged, onChatFiles, onCredits }: {
   me: Me
   conversationId: string | null
   title: string | null
@@ -37,6 +37,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   onTitle: (id: string, title: string) => void
   onActivity: (id: string) => void
   pick?: { upload: Upload; n: number } | null        // "Use in this chat" from the files library
+  prefill?: { text: string; n: number } | null       // an example question from the role guide -> composer
   onFilesChanged?: () => void
   onChatFiles?: (conversationId: string, count: number) => void   // keeps the sidebar paperclip in sync
   onCredits?: (credits: Credits) => void                           // balance after each turn
@@ -54,6 +55,11 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   const [vocab, setVocab] = useState<Vocabulary | null>(null)        // inline completion vocabulary
   const completer = useMemo(() => makeCompleter(vocab), [vocab])
   const [fill, setFill] = useState<{ text: string; n: number } | null>(null)   // suggested question -> composer
+  const [seenPrefill, setSeenPrefill] = useState(prefill)        // a new guide question: put it in the composer
+  if (prefill !== seenPrefill) {
+    setSeenPrefill(prefill)
+    if (prefill) setFill((f) => ({ text: prefill.text, n: (f?.n ?? 0) + 1 }))
+  }
   const [suggesting, setSuggesting] = useState(false)                // "ask next" being generated
 
   useEffect(() => { api.autocomplete().then(setVocab).catch(() => {}) }, [])

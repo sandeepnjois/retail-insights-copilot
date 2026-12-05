@@ -15,6 +15,11 @@
 #                           orchestrator also sees as the tool description
 # Values may be multi-line. An omitted value renders as empty text.
 
+# Which use case this profile is (the landing page lists the use cases a deployment serves)
+usecase:
+  key: retail-store-operations
+  label: Retail store operations
+
 context:
   assistant_name: Retail Insights Copilot
   # organization_name comes from app.tenants.tenant_name; set it here to override
@@ -246,6 +251,66 @@ agents:
       - Weekly business review decks: result vs plan first, then drivers, then actions. Use fiscal weeks and months
         as the conversation states them.
       - Name stores by name with the store id in parentheses on first mention.
+
+# The role guide (FE: "About your role" and the guided tour): example questions per persona and capability (the agent
+# keys of the Agent Cards above), and a few tips. A capability without examples here falls back to its card's.
+guide:
+  personas:
+    store_manager:
+      tips:
+        - Questions are about your own store; other stores and district rankings are outside your access.
+        - Name a period the way you think of it ("last quarter", "September", "week 31"); fiscal months are used.
+        - Ask "why" to get a driver-tree diagnosis, and "what should I do" to bring in the SOPs.
+      examples:
+        data_analyst:
+          - How did my store do against plan last quarter?
+          - What was my conversion rate in fiscal September?
+          - Which 5 products sold the most units in Q3?
+          - Show my weekly net sales vs plan as a chart.
+        diagnostic_analyst:
+          - Why did conversion dip in late August?
+          - What drove my sales miss in weeks 29 to 32?
+        sop_advisor:
+          - When do I have to escalate an out-of-stock?
+          - How much of a service-recovery discount can I approve?
+          - What's the weekday staffing ratio for floor associates?
+        scenario_analyst:
+          - What will my sales look like over the next 4 weeks?
+          - If my out-of-stock rate dropped to 3%, what would happen to conversion and sales?
+        viz_designer:
+          - Chart my weekly out-of-stock rate for the quarter.
+        report_builder:
+          - Summarise this chat as a PDF for my district manager.
+          - Make a 5-slide deck of my Q3 results.
+        document_analyst:
+          - Attach a spreadsheet or report and ask "what does this say about my store?"
+    district_manager:
+      tips:
+        - You see every store in the district; district figures are totals across stores, with the store breakdown.
+        - Name a period the way you think of it ("last quarter", "September", "week 31"); fiscal months are used.
+        - Ask "why" to get a driver-tree diagnosis, and "what does policy require" to bring in the SOPs.
+      examples:
+        data_analyst:
+          - Where did the district land against plan for Q3?
+          - Which store had the highest gross margin in Q3?
+          - Compare shrink % of sales across my stores.
+          - Show weekly sales vs plan by store as a chart.
+        diagnostic_analyst:
+          - Why is S104's shrink so high?
+          - What drove the margin drop at S101 in weeks 33 to 36?
+        sop_advisor:
+          - What triggers an LP store audit?
+          - When does a store go into Tier 3?
+        scenario_analyst:
+          - What will district sales look like next month?
+          - What if we cut weekday labor hours by 10% at S103?
+        viz_designer:
+          - Chart labor cost % of sales by store.
+        report_builder:
+          - Make a WBR deck for the district.
+          - Export the store scorecard to Excel.
+        document_analyst:
+          - Attach store visit notes and ask which actions are overdue.
 
 # How generated files look (outputs/brand.py). Colours are hex; logo / templates are optional paths in the repo.
 outputs:

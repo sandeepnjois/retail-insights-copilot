@@ -3,14 +3,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, authApi, UNAUTHORIZED } from './api'
 import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
-import { HelpPanel } from './components/HelpPanel'
+import { GuideTour } from './components/GuideTour'
+import { tourSeenKey } from './tour'
 import { LibraryPanel } from './components/LibraryPanel'
 import { ProfilePicker } from './components/ProfilePicker'
+import { RoleGuide, type GuideTab } from './components/RoleGuide'
 import { SignIn } from './components/SignIn'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
 import { settingsStore } from './settings'
-import type { Conversation, Me, Upload, Whoami } from './types'
+import type { Conversation, Me, RoleGuide as Guide, Upload, Whoami } from './types'
 
 const byRecency = (a: Conversation, b: Conversation) =>
   (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)
@@ -31,7 +33,12 @@ export default function App() {
     history.replaceState(null, '', id ? `#/c/${id}` : location.pathname)
   }
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ric.sidebar') === 'collapsed')
-  const [helpOpen, setHelpOpen] = useState(false)
+  const [guideTab, setGuideTab] = useState<GuideTab | null>(null)    // "About your role" drawer
+  const [guide, setGuide] = useState<Guide | null>(null)
+  const [guideFailed, setGuideFailed] = useState(false)
+  const [ask, setAsk] = useState<{ text: string; n: number } | null>(null)   // guide question -> composer
+  const [tourRun, setTourRun] = useState(0)                                  // Guide button clicks
+  const [, setTourTick] = useState(0)                                        // re-render once the tour is seen
   const [filesOpen, setFilesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const autoProfile = useRef(false)                       // the default profile opens once per page load
@@ -88,8 +95,9 @@ export default function App() {
   // (Re)load identity + sessions whenever the account starts or switches a role
   useEffect(() => {
     if (!chatting) return
-    setMe(null); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
-    api.startSession().then(setMe).catch((e) => setError(e.message))
+    setMe(null); setGuide(null); setGuideFailed(false); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
+    api.startSession().then((m) => { setMe(m); api.guide().then(setGuide).catch(() => setGuideFailed(true)) })
+      .catch((e) => setError(e.message))
     api.conversations(null, 50, true).then((p) => setPinned(p.items)).catch(() => setPinned([]))
     loadMore(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -129,7 +137,10 @@ export default function App() {
         onSignOut={signOut}
         onSwitchRole={who.acting ? switchRole : undefined}
         onAdmin={isAdmin ? () => { setAdminView('admin'); setActiveId(null) } : undefined}
-        onHelp={() => setHelpOpen(true)}
+        onHelp={() => setGuideTab('overview')}
+        onGuide={() => setTourRun((n) => n + 1)}
+        guideNew={!localStorage.getItem(tourSeenKey(me))}
+        brand={guide?.usecase}
         onFiles={() => setFilesOpen(true)}
         onSettings={() => setSettingsOpen(true)}
         collapsed={collapsed}
@@ -164,11 +175,18 @@ export default function App() {
           return c ? [{ ...c, last_message_at: new Date().toISOString() }, ...list.filter((x) => x !== c)] : list
         })}
         pick={pick}
+        prefill={ask}
         onFilesChanged={() => setFilesVersion((v) => v + 1)}
         onChatFiles={(id, n) => { if ((all.find((c) => c.conversation_id === id)?.file_count ?? 0) !== n) patch(id, { file_count: n }) }}
         onCredits={(credits) => setMe((m) => m && { ...m, credits })}
       />
-      {helpOpen && <HelpPanel me={me} onClose={() => setHelpOpen(false)} />}
+      {guideTab && (
+        <RoleGuide me={me} guide={guide} failed={guideFailed} tab={guideTab} onClose={() => setGuideTab(null)}
+                   onAsk={(q) => { setGuideTab(null); setActiveId(null); setAsk((a) => ({ text: q, n: (a?.n ?? 0) + 1 })) }} />
+      )}
+      <GuideTour key={user} me={me} guide={guide} run={tourRun} hint={!localStorage.getItem(tourSeenKey(me))}
+                 onSeen={() => { localStorage.setItem(tourSeenKey(me), '1'); setTourTick((t) => t + 1) }}
+                 onOpenGuide={setGuideTab} onNewChat={() => setActiveId(null)} />
       {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
       {filesOpen && (
         <LibraryPanel refreshKey={filesVersion} onClose={() => setFilesOpen(false)}

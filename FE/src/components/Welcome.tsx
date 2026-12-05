@@ -22,7 +22,7 @@ export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void })
       <p className="muted">Ask about {scope}: performance, drivers, and what the SOPs require. Answers cite the
         exact tables and SOP sections they come from.</p>
 
-      <div className="kpi-strip">
+      <div className="kpi-strip" data-tour="kpis">
         {kpis === null && [0, 1, 2].map((i) => <div key={i} className="kpi-card skeleton" />)}
         {kpis?.map((k) => (
           <div key={k.kpi_code} className={`kpi-card status-${(k.status ?? 'none').toLowerCase()}`}>
@@ -36,7 +36,7 @@ export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void })
         ))}
       </div>
 
-      <div className="suggestions">
+      <div className="suggestions" data-tour="suggestions">
         {me.suggestions.map((s) => (
           <button key={s} type="button" className="suggestion" onClick={() => onPick(s)}>{s}</button>
         ))}

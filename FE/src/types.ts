@@ -508,3 +508,44 @@ export interface DriverTreeDetail extends DriverTreeRow {
                  feedback_rating: number | null }[]
 }
 export interface TreeValidation { ok: boolean; problems: string[]; outline: DiagnosisNode[]; tree_key: string | null }
+
+/** A use case this deployment serves (the landing page's use-case picker). */
+export interface UseCase {
+  key: string
+  label: string                     // e.g. the domain, as people name it
+  name: string                      // the assistant's name for it
+  organization: string
+  description: string
+  domain: string
+  data_period: string
+  active: boolean
+}
+
+/** The role guide: what the signed-in persona can see, ask and do (GET /api/me/guide). */
+export interface RoleGuide {
+  usecase: UseCase
+  persona: { code: string; name: string; description: string; review_cadence: string; tips: string[] }
+  scope: { label: string; unit: string; items: { id: string; name: string }[] }
+  data_period: string
+  calendar: string
+  data_topics: string
+  knowledge: { name: string; short: string }
+  starter_questions: string[]
+  capabilities: { key: string; name: string; description: string; skills: { name: string; description: string }[];
+                  examples: string[] }[]
+  documents: { id: string; title: string; version?: string; effective_date?: string; owner?: string;
+               applies_to: string[]; related_kpis: string[]; sections: { section: string; title: string }[] }[]
+  tables: { name: string; description: string; scoped: boolean;
+            columns: { name: string; type: string; description: string }[] }[]
+  models: { name: string; kind: string; description: string }[]
+  trees: { name: string; kpis: string[]; description: string }[]
+  out_of_scope: string
+}
+
+export interface GuideDocument {
+  id: string; title: string; version?: string; effective_date?: string; owner?: string
+  sections: { section: string; content: string }[]
+}
+
+export interface TablePreview { table: string; columns: string[]; rows: Record<string, unknown>[]; limit: number }
+

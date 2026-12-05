@@ -146,7 +146,7 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
   const bars = [0.55, 0.8, 1, 0.8, 0.55].map((w) => Math.max(0.12, Math.min(1, level * 9 * w)))
 
   return (
-    <form className={`composer ${attachments.length ? 'has-files' : ''}`} onSubmit={(e) => { e.preventDefault(); send() }}>
+    <form className={`composer ${attachments.length ? 'has-files' : ''}`} data-tour="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
       {attachments.length > 0 && (
         <div className="attach-row">
           {attachments.map((a) => {
@@ -163,7 +163,7 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
       )}
       {onAttach && mode === 'type' && (
         <>
-          <button type="button" className="icon-btn voice-btn attach-btn" onClick={() => fileInput.current?.click()}
+          <button type="button" className="icon-btn voice-btn attach-btn" data-tour="attach" onClick={() => fileInput.current?.click()}
                   title="Attach files (PDF, PowerPoint, Word, Excel, CSV, Markdown, text)" aria-label="Attach files">
             <PaperclipIcon />
           </button>
@@ -238,7 +238,7 @@ export function Composer({ onSend, disabled, locked, placeholder, attachments = 
       ) : (
         <>
           <span className="composer-actions">
-          <button type="button" className="icon-btn voice-btn" onClick={startRecording}
+          <button type="button" className="icon-btn voice-btn" data-tour="voice" onClick={startRecording}
                   disabled={mode === 'transcribing' || speaking || !!locked}
                   title={speaking ? 'Stop read-aloud to dictate' : 'Dictate'} aria-label="Dictate a message"><MicIcon /></button>
           {onLiveVoice && (

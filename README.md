@@ -19,6 +19,9 @@ conversation history.
 > "if out-of-stocks drop to 3%, what does conversion do?" are answered by predictive models hosted outside the copilot,
 > registered by admins (endpoint, personas, on/off) and run by a Scenario Analyst agent. See
 > [What-if simulation & forecasting](#what-if-simulation--forecasting).
+> **Role guide and tour:** each role can see what it can ask (KPIs with live status, the data it can query with a
+> row preview, the SOPs it can read, example questions per capability, what's out of bounds), and a guided tour shows
+> new users around. See [Role guide, tour and use cases](#role-guide-tour-and-use-cases).
 >
 > **What's next:** driver-based simulation and saved scenarios, KPI driver-tree diagnostics, automated insights,
 > alerts, dashboards, generated reports/decks, memory, a semantic layer, connectors and a cloud-agnostic
@@ -445,6 +448,34 @@ cost the gateway reports for each image (`IMAGE_PRICE_USD` when it reports none)
   of a cent). Platform admins aren't metered.
 - The sidebar shows what's left and when it refills, updated after every answer (`credits` SSE event,
   `GET /api/me/credits`).
+
+## Role guide, tour and use cases
+
+Made for people trying the copilot for the first time (peers, analysts giving feedback), and generic: every word
+comes from the use-case profile, the persona seed, the Agent Cards and the registries, not from the UI code.
+
+- **Use case** (role tiles page): a picker of the use cases the deployment serves (`GET /api/usecases`; today the one
+  profile loaded from `USECASE_FILE`, named by its `usecase: {key, label}` block), with the organisation and data
+  period. The page lists more as more profiles are served.
+- **About your role** (the ⓘ button in the sidebar; `GET /api/me/guide`): tabs for
+  - *Overview*: the role, its data access, data period, topics, review rhythm, starter questions, tips, and what is
+    outside what it can ask;
+  - *What you can ask*: one card per capability the role is offered (the same rule as the orchestrator: forecasts only
+    with a granted model, why-questions only with a granted driver tree), with the granted models and trees, and
+    example questions. Clicking one opens a new chat with it in the composer;
+  - *KPIs*: definition, formula, target bands per store and the current value with its status;
+  - *Data*: the tables the copilot queries, their columns, and a preview of the rows the person may see
+    (`GET /api/me/guide/data/{table}`, through the tenant-data MCP server, so row-level security applies);
+  - *SOPs*: the documents the role can read, opened in full (`GET /api/me/guide/sops/{id}`, through the SOP MCP server,
+    so the documents' readable-by lists apply).
+- **Guide** (bottom of the sidebar, roles only, not the admin screens): a guided tour that spotlights the composer,
+  suggestions, KPI cards, attachments, voice, what an answer contains, the role guide, chats, files, settings and
+  switching roles. Steps only appear for what is on screen and offered to the role. On a first visit in a role the
+  button pulses and offers the tour once; it never starts by itself.
+
+Example questions and tips per persona live in the profile (`guide.personas.<persona>.examples.<agent key>` and
+`tips`); a capability without examples there shows its Agent Card's skill examples. `tests/test_guide.py` checks the
+profile's guide block against the capabilities the code knows.
 
 ## Settings and personalisation
 

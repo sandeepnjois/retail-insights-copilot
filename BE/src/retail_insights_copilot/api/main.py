@@ -30,6 +30,7 @@ from retail_insights_copilot.accounts.router import COOKIE
 from retail_insights_copilot.accounts.router import router as auth_router
 from retail_insights_copilot.admin.repository import AdminRepository
 from retail_insights_copilot.admin.router import router as admin_router
+from retail_insights_copilot.api.guide import router as guide_router
 from retail_insights_copilot.api.voice import router as voice_router
 from retail_insights_copilot.api.voice_live import router as voice_live_router
 from retail_insights_copilot.chat.answer_cache import AnswerCache
@@ -118,6 +119,7 @@ app.include_router(trees_router)
 app.include_router(settings_router)
 app.include_router(uploads_router)
 app.include_router(outputs_router)
+app.include_router(guide_router)
 
 
 def repo(request: Request) -> ChatRepository:

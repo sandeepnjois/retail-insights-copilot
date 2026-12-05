@@ -317,6 +317,7 @@ blockquote { margin: 6px 0 0; padding: 4px 10px; border-left: 3px solid var(--so
 .modal p { margin: 0 0 18px; color: var(--ink-2); font-size: 14px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .btn { padding: 8px 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); font-weight: 550; }
+.btn.btn-sm { padding: 5px 11px; border-radius: 8px; font-size: 13px; }       /* header actions */
 .btn-danger { background: var(--red); border-color: var(--red); color: #fff; }
 
 /* ---------- charts (Vega-Lite via vega-embed) ---------- */
@@ -835,7 +836,9 @@ a { color: var(--data); }
 /* ---------- role picker (after sign-in) ---------- */
 .picker-head { margin-bottom: 40px; }
 .picker-who { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.picker-sub { margin: -12px 0 20px; font-size: 14px; }
+.tiles-divider { display: flex; align-items: center; gap: 12px; margin: 32px 0 16px; color: var(--muted);
+  font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.tiles-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .persona-tile:disabled { cursor: progress; opacity: 0.8; }
 .persona-tile .tile-name { font-size: 15px; }
 .tile-as { margin-top: 2px; font-size: 11.5px; }
@@ -1202,3 +1205,111 @@ tr.is-off td:last-child { opacity: 1; }
 .composer-actions .voice-btn, .composer-actions .send { width: 34px; height: 34px; }
 .composer-actions .send { border-radius: 10px; font-size: 17px; }
 .composer-actions .live-wrap { display: inline-flex; }
+
+/* ---------- role guide ("About your role") ---------- */
+.drawer.role-guide { width: min(640px, 100vw); display: flex; flex-direction: column; }
+.drawer.role-guide .drawer-body { flex: 1; min-height: 0; padding-top: 12px; }
+.role-guide .drawer-tabs { overflow-x: auto; }
+.guide-sec { margin-bottom: 20px; }
+.guide-sec h3, .guide-doc-title { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 10px; }
+.guide-doc-title { text-transform: none; letter-spacing: 0; font-size: 16px; color: var(--ink); margin: 12px 0 2px; }
+.guide-lead { font-size: 14.5px; line-height: 1.55; color: var(--ink-2); margin: 0 0 14px; }
+.guide-facts { display: grid; grid-template-columns: 92px 1fr; gap: 8px 12px; margin: 0; font-size: 13.5px; }
+.guide-facts dt { color: var(--muted); }
+.guide-facts dd { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.guide-chip { display: inline-block; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--ink-2); font-size: 12.5px; }
+.guide-list { margin: 0; padding-left: 18px; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); }
+.guide-list.compact { margin: 2px 0 8px; font-size: 13px; }
+.guide-note { margin: 0 0 14px; }
+.guide-questions { display: flex; flex-direction: column; gap: 6px; }
+.guide-q { text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 8px 12px;
+  font-size: 13.5px; color: var(--ink-2); }
+.guide-q:hover { border-color: var(--accent); color: var(--ink); }
+.guide-q::before { content: "↗"; color: var(--muted); margin-right: 8px; }
+.guide-cap { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; }
+.guide-cap-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14.5px; }
+.guide-cap p { margin: 4px 0 10px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.guide-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); flex: none; }
+.guide-dot.agent-data_analyst { background: var(--data); }
+.guide-dot.agent-sop_advisor { background: var(--sop); }
+.guide-dot.agent-scenario_analyst { background: var(--model); }
+.guide-dot.agent-document_analyst { background: var(--doc); }
+.guide-dot.agent-diagnostic_analyst { background: var(--dm); }
+.guide-dot.agent-report_builder { background: var(--admin); }
+.kpi-def-now { display: flex; align-items: center; gap: 8px; }
+.kpi-now { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--admin-soft); color: var(--ink-2); }
+.kpi-now.status-green { background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); }
+.kpi-now.status-amber { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
+.kpi-now.status-red { background: color-mix(in srgb, var(--red) 13%, transparent); color: var(--red); }
+.guide-table { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; overflow: hidden; }
+.guide-table-head { width: 100%; display: flex; align-items: baseline; gap: 10px; padding: 10px 14px; border: 0; background: none; text-align: left; font-size: 13px; }
+.guide-table-head code { font-weight: 600; color: var(--ink); }
+.guide-table-head .muted { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-caret { color: var(--muted); font-size: 15px; }
+.guide-table.is-open .guide-table-head .muted { white-space: normal; }
+.guide-table-body { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.guide-cols { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.guide-cols td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.guide-cols td:first-child { white-space: nowrap; width: 1%; }
+.guide-preview { width: 100%; }
+.guide-preview-scroll { overflow: auto; max-height: 280px; border: 1px solid var(--line); border-radius: 8px; margin-top: 4px; }
+.guide-preview table { border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.guide-preview th, .guide-preview td { padding: 5px 9px; border-bottom: 1px solid var(--line); white-space: nowrap; text-align: left; }
+.guide-preview th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; }
+.guide-docrow { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+.guide-docrow-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; }
+.guide-sections { display: flex; flex-wrap: wrap; gap: 5px; }
+.guide-sections .guide-chip { background: var(--admin-soft); font-size: 11.5px; }
+.guide-doc-sec { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 10px; font-size: 13.5px; }
+
+/* ---------- use case on the role tiles page ---------- */
+.usecase-row { display: flex; align-items: center; gap: 10px; margin: -28px 0 28px; min-width: 0; }
+.usecase-label { font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.usecase-desc { font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uc-select { position: relative; flex: none; }
+.uc-trigger { display: inline-flex; align-items: center; gap: 8px; font: inherit; font-size: 13.5px; font-weight: 550; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px 5px 11px; cursor: pointer; }
+.uc-trigger:hover { border-color: var(--muted); }
+.uc-trigger[aria-expanded="true"] .uc-chevron { transform: rotate(180deg); }
+.uc-chevron { color: var(--muted); transition: transform 0.15s; }
+.uc-menu { position: absolute; left: 0; top: calc(100% + 4px); z-index: 20; min-width: 100%; width: max-content; max-width: min(560px, calc(100vw - 48px));
+  margin: 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.14); }
+.uc-menu button { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; border: 0;
+  background: none; padding: 7px 10px; border-radius: 7px; text-align: left; cursor: pointer; color: var(--ink); font: inherit; }
+.uc-menu button:hover { background: rgb(0 0 0 / 0.05); }
+.uc-option { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.uc-option-label { font-size: 13.5px; font-weight: 550; }
+.uc-option-meta { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.uc-check { color: var(--accent, var(--ink)); flex: none; }
+
+/* ---------- guided tour ---------- */
+.guide-btn { display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 7px 10px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink-2); font-weight: 600; font-size: 13px; text-align: left; }
+.guide-btn:hover { border-color: var(--accent); color: var(--ink); }
+.guide-btn-q, .guide-rail { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 12px; }
+.guide-btn-sub { margin-left: auto; font-weight: 450; font-size: 12px; color: var(--muted); }
+.guide-rail { width: 30px; height: 30px; font-size: 14px; }
+.guide-btn.is-new, .guide-rail.is-new { animation: guide-pulse 2.2s ease-out 3; }
+@keyframes guide-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  70% { box-shadow: 0 0 0 10px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .guide-btn.is-new, .guide-rail.is-new { animation: none; } }
+.guide-hint { position: fixed; z-index: 45; width: 250px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); font-size: 13px; color: var(--ink-2); display: flex; flex-direction: column; gap: 8px; }
+.guide-hint-actions { display: flex; align-items: center; gap: 12px; }
+.tour { position: fixed; inset: 0; z-index: 90; }
+.tour-catch { position: absolute; inset: 0; }
+.tour-dim { position: absolute; inset: 0; background: rgb(12 14 12 / 0.5); pointer-events: none; }
+.tour-spot { position: fixed; border-radius: 12px; box-shadow: 0 0 0 100vmax rgb(12 14 12 / 0.5); pointer-events: none;
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, white); transition: all 0.18s ease; }
+.tour-card { position: fixed; background: var(--panel); border-radius: 14px; padding: 16px 18px 14px; box-shadow: 0 16px 48px rgb(0 0 0 / 0.25);
+  color: var(--ink); outline: none; transition: left 0.18s ease, top 0.18s ease; }
+.tour-card h3 { margin: 2px 0 8px; font-size: 16px; font-weight: 650; }
+.tour-body { font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+.tour-body p { margin: 0 0 8px; }
+.tour-examples, .tour-list { margin: 0 0 8px; padding-left: 18px; }
+.tour-examples li { font-style: italic; }
+.tour-list li { margin-bottom: 4px; }
+.tour-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
+.tour-nav { display: flex; gap: 8px; }

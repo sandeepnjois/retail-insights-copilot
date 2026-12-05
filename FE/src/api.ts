@@ -1,6 +1,6 @@
 import type {
   AccountRow, ChatModel, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
-  DriverTreeDetail, DriverTreeList, GeneratedFile, TreeValidation,
+  DriverTreeDetail, DriverTreeList, GeneratedFile, GuideDocument, RoleGuide, TablePreview, TreeValidation, UseCase,
   KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
   ModelTestResult, NewAccount,
   Profile, QueryFields, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
@@ -58,6 +58,10 @@ export const api = {
   startSession: () => req<Me>('/session', { method: 'POST', body: '{}' }),
   kpis: () => req<KpiCard[]>('/me/kpis'),
   kpiDefinitions: () => req<KpiDef[]>('/me/kpi-definitions'),
+  usecases: () => req<UseCase[]>('/usecases'),
+  guide: () => req<RoleGuide>('/me/guide'),
+  guideDocument: (id: string) => req<GuideDocument>(`/me/guide/sops/${encodeURIComponent(id)}`),
+  guideData: (table: string) => req<TablePreview>(`/me/guide/data/${encodeURIComponent(table)}`),
   autocomplete: () => req<Vocabulary>('/me/autocomplete'),
   /** The chat models the user can pick per message (composer drop-down); the default first. */
   chatModels: () => req<{ models: ChatModel[]; default: string }>('/me/models'),

@@ -49,6 +49,21 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def _clean_account(display_name: str, email: str, tz: str) -> tuple[str, str, str]:
+    """A new account's name, email and time zone, checked (AccountError 400) and normalised."""
+    display_name = " ".join((display_name or "").split())[:120]
+    email = (email or "").strip().lower()
+    if len(display_name) < 2:
+        raise AccountError(400, "Enter your name.")
+    if not _EMAIL.match(email) or len(email) > 254:
+        raise AccountError(400, "Enter a valid email address.")
+    try:
+        ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        tz = "UTC"
+    return display_name, email, tz
+
+
 # A profile: a seeded user with a persona (not a workspace, not an admin-only account)
 _PROFILES = """
     SELECT u.user_id, u.username, u.display_name, p.persona_code, p.display_name AS persona_name,
@@ -250,37 +265,69 @@ class AccountRepository:
     async def create_user(self, *, display_name: str, email: str, password: str, tz: str = "",
                           created_via: str = "signup") -> dict:
         """A new account: name, email, password. It picks profiles after signing in."""
-        display_name = " ".join((display_name or "").split())
-        email = (email or "").strip().lower()
-        if not (2 <= len(display_name) <= 120):
-            raise AccountError(400, "Enter your name.")
-        if not _EMAIL.match(email) or len(email) > 254:
-            raise AccountError(400, "Enter a valid email address.")
+        display_name, email, tz = _clean_account(display_name, email, tz)
         if problem := check_strength(password or ""):
             raise AccountError(400, problem)
-        try:
-            ZoneInfo(tz)
-        except (ZoneInfoNotFoundError, ValueError, TypeError):
-            tz = "UTC"
         async with self.pool.connection() as conn, conn.transaction():
-            t = await self._tenant(conn)
-            if await (await conn.execute("""SELECT 1 FROM app.users WHERE tenant_id = %s AND lower(email) = %s
-                                            AND account_user_id IS NULL""", (t["tenant_id"], email))).fetchone():
-                raise AccountError(409, "An account with this email already exists. Sign in instead.")
-            base = re.sub(r"[^a-z0-9._-]+", ".", email.split("@")[0]).strip(".")[:40] or "user"
-            taken = {r["username"] for r in await (await conn.execute(
-                "SELECT username FROM app.users WHERE tenant_id = %s AND username LIKE %s",
-                (t["tenant_id"], f"{base}%"))).fetchall()}
-            username = base if base not in taken else next(f"{base}{i}" for i in range(2, 10_000)
-                                                           if f"{base}{i}" not in taken)
-            u = await (await conn.execute("""
-                INSERT INTO app.users (tenant_id, username, email, display_name, timezone, created_via)
-                VALUES (%s, %s, %s, %s, %s, %s) RETURNING user_id""",
-                (t["tenant_id"], username, email, display_name, tz, created_via))).fetchone()
-            await conn.execute("INSERT INTO app.user_preferences (user_id) VALUES (%s)", (u["user_id"],))
+            u = await self._insert_account(conn, display_name, email, tz, created_via)
             await conn.execute("INSERT INTO app.user_credentials (user_id, password_hash) VALUES (%s, %s)",
                                (u["user_id"], hash_password(password)))
+        return u
+
+    async def _insert_account(self, conn, display_name: str, email: str, tz: str, created_via: str) -> dict:
+        """The account row and its preferences (no password); 409 if the email already has an account."""
+        t = await self._tenant(conn)
+        if await (await conn.execute("""SELECT 1 FROM app.users WHERE tenant_id = %s AND lower(email) = %s
+                                        AND account_user_id IS NULL""", (t["tenant_id"], email))).fetchone():
+            raise AccountError(409, "An account with this email already exists. Sign in instead.")
+        base = re.sub(r"[^a-z0-9._-]+", ".", email.split("@")[0]).strip(".")[:40] or "user"
+        taken = {r["username"] for r in await (await conn.execute(
+            "SELECT username FROM app.users WHERE tenant_id = %s AND username LIKE %s",
+            (t["tenant_id"], f"{base}%"))).fetchall()}
+        username = base if base not in taken else next(f"{base}{i}" for i in range(2, 10_000)
+                                                       if f"{base}{i}" not in taken)
+        u = await (await conn.execute("""
+            INSERT INTO app.users (tenant_id, username, email, display_name, timezone, created_via)
+            VALUES (%s, %s, %s, %s, %s, %s) RETURNING user_id""",
+            (t["tenant_id"], username, email, display_name, tz, created_via))).fetchone()
+        await conn.execute("INSERT INTO app.user_preferences (user_id) VALUES (%s)", (u["user_id"],))
         return {"user_id": str(u["user_id"]), "username": username, "email": email, "display_name": display_name}
+
+    async def sign_in_external(self, *, provider: str, subject: str, email: str, email_verified: bool,
+                               name: str = "", tz: str = "", may_create: bool = False) -> str:
+        """An identity the provider vouched for -> account user_id. In order: the account already linked to this
+        identity; else the account with the same verified email (now linked); else, when `may_create` (the person
+        brought the invite code), a new account without a password. Otherwise AccountError(403, "needs_invite")."""
+        async with self.pool.connection() as conn, conn.transaction():
+            linked = await (await conn.execute("""
+                SELECT u.user_id, u.is_active FROM app.user_identities i JOIN app.users u USING (user_id)
+                WHERE i.provider = %s AND i.subject = %s""", (provider, subject))).fetchone()
+            if linked:
+                if not linked["is_active"]:
+                    raise AccountError(403, "inactive")
+                user_id = linked["user_id"]
+            else:
+                if not email_verified or not _EMAIL.match(email or ""):
+                    raise AccountError(403, "unverified")
+                t = await self._tenant(conn)
+                same = await (await conn.execute("""
+                    SELECT user_id, is_active FROM app.users WHERE tenant_id = %s AND lower(email) = %s
+                      AND account_user_id IS NULL""", (t["tenant_id"], email))).fetchone()
+                if same and not same["is_active"]:
+                    raise AccountError(403, "inactive")
+                if same:
+                    user_id = same["user_id"]
+                elif may_create:
+                    display_name, email, tz = _clean_account(name or email.split("@")[0], email, tz)
+                    user_id = (await self._insert_account(conn, display_name, email, tz, provider))["user_id"]
+                else:
+                    raise AccountError(403, "needs_invite")
+                await conn.execute("""INSERT INTO app.user_identities (provider, subject, user_id, email)
+                                      VALUES (%s, %s, %s, %s)""", (provider, subject, user_id, email))
+            await conn.execute("UPDATE app.user_identities SET last_used_at = now(), email = %s "
+                               "WHERE provider = %s AND subject = %s", (email or None, provider, subject))
+            await conn.execute("UPDATE app.users SET last_login_at = now() WHERE user_id = %s", (user_id,))
+        return str(user_id)
 
     async def set_password(self, username: str, password: str) -> None:
         if problem := check_strength(password):
@@ -311,7 +358,11 @@ class AccountRepository:
                        COALESCE((SELECT array_agg(a.store_id ORDER BY a.store_id) FROM app.user_data_access a
                                  WHERE a.user_id = u.user_id), '{}') AS stores,
                        (SELECT max(a.district_id) FROM app.user_data_access a WHERE a.user_id = u.user_id) AS district_id,
-                       EXISTS (SELECT 1 FROM app.user_credentials c WHERE c.user_id = u.user_id) AS can_sign_in,
+                       array_remove(ARRAY[
+                           CASE WHEN EXISTS (SELECT 1 FROM app.user_credentials c WHERE c.user_id = u.user_id)
+                                THEN 'password' END,
+                           CASE WHEN EXISTS (SELECT 1 FROM app.user_identities i WHERE i.user_id = u.user_id
+                                             AND i.provider = 'google') THEN 'google' END], NULL) AS sign_in_methods,
                        COALESCE((SELECT array_agg(role) FROM app.user_roles r WHERE r.user_id = u.user_id), '{}') AS roles,
                        COALESCE((SELECT array_agg(pr.display_name || ' · ' || pp.display_name ORDER BY pr.username)
                                  FROM app.users w JOIN app.users pr ON pr.user_id = w.profile_of
@@ -333,6 +384,7 @@ class AccountRepository:
             limit = float(r["daily_credit_limit"]) if r["daily_credit_limit"] is not None else s.credits_per_day
             used = float(r["used_usd_today"]) / s.usd_per_credit
             out.append({**{k: v for k, v in r.items() if k not in ("user_id", "used_usd_today", "daily_credit_limit")},
+                        "can_sign_in": bool(r["sign_in_methods"]),
                         "created_at": r["created_at"].isoformat(),
                         "last_login_at": r["last_login_at"].isoformat() if r["last_login_at"] else None,
                         "store_details": [names[x] for x in r["stores"] if x in names],

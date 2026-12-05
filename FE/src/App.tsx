@@ -4,6 +4,7 @@ import { api, authApi, UNAUTHORIZED } from './api'
 import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
 import { GuideTour } from './components/GuideTour'
+import { Home } from './components/Home'
 import { tourSeenKey } from './tour'
 import { LibraryPanel } from './components/LibraryPanel'
 import { ProfilePicker } from './components/ProfilePicker'
@@ -12,7 +13,7 @@ import { SignIn } from './components/SignIn'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
 import { settingsStore } from './settings'
-import type { Conversation, Me, RoleGuide as Guide, Upload, Whoami } from './types'
+import type { About, AuthOptions, Conversation, Me, RoleGuide as Guide, Upload, Whoami } from './types'
 
 const byRecency = (a: Conversation, b: Conversation) =>
   (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)
@@ -21,6 +22,12 @@ export default function App() {
   const [who, setWho] = useState<Whoami | null | undefined>(undefined)   // undefined = checking the session
   const [me, setMe] = useState<Me | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The public home page: shown first to visitors; signed-in people reach it from the role tiles ("About")
+  const [about, setAbout] = useState<About | null | undefined>(undefined)  // undefined = loading, null = unavailable
+  const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null)
+  const [screen, setScreen] = useState<'home' | 'login' | 'signup'>(     // signed out: a chat link skips the home page
+    () => (/^#\/(c|signin)\b/.test(location.hash) ? 'login' : 'home'))
+  const [showAbout, setShowAbout] = useState(false)
 
   const [pinned, setPinned] = useState<Conversation[]>([])
   const [recent, setRecent] = useState<Conversation[]>([])
@@ -55,7 +62,9 @@ export default function App() {
       if (e.status === 401) setWho(null)
       else setError('Cannot reach the API. Start the backend: cd BE && uv run python scripts/run_backend.py')
     })
-    const out = () => { setWho(null); setMe(null) }
+    authApi.about().then(setAbout).catch(() => setAbout(null))
+    authApi.options().then(setAuthOptions).catch(() => setAuthOptions(null))
+    const out = () => { setWho(null); setMe(null); setScreen('login') }   // the session ended: sign in again
     window.addEventListener(UNAUTHORIZED, out)
     return () => window.removeEventListener(UNAUTHORIZED, out)
   }, [])
@@ -106,6 +115,7 @@ export default function App() {
   const signOut = () => {
     authApi.logout().catch(() => { /* the cookie is cleared or expires anyway */ })
     setWho(null); setMe(null); setActiveId(null); setRecent([]); setPinned([]); setAdminView(null)
+    setScreen('home'); setShowAbout(false)
     settingsStore.reset(); autoProfile.current = false
   }
   // Back to the role tiles (the account keeps every workspace and its chats)
@@ -121,12 +131,24 @@ export default function App() {
     setRecent((l) => l.map((c) => (c.conversation_id === id ? { ...c, ...p } : c)))
   }
 
-  if (error) return <div className="fatal"><h2>Retail Insights Copilot</h2><p>{error}</p></div>
+  if (error) return <div className="fatal"><h2>{about?.usecase.name || 'Copilot'}</h2><p>{error}</p></div>
   if (who === undefined) return <div className="fatal muted">Loading…</div>
-  if (!who) return <SignIn onSignedIn={setWho} />
+  if (!who) {
+    if (screen === 'home' && about === undefined) return <div className="fatal muted">Loading…</div>
+    if (screen === 'home' && about) return (
+      <Home about={about} options={authOptions} onSignIn={() => setScreen('login')} onSignUp={() => setScreen('signup')} />
+    )
+    return <SignIn key={screen} initialMode={screen === 'signup' ? 'signup' : 'login'} onSignedIn={setWho}
+                   brand={about?.usecase.name} onBack={about ? () => setScreen('home') : undefined} />
+  }
   if (showAdmin) return <AdminView admin={who} onSignOut={signOut} onTryCopilot={() => setAdminView('chat')} />
+  if (!chatting && showAbout && about) return (
+    <Home about={about} options={authOptions} signedInAs={who.display_name}
+          onStart={() => setShowAbout(false)} onSignOut={signOut} />
+  )
   if (!chatting) return <ProfilePicker who={who} onPicked={setWho} onSignOut={signOut}
-                                       onAdmin={isAdmin ? () => setAdminView('admin') : undefined} />
+                                       onAdmin={isAdmin ? () => setAdminView('admin') : undefined}
+                                       onAbout={about ? () => setShowAbout(true) : undefined} />
   if (!me) return <div className="fatal muted">Loading…</div>
 
   return (

@@ -1,5 +1,7 @@
 """The role guide's API: what a person can do and ask in the copilot, for the use case and persona they are in.
 
+  GET /api/about                     public: the home page visitors see before signing in (what the copilot is,
+                                     how it helps, what it can answer, who it is for)
   GET /api/usecases                  the use cases this deployment serves (the landing page's use-case picker)
   GET /api/me/guide                  the signed-in persona's guide: scope, data period, what they can ask (one entry
                                      per capability, with example questions), the data they can query, the knowledge
@@ -26,7 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from retail_insights_copilot.config import settings
-from retail_insights_copilot.prompts.usecase import usecase
+from retail_insights_copilot.prompts.usecase import UseCase, usecase
 from retail_insights_copilot.security.scope import internal_headers
 
 router = APIRouter(tags=["guide"])
@@ -61,8 +63,8 @@ async def _tool(user: dict, server: str, url: str, tool: str, args: dict | None 
     return r.structuredContent or json.loads(r.content[0].text)
 
 
-def _usecase_entry(organization: str | None = None) -> dict:
-    uc = usecase()
+def _usecase_entry(organization: str | None = None, uc: UseCase | None = None) -> dict:
+    uc = uc or usecase()
     c, meta = uc.context, uc.raw.get("usecase") or {}
     return {"key": str(meta.get("key") or uc.path.stem),
             "label": str(meta.get("label") or c.get("domain_description") or uc.path.stem),
@@ -72,6 +74,55 @@ def _usecase_entry(organization: str | None = None) -> dict:
             "domain": c.get("domain_description") or "",
             "data_period": c.get("data_period") or "",
             "active": True}
+
+
+def about_content(uc: UseCase, organization: str | None, roles: list[dict]) -> dict:
+    """The home page, from the use-case profile only: `home` (headline, summary, benefits), the Agent Cards (what
+    people can ask, one example each) and the roles (persona names and descriptions). Empty values are left for the
+    page to skip, so a profile without a `home` section still gets a working page."""
+    home, c = uc.raw.get("home") or {}, uc.context
+    blurbs = home.get("capabilities") or {}     # a visitor-facing line per agent key; else the card's first sentence
+    capabilities = []
+    for key in CAPABILITIES:
+        card = uc.card(key)
+        if not card.get("name"):
+            continue
+        examples = [str(q) for sk in card.get("skills") or [] for q in sk.get("examples") or []]
+        description = " ".join(str(blurbs.get(key) or "").split())
+        if not description:
+            first = " ".join(str(card.get("description") or "").split()).split(". ")[0].rstrip(".")
+            description = f"{first}." if first else ""
+        capabilities.append({"key": key, "name": str(card["name"]), "description": description,
+                             "example": examples[0] if examples else ""})
+    return {
+        "usecase": _usecase_entry(organization, uc),
+        "headline": str(home.get("headline") or "").strip(),
+        "summary": " ".join(str(home.get("summary") or "").split()),
+        "benefits": [{"title": str(b.get("title") or "").strip(), "text": " ".join(str(b.get("text") or "").split())}
+                     for b in home.get("benefits") or [] if isinstance(b, dict) and b.get("title")],
+        "capabilities": capabilities,
+        "roles": [{"name": r["name"], "description": " ".join((r.get("description") or "").split())} for r in roles],
+        "knowledge_name": c.get("knowledge_name") or "",
+    }
+
+
+@router.get("/api/about")
+async def about(request: Request) -> dict:
+    """Public (no sign-in): the page someone sees when they open a shared link. It says only what the profile and
+    the persona seed say; no user, scope or data rows. The organization and roles are read when the deployment has
+    one tenant, and left out otherwise (or when the database is unreachable)."""
+    organization, roles = None, []
+    try:
+        async with request.app.state.pool.connection() as conn:
+            tenants = await (await conn.execute("SELECT tenant_id, tenant_name FROM app.tenants LIMIT 2")).fetchall()
+            if len(tenants) == 1:
+                organization = tenants[0]["tenant_name"]
+                roles = [{"name": r["display_name"], "description": r["description"]} for r in await (await conn.execute(
+                    "SELECT display_name, description FROM app.personas WHERE tenant_id = %s AND is_active "
+                    "ORDER BY created_at, display_name", (tenants[0]["tenant_id"],))).fetchall()]
+    except Exception:  # noqa: BLE001 - the home page still opens from the profile alone
+        pass
+    return about_content(usecase(), organization, roles)
 
 
 @router.get("/api/usecases")

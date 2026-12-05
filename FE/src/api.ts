@@ -1,5 +1,5 @@
 import type {
-  AccountRow, ChatModel, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
+  About, AccountRow, ChatModel, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
   DriverTreeDetail, DriverTreeList, GeneratedFile, GuideDocument, RoleGuide, TablePreview, TreeValidation, UseCase,
   KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
   ModelTestResult, NewAccount,
@@ -38,12 +38,17 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const authApi = {
   options: () => req<AuthOptions>('/auth/options'),
+  /** Public: the home page content, shown before sign-in. */
+  about: () => req<About>('/about'),
   whoami: () => req<Whoami>('/auth/whoami'),
   login: (login: string, password: string) =>
     req<Whoami>('/auth/login', { method: 'POST', body: JSON.stringify({ login, password }) }),
   signup: (body: NewAccount & { invite_code: string }) =>
     req<Whoami>('/auth/signup', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => req<void>('/auth/logout', { method: 'POST' }),
+  /** Begin "Continue with Google": returns Google's consent URL; the invite code is needed only for a new account. */
+  googleStart: (body: { origin: string; invite_code: string; timezone: string }) =>
+    req<{ url: string }>('/auth/google/start', { method: 'POST', body: JSON.stringify(body) }),
   profiles: () => req<Profile[]>('/auth/profiles'),
   /** Use a profile (the account's own workspace for it), or null to go back to choosing. */
   useProfile: (profile: string | null) =>

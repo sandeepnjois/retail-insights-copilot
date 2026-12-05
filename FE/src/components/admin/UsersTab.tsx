@@ -3,7 +3,8 @@ import { adminApi, ApiError } from '../../api'
 import type { AccountRow } from '../../types'
 import { fmtDateTime } from './format'
 
-const VIA: Record<AccountRow['created_via'], string> = { seed: 'Demo profile', signup: 'Signed up', admin: 'Added by admin', profile: 'Workspace' }
+const VIA: Record<AccountRow['created_via'], string> = { seed: 'Demo profile', signup: 'Signed up', admin: 'Added by admin', profile: 'Workspace', google: 'Signed up with Google' }
+const METHOD = { password: 'Password', google: 'Google' } as const
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1))
 
 /** Accounts: who can sign in, their role and data, today's credits; add users, reset passwords, set allowances. */
@@ -35,8 +36,8 @@ export function UsersTab({ users, onChanged }: { users: AccountRow[]; onChanged:
                   </td>
                   <td className="small">{u.stores.length ? u.stores.join(', ') : '–'}</td>
                   <td className="num">{u.unlimited ? 'Unlimited' : `${fmt(u.credits_used_today)} / ${fmt(u.credits_limit)}`}</td>
-                  <td>{u.can_sign_in ? <span className="status status-ok">Password set</span>
-                                     : <span className="status status-warn">No password</span>}</td>
+                  <td>{u.can_sign_in ? <span className="status status-ok">{u.sign_in_methods.map((m) => METHOD[m]).join(' · ')}</span>
+                                     : <span className="status status-warn">No sign-in</span>}</td>
                   <td className="small">{u.last_login_at ? fmtDateTime(u.last_login_at) : <span className="muted">Never</span>}</td>
                   <td className="small">{VIA[u.created_via]}<div className="muted">{fmtDateTime(u.created_at)}</div></td>
                   <td><button type="button" className="link-btn" onClick={() => setEditing(u)}>Manage</button></td>

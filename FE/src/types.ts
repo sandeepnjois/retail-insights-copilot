@@ -178,7 +178,10 @@ export interface Profile {
   store_details: { store_id: string; store_name: string; city: string; district_name: string }[]
 }
 
-export interface AuthOptions { signup_open: boolean; credits_per_day: number; usd_per_credit: number }
+export interface AuthOptions {
+  signup_open: boolean; credits_per_day: number; usd_per_credit: number
+  google_origins: string[]          // where "Continue with Google" works (empty = not set up)
+}
 export interface NewAccount { display_name: string; email: string; password: string; timezone: string }
 
 /** A row of the admin Users tab (also feeds the user filter). */
@@ -186,8 +189,8 @@ export interface AccountRow {
   username: string; display_name: string; email: string
   persona_code: string | null; persona_name: string | null; persona_description: string | null
   data_scope_level: string | null; district_id: string | null; stores: string[]; store_details: Store[]
-  created_via: 'seed' | 'signup' | 'admin' | 'profile'; created_at: string; last_login_at: string | null
-  timezone: string; can_sign_in: boolean; roles: string[]; credits_used_today: number; credits_limit: number
+  created_via: 'seed' | 'signup' | 'admin' | 'profile' | 'google'; created_at: string; last_login_at: string | null
+  timezone: string; can_sign_in: boolean; sign_in_methods: ('password' | 'google')[]; roles: string[]; credits_used_today: number; credits_limit: number
   profiles_used: string[]
   unlimited: boolean
 }
@@ -519,6 +522,17 @@ export interface UseCase {
   domain: string
   data_period: string
   active: boolean
+}
+
+/** The public home page (GET /api/about): all wording comes from the use-case profile and the persona seed. */
+export interface About {
+  usecase: UseCase
+  headline: string
+  summary: string
+  benefits: { title: string; text: string }[]
+  capabilities: { key: string; name: string; description: string; example: string }[]
+  roles: { name: string; description: string }[]
+  knowledge_name: string
 }
 
 /** The role guide: what the signed-in persona can see, ask and do (GET /api/me/guide). */

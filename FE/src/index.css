@@ -1313,3 +1313,54 @@ tr.is-off td:last-child { opacity: 1; }
 .tour-list li { margin-bottom: 4px; }
 .tour-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; }
 .tour-nav { display: flex; gap: 8px; }
+
+/* ---------- home page (public, before sign-in; "About" from the role tiles) ---------- */
+.landing.home { place-items: start center; grid-template-columns: minmax(0, 1fr); }
+.home-inner { width: min(1040px, 100%); padding: 28px 24px 72px; }
+.home-head { margin-bottom: 0; flex-wrap: wrap; row-gap: 12px; }
+.home-link { border-color: transparent; background: none; }
+.home-link:hover { border-color: var(--line); }
+.home-hero { padding: 72px 0 56px; max-width: 760px; }
+.home-eyebrow { font-size: 12px; font-weight: 650; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.home-title { font-size: clamp(30px, 4.6vw, 46px); line-height: 1.1; letter-spacing: -0.025em; font-weight: 650;
+  margin: 14px 0 18px; text-wrap: balance; }
+.home-summary { font-size: 17px; line-height: 1.6; color: var(--ink-2); margin: 0 0 30px; max-width: 64ch; }
+.home-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.btn.home-cta { padding: 10px 18px; font-size: 15px; border-radius: 10px; }
+.home-section { padding: 44px 0; border-top: 1px solid var(--line); }
+.home-h2 { font-size: 21px; font-weight: 600; letter-spacing: -0.015em; margin: 0 0 20px; }
+.home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
+.home-card, .home-role { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
+.home-card { padding: 20px 20px 18px; display: flex; flex-direction: column; }
+.home-card-title { display: block; font-weight: 600; font-size: 15px; color: var(--ink); margin: 0 0 6px; }
+.home-card-text { display: block; font-size: 14px; line-height: 1.55; color: var(--ink-2); margin: 0; }
+.home-example { margin: 14px 0 0; padding: 8px 11px; border-radius: 9px; background: var(--accent-soft); color: var(--ink-2);
+  font-size: 13.5px; line-height: 1.45; margin-top: auto; }
+.home-card-text + .home-example { margin-top: 14px; }
+.home-steps { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 24px; }
+.home-step { display: flex; gap: 14px; align-items: flex-start; }
+.home-step-n, .home-role-avatar { flex: none; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
+  background: var(--accent-soft); color: var(--accent); }
+.home-step-n { width: 30px; height: 30px; font-size: 14px; }
+.home-roles { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.home-role { display: flex; gap: 14px; align-items: flex-start; padding: 18px 20px; }
+.home-role-avatar { width: 44px; height: 44px; font-size: 15px; letter-spacing: 0.02em; }
+.home-closing { border-top: 1px solid var(--line); padding: 52px 0 0; display: flex; flex-direction: column; align-items: center;
+  text-align: center; gap: 4px; }
+.home-closing .home-actions { justify-content: center; }
+.home-facts { list-style: none; padding: 0; margin: 22px 0 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 22px; }
+.auth-back { display: block; margin: 18px auto 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.auth-back:hover { color: var(--ink); }
+@media (max-width: 640px) {
+  .home-hero { padding: 44px 0 36px; }
+  .home-summary { font-size: 16px; }
+  .home-roles { grid-template-columns: 1fr; }
+}
+.home-grid-ask { grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); }
+
+/* ---------- sign in with Google ---------- */
+.btn.auth-google { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 40px;
+  font-size: 14px; color: var(--ink); background: var(--panel); }
+.btn.auth-google:hover:not(:disabled) { border-color: var(--muted); }
+.auth-or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 2px 0; }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }

@@ -117,6 +117,7 @@ make infra db       # Postgres + Redis + MLflow, then load tenant data, SOP embe
 make up             # all backend services + UI  ->  http://localhost:5173   (Ctrl-C stops)
 make set-password U=platform.admin   # seeded users (incl. the admin) need a password to sign in
 make share          # public link for others to try it (Cloudflare tunnel, in tmux); make share-stop
+make share-setup    # once, for a fixed link: SHARE_HOST=app.example.com in .env (a domain on Cloudflare)
 make status         # containers, service ports, API health
 make stop           # stop app processes        (make infra-down stops the containers)
 make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from the terminal
@@ -411,11 +412,22 @@ label, provider group, price), grouped by provider. Each answer shows the model 
 
 ## Sign-in and daily credits
 
+**Home page.** A shared link opens on a public home page (`GET /api/about`, no sign-in): what the copilot is, how
+it helps, how it works, what people can ask and who it's for, then Sign in / Create account. Its wording comes from
+the use-case profile (`home:` in [data/usecase.yaml](data/usecase.yaml): headline, summary, benefits, one line per
+capability), the Agent Cards (example questions) and the persona seed (roles); a profile without `home:` still gets a
+working page. Signed-in people reach it from the role tiles with "About". A chat link (`#/c/...`) skips it.
+
 **Accounts.** People sign in with email and password. The browser holds only an opaque HttpOnly cookie, and
 the server stores its SHA-256 (`app.auth_sessions`, 7-day sliding expiry). Passwords are scrypt hashes
 (`app.user_credentials`). Ten wrong passwords in a row lock the account for 15 minutes.
 - **Self sign-up** needs the invite code in `SIGNUP_CODE` (empty = closed) and asks only for name, email
   and password.
+- **Sign in with Google** (optional: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`). OpenID Connect code flow with
+  PKCE ([accounts/google.py](BE/src/retail_insights_copilot/accounts/google.py)). A Google identity links to the
+  account with the same verified email; a new person enters the invite code once, then continues with Google, and
+  gets an account without a password (`app.user_identities`, migration 018). Offered on `http://localhost:5173` and
+  `https://<SHARE_HOST>`; each needs `<origin>/api/auth/google/callback` among the OAuth client's redirect URIs.
 - **Roles to try.** After signing in, people pick a tile: one per seeded persona user (Daniel, Store
   Manager S101; Priya, Store Manager S103; Laura, District Manager D10). They can switch at any time.
   - Picking a role the first time creates that person's **workspace** for it: an `app.users` row named

@@ -8,8 +8,9 @@ const initials = (name: string) => name.split(' ').map((p) => p[0]).join('').sli
 /** After sign-in: one tile per profile (a demo persona with its stores). Picking one opens the copilot as that
  *  role, in the person's own private workspace; they can switch any time. Admins also get an admin tile, set apart
  *  below the roles, that goes back to the admin screens. */
-export function ProfilePicker({ who, onPicked, onSignOut, onAdmin }: {
+export function ProfilePicker({ who, onPicked, onSignOut, onAdmin, onAbout }: {
   who: Whoami; onPicked: (who: Whoami) => void; onSignOut: () => void; onAdmin?: () => void
+  onAbout?: () => void                 // the home page: what the copilot is and how it helps
 }) {
   const [profiles, setProfiles] = useState<Profile[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -37,6 +38,7 @@ export function ProfilePicker({ who, onPicked, onSignOut, onAdmin }: {
           <span className="landing-brand">{uc?.name ?? 'Copilot'}</span>
           <span className="picker-who">
             <span className="muted small">Signed in as <strong>{who.display_name}</strong></span>
+            {onAbout && <button type="button" className="btn btn-sm" onClick={onAbout}>About</button>}
             <button type="button" className="btn btn-sm" onClick={onSignOut}>Sign out</button>
           </span>
         </header>

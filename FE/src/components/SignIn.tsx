@@ -1,3 +1,7 @@
+/*
+ * Sign in with Google or email and password, or create an account with the invite code; shows why a Google sign-in
+ * came back without signing in.
+ */
 import { useEffect, useState } from 'react'
 import { ApiError, authApi } from '../api'
 import type { AuthOptions, Whoami } from '../types'

@@ -29,6 +29,7 @@ from retail_insights_copilot.accounts.passwords import check_strength, hash_pass
 from retail_insights_copilot.config import settings
 
 MAX_FAILED, LOCK_MINUTES = 10, 15
+TOUR_PROMPTS = 3               # role entries (any role, per account) that offer the guided tour
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 WORKSPACE_SEP = "~"            # workspace username = <account username>~<profile username>
 
@@ -47,6 +48,11 @@ def token_hash(token: str) -> str:
 
 def new_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def _tour(prompts: int, taken: bool) -> dict:
+    """Whether the next role entry offers the guided tour: until it was taken or offered TOUR_PROMPTS times."""
+    return {"prompts": int(prompts), "taken": bool(taken), "offer": not taken and prompts < TOUR_PROMPTS}
 
 
 def _clean_account(display_name: str, email: str, tz: str) -> tuple[str, str, str]:
@@ -164,7 +170,9 @@ class AccountRepository:
                 SELECT u.username, u.display_name, u.email,
                        COALESCE((SELECT array_agg(role) FROM app.user_roles r WHERE r.user_id = u.user_id), '{}') AS roles,
                        EXISTS (SELECT 1 FROM app.user_personas up WHERE up.user_id = u.user_id) AS has_persona,
-                       (SELECT default_profile FROM app.user_preferences pf WHERE pf.user_id = u.user_id) AS default_profile
+                       (SELECT default_profile FROM app.user_preferences pf WHERE pf.user_id = u.user_id) AS default_profile,
+                       COALESCE((SELECT tour_prompts FROM app.user_preferences pf WHERE pf.user_id = u.user_id), 0) AS tour_prompts,
+                       COALESCE((SELECT tour_taken FROM app.user_preferences pf WHERE pf.user_id = u.user_id), false) AS tour_taken
                 FROM app.users u WHERE u.user_id = %s""", (s["account_user_id"],))).fetchone()
             acting = None
             if s["username"] != s["account_username"]:
@@ -175,7 +183,27 @@ class AccountRepository:
                     JOIN app.user_personas up ON up.user_id = w.user_id AND up.is_default
                     JOIN app.personas p ON p.persona_id = up.persona_id
                     WHERE w.username = %s""", (s["username"],))).fetchone()
-        return {**dict(a), "acting": dict(acting) if acting else None}
+        a = dict(a)
+        tour = _tour(a.pop("tour_prompts"), a.pop("tour_taken"))
+        return {**a, "tour": tour, "acting": dict(acting) if acting else None}
+
+    async def tour_event(self, token: str, event: str) -> dict:
+        """The guided-tour prompt: `shown` counts a role entry that offered it, `taken` stops further offers.
+        Per account (the person), whichever role they are in."""
+        s = await self.resolve(token)
+        if not s:
+            raise AccountError(401, "Please sign in.")
+        if event not in ("shown", "taken"):
+            raise AccountError(400, "Unknown tour event.")
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute("""
+                INSERT INTO app.user_preferences AS p (user_id, tour_prompts, tour_taken)
+                VALUES (%(u)s, CASE WHEN %(shown)s THEN 1 ELSE 0 END, NOT %(shown)s)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    tour_prompts = LEAST(p.tour_prompts + CASE WHEN %(shown)s THEN 1 ELSE 0 END, 32767),
+                    tour_taken = p.tour_taken OR NOT %(shown)s
+                RETURNING tour_prompts, tour_taken""", {"u": s["account_user_id"], "shown": event == "shown"})).fetchone()
+        return _tour(r["tour_prompts"], r["tour_taken"])
 
     # -- profiles and workspaces -------------------------------------------------------------
     async def profiles(self) -> list[dict]:

@@ -24,7 +24,7 @@ BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m retail_insights_c
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
-        up share share-setup share-url share-stop set-password backend models frontend stop restart status health chat eval eval-check eval-dashboard mlflow storage ui-build docs logs-db psql redis-cli clean
+        up share share-setup share-url share-stop set-password backend models frontend stop restart status health chat eval eval-check eval-dashboard mlflow storage ui-build docs docs-serve docs-check docs-db logs-db psql redis-cli clean
 
 help: ## Show this help
 	@printf "\nRetail Insights Copilot\n\n"
@@ -222,7 +222,24 @@ storage: ## Open the object store console (user uploads: bucket ric-user-uploads
 ui-build: ## Type-check and build the UI for production (FE/dist)
 	cd $(FE) && npm run build
 
-docs: ## Regenerate schema docs (docs/db) from the live database
+# Developer docs (Sphinx): docs/ -> docs/_build/html. API reference, settings, make targets, routes, scripts and
+# source maps are generated from the code on every build; see docs/contributing/documentation.md.
+DOCS_BUILD := cd $(BE) && uv run --group docs sphinx-build -b html --jobs auto ../docs ../docs/_build/html
+
+docs: ## Build the developer docs (Sphinx) into docs/_build/html
+	$(DOCS_BUILD)
+	@printf "\n  Docs  \033[1mfile://$(ROOT)/docs/_build/html/index.html\033[0m\n\n"
+
+docs-serve: ## Live-preview the developer docs at http://127.0.0.1:8000 (rebuilds on save)
+	cd $(BE) && uv run --group docs sphinx-autobuild ../docs ../docs/_build/html --port 8000 \
+	  --watch src --watch model_host --watch scripts --watch ../FE/src --watch ../README.md --watch ../Makefile \
+	  --ignore "*/reference/api/*"
+
+docs-check: ## Build the docs from scratch and fail on any warning (what CI runs)
+	rm -rf $(ROOT)/docs/_build
+	$(DOCS_BUILD) -W --keep-going
+
+docs-db: ## Regenerate the database schema docs (docs/db) from the live database (tbls)
 	cd $(ROOT) && scripts/gen_db_docs.sh
 
 psql: ## Open psql in the Postgres container
@@ -235,5 +252,5 @@ logs-db: ## Follow Postgres and Redis container logs
 	cd $(ROOT) && docker compose logs -f
 
 clean: ## Remove build outputs and caches (keeps .env, data and containers)
-	rm -rf $(FE)/dist
+	rm -rf $(FE)/dist $(ROOT)/docs/_build
 	find $(BE) -name __pycache__ -type d -prune -exec rm -rf {} +

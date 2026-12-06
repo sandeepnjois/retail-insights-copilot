@@ -1,3 +1,7 @@
+/*
+ * Renders an answer's markdown: citation ids become CiteChips, knowledge references become reference links, and
+ * tables get a CSV download.
+ */
 import { Children, createContext, isValidElement, useContext, useMemo, useRef, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'

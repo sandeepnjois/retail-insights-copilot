@@ -1,3 +1,7 @@
+/*
+ * Admin: the predictive model registry. Register a model by its endpoint, read its card and inputs, grant it to
+ * personas, switch it on or off, health-check and test-run it.
+ */
 import { useCallback, useEffect, useState } from 'react'
 import { adminApi, ApiError } from '../../api'
 import type {

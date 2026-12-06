@@ -1,3 +1,7 @@
+/*
+ * One message in the chat: the user's question with its attachments, or the assistant's answer with its activity,
+ * data cards, diagnosis, files, sources, read-aloud, feedback and follow-up suggestions.
+ */
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { api, modelLabel } from '../api'
 import type { AttachmentBlock, CacheMeta, ChartBlock, CitationBlock, FileBlock, Message, Step } from '../types'

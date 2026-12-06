@@ -1,3 +1,6 @@
+/*
+ * Admin usage dashboard: totals, turns per day, per-user breakdown, and agent and tool health.
+ */
 import { useAgentNames } from '../../agents'
 import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'

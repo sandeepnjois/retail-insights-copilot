@@ -1,3 +1,8 @@
+/*
+ * One conversation: sends questions, consumes the SSE events of a turn (agent steps, answer text, charts,
+ * diagnoses, files, suggestions), renders the messages, follows the streaming answer, and handles attachments,
+ * stop and voice mode.
+ */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError, rememberModelLabels, streamTurn, uploadFile } from '../api'
 import { makeCompleter, type Vocabulary } from '../complete'

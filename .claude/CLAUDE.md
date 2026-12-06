@@ -12,3 +12,6 @@
 - Never use an em dash anywhere: UI text, code, comments, prompts, docs, seed content. Use a comma, colon,
   parentheses or a new sentence. Generated text (answers, titles, reports) is scrubbed by
   `BE/src/retail_insights_copilot/typography.py`; `BE/tests/test_typography.py` fails on any em dash in the repo.
+- Keep the developer docs current in the same change: docstrings for new modules and public code, header comments
+  for new FE files, `.env.example` comments for new settings, and the `docs/` page that covers what you changed
+  (see docs/contributing/documentation.md). `cd BE && uv run pytest tests/test_docs.py` and `make docs-check`.

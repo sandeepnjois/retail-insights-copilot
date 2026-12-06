@@ -1,0 +1,6 @@
+/* Wide tables (generated reference pages) scroll instead of squeezing their columns. */
+.repo-docs table.docutils { display: block; overflow-x: auto; }
+.repo-docs table.docutils td { vertical-align: top; }
+.repo-docs table.docutils td:first-child { white-space: nowrap; }
+/* ASCII diagrams from docstrings: keep box-drawing characters aligned. */
+pre { line-height: 1.35; }

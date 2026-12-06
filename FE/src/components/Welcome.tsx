@@ -1,3 +1,6 @@
+/*
+ * The empty state of a new chat: a greeting, the person's KPIs at a glance and starter questions to pick from.
+ */
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { KpiCard, Me } from '../types'

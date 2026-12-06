@@ -1,3 +1,7 @@
+/*
+ * After sign-in: one tile per profile (a persona with its data scope) and the use-case picker; picking a profile
+ * opens the copilot as that person.
+ */
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, api, authApi } from '../api'
 import type { Profile, UseCase, Whoami } from '../types'

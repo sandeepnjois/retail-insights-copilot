@@ -1,3 +1,8 @@
+/*
+ * Types for everything the API returns: message content blocks (text, tool calls, citations, charts, files,
+ * diagnoses), conversations, users and settings, admin rows. Mirrors the backend's JSON; keep it in step when an
+ * API response changes.
+ */
 export type TextBlock = { type: 'text'; text: string }
 export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
 export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; is_error?: boolean; content: unknown }
@@ -169,7 +174,11 @@ export interface Whoami {
   username: string; display_name: string; email: string; roles: string[]; has_persona: boolean
   acting: { profile: string; profile_name: string; persona_code: string; persona_name: string } | null
   default_profile?: string | null      // Settings > Start-up: opened after sign-in instead of the picker
+  tour?: TourState                     // the guided-tour prompt, per account
 }
+
+/** The guided-tour prompt: offered on the first few role entries (any role) until the tour is taken. */
+export interface TourState { prompts: number; taken: boolean; offer: boolean }
 
 /** A profile tile: a seeded persona user people can try (in their own private workspace). */
 export interface Profile {

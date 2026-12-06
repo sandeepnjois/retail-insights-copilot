@@ -1,3 +1,7 @@
+/*
+ * The message box: text with autocomplete, file attachments, speech-to-text dictation, voice mode, and the send /
+ * stop button.
+ */
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { transcribe } from '../api'

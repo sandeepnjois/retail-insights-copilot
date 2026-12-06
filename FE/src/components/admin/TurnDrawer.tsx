@@ -1,3 +1,7 @@
+/*
+ * Admin: one chat turn in full: the MLflow trace (span waterfall and details), the answer, the tool-call audit,
+ * and proposing agent SQL as a verified query.
+ */
 import { useAgentNames } from '../../agents'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { adminApi, ApiError } from '../../api'

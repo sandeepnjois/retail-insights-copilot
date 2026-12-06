@@ -89,10 +89,12 @@ function place(r: DOMRect | null, h: number): { left: number; top: number } {
   return { left: clampX(r.left - PAD - m - CARD_W), top: clampY(r.top) }
 }
 
-/** The guided tour, started by the sidebar's Guide button (`run` counts its clicks). On a first visit in a role
- *  (`hint`), a bubble next to that button offers the tour once; the tour never starts on its own. */
-export function GuideTour({ me, guide, run, hint, onSeen, onOpenGuide, onNewChat }: {
-  me: Me; guide: RoleGuide | null; run: number; hint: boolean; onSeen: () => void
+/** The guided tour, started by the sidebar's Guide button (`run` counts its clicks). On a person's first few role
+ *  entries (`hint`, decided per account), a bubble next to that button offers it; the tour never starts on its own. */
+export function GuideTour({ me, guide, run, hint, onTaken, onDismiss, onOpenGuide, onNewChat }: {
+  me: Me; guide: RoleGuide | null; run: number; hint: boolean
+  onTaken: () => void                  // the tour was started: no more offers, in any role
+  onDismiss: () => void                // "Not now": hide the offer for this visit
   onOpenGuide: (tab: GuideTab) => void; onNewChat: () => void
 }) {
   const [list, setList] = useState<Step[] | null>(null)      // the running tour (steps present on screen)
@@ -102,16 +104,16 @@ export function GuideTour({ me, guide, run, hint, onSeen, onOpenGuide, onNewChat
   const [cardH, setCardH] = useState(220)
   const card = useRef<HTMLDivElement>(null)
 
-  const end = useCallback(() => { setList(null); setI(0); onSeen() }, [onSeen])
+  const end = useCallback(() => { setList(null); setI(0) }, [])
 
   const start = useCallback(() => {
-    onSeen()
+    onTaken()
     onNewChat()                                   // the tour shows the start screen: suggestions, KPIs, composer
     setTimeout(() => {                            // after it renders: keep the steps whose element is on screen
       setList(steps(guide, me).filter((s) => !s.optional || rectOf(s.target)))
       setI(0)
     }, 150)
-  }, [guide, me, onSeen, onNewChat])
+  }, [guide, me, onTaken, onNewChat])
   useEffect(() => { if (run > 0) start() }, [run])      // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {                               // place the first-visit bubble next to the Guide button
@@ -161,7 +163,7 @@ export function GuideTour({ me, guide, run, hint, onSeen, onOpenGuide, onNewChat
           <span>New here? Take a quick tour of what you can ask and do.</span>
           <span className="guide-hint-actions">
             <button type="button" className="btn btn-sm primary" onClick={start}>Start tour</button>
-            <button type="button" className="link-btn" onClick={onSeen}>Not now</button>
+            <button type="button" className="link-btn" onClick={onDismiss}>Not now</button>
           </span>
         </div>
       )}

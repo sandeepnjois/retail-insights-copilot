@@ -1,3 +1,7 @@
+/*
+ * The app shell: decides what a visitor sees (public home page, sign-in, profile picker, the copilot or the admin
+ * screen), holds the signed-in session and the person's settings, and returns to sign-in when the session ends.
+ */
 import { loadAgentNames } from './agents'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, authApi, UNAUTHORIZED } from './api'
@@ -5,7 +9,7 @@ import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
 import { GuideTour } from './components/GuideTour'
 import { Home } from './components/Home'
-import { tourSeenKey } from './tour'
+import { legacyTourSeen, tourEntryKey } from './tour'
 import { LibraryPanel } from './components/LibraryPanel'
 import { ProfilePicker } from './components/ProfilePicker'
 import { RoleGuide, type GuideTab } from './components/RoleGuide'
@@ -13,7 +17,7 @@ import { SignIn } from './components/SignIn'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
 import { settingsStore } from './settings'
-import type { About, AuthOptions, Conversation, Me, RoleGuide as Guide, Upload, Whoami } from './types'
+import type { About, AuthOptions, Conversation, Me, RoleGuide as Guide, TourState, Upload, Whoami } from './types'
 
 const byRecency = (a: Conversation, b: Conversation) =>
   (b.last_message_at ?? b.created_at).localeCompare(a.last_message_at ?? a.created_at)
@@ -45,7 +49,7 @@ export default function App() {
   const [guideFailed, setGuideFailed] = useState(false)
   const [ask, setAsk] = useState<{ text: string; n: number } | null>(null)   // guide question -> composer
   const [tourRun, setTourRun] = useState(0)                                  // Guide button clicks
-  const [, setTourTick] = useState(0)                                        // re-render once the tour is seen
+  const [tourDismissed, setTourDismissed] = useState<string | null>(null)    // "Not now" on this role entry
   const [filesOpen, setFilesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const autoProfile = useRef(false)                       // the default profile opens once per page load
@@ -112,6 +116,26 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user])
 
+  // The guided-tour prompt: offered on the person's first few role entries (any role, counted per account on the
+  // server) until they take the tour. A role entry counts once; a refresh of the same entry doesn't count again.
+  const setTour = (tour: TourState) => setWho((w) => w && { ...w, tour })
+  const markTour = (event: 'shown' | 'taken') => authApi.tour(event).then(setTour).catch(() => { /* offered again next time */ })
+  useEffect(() => {
+    const t = who?.tour
+    if (!chatting || !who || !t || t.taken) return
+    if (legacyTourSeen(who.username)) { markTour('taken'); return }
+    if (!t.offer || sessionStorage.getItem(tourEntryKey(user))) return
+    sessionStorage.setItem(tourEntryKey(user), '1')
+    markTour('shown')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user])
+  const tourOffer = chatting && !!who?.tour && !who.tour.taken && !legacyTourSeen(who.username)
+    && tourDismissed !== user && (who.tour.offer || !!sessionStorage.getItem(tourEntryKey(user)))
+  const tourTaken = () => {
+    if (who?.tour) setTour({ ...who.tour, taken: true, offer: false })
+    markTour('taken')
+  }
+
   const signOut = () => {
     authApi.logout().catch(() => { /* the cookie is cleared or expires anyway */ })
     setWho(null); setMe(null); setActiveId(null); setRecent([]); setPinned([]); setAdminView(null)
@@ -161,7 +185,7 @@ export default function App() {
         onAdmin={isAdmin ? () => { setAdminView('admin'); setActiveId(null) } : undefined}
         onHelp={() => setGuideTab('overview')}
         onGuide={() => setTourRun((n) => n + 1)}
-        guideNew={!localStorage.getItem(tourSeenKey(me))}
+        guideNew={tourOffer}
         brand={guide?.usecase}
         onFiles={() => setFilesOpen(true)}
         onSettings={() => setSettingsOpen(true)}
@@ -206,8 +230,8 @@ export default function App() {
         <RoleGuide me={me} guide={guide} failed={guideFailed} tab={guideTab} onClose={() => setGuideTab(null)}
                    onAsk={(q) => { setGuideTab(null); setActiveId(null); setAsk((a) => ({ text: q, n: (a?.n ?? 0) + 1 })) }} />
       )}
-      <GuideTour key={user} me={me} guide={guide} run={tourRun} hint={!localStorage.getItem(tourSeenKey(me))}
-                 onSeen={() => { localStorage.setItem(tourSeenKey(me), '1'); setTourTick((t) => t + 1) }}
+      <GuideTour key={user} me={me} guide={guide} run={tourRun} hint={tourOffer}
+                 onTaken={tourTaken} onDismiss={() => setTourDismissed(user)}
                  onOpenGuide={setGuideTab} onNewChat={() => setActiveId(null)} />
       {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
       {filesOpen && (

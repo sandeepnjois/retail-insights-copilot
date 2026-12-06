@@ -84,3 +84,11 @@ def test_patch_validation():
 
 def test_orchestrator_prompt_has_the_variable():
     assert "user_preferences" in variables_of(bundled_template("orchestrator"))
+
+
+def test_tour_is_offered_on_the_first_role_entries_until_taken():
+    from retail_insights_copilot.accounts.repository import TOUR_PROMPTS, _tour
+
+    assert TOUR_PROMPTS == 3
+    assert [_tour(n, False)["offer"] for n in range(5)] == [True, True, True, False, False]
+    assert _tour(0, True) == {"prompts": 0, "taken": True, "offer": False}

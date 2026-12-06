@@ -1,3 +1,7 @@
+/*
+ * Admin: accounts. Who can sign in, their role and data scope, today's credits; add users, reset passwords, set
+ * allowances.
+ */
 import { useState } from 'react'
 import { adminApi, ApiError } from '../../api'
 import type { AccountRow } from '../../types'

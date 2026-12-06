@@ -1,3 +1,6 @@
+/*
+ * Admin: every chat turn, newest first; selecting one opens its trace.
+ */
 import { useAgentNames } from '../../agents'
 import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'

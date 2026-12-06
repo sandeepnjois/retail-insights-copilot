@@ -482,8 +482,10 @@ comes from the use-case profile, the persona seed, the Agent Cards and the regis
     so the documents' readable-by lists apply).
 - **Guide** (bottom of the sidebar, roles only, not the admin screens): a guided tour that spotlights the composer,
   suggestions, KPI cards, attachments, voice, what an answer contains, the role guide, chats, files, settings and
-  switching roles. Steps only appear for what is on screen and offered to the role. On a first visit in a role the
-  button pulses and offers the tour once; it never starts by itself.
+  switching roles. Steps only appear for what is on screen and offered to the role. It never starts by itself: on
+  a person's first 3 role entries (any role, counted per account so it follows them across browsers; a refresh is not
+  a new entry) the button pulses and a bubble offers it, and once they take the tour it isn't offered again
+  (`TOUR_PROMPTS`, `POST /api/auth/tour`, migration 019). The Guide button always starts it.
 
 Example questions and tips per persona live in the profile (`guide.personas.<persona>.examples.<agent key>` and
 `tips`); a capability without examples there shows its Agent Card's skill examples. `tests/test_guide.py` checks the

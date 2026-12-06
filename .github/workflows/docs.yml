@@ -1,0 +1,77 @@
+# Developer docs: build on every pull request (warnings fail the build), publish from main.
+#
+# Publishing to GitHub Pages is off until you turn it on: Settings > Pages > Source "GitHub Actions", then
+# Settings > Secrets and variables > Actions > Variables: DOCS_PAGES = true. (Pages on a private repository
+# needs a paid GitHub plan; the built site is also attached to every run as the "docs-html" artifact.)
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - "BE/**"
+      - "FE/src/**"
+      - "docs/**"
+      - "README.md"
+      - "ROADMAP.md"
+      - "eval/README.md"
+      - "data/data_dictionary.md"
+      - "Makefile"
+      - ".env.example"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install backend + docs dependencies
+        working-directory: BE
+        run: uv sync --frozen --group docs
+
+      - name: Docs sources are complete (docstrings, header comments, settings, make help, no em dashes)
+        working-directory: BE
+        run: uv run pytest -q tests/test_docs.py tests/test_typography.py
+
+      - name: Build the docs (warnings are errors)
+        run: make docs-check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docs-html
+          path: docs/_build/html
+          retention-days: 14
+
+      - name: Prepare the Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DOCS_PAGES == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/_build/html
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DOCS_PAGES == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

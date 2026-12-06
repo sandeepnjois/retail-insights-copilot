@@ -122,6 +122,7 @@ FE (React 19 + Vite, :5173)
 | `BE/db/tenant`, `BE/db/app` | SQL migrations (tenant data + RLS; app schema) |
 | `BE/scripts/` | loaders, `run_backend.py`, `register_prompts.py`, `chat_cli.py` |
 | `FE/src/components/` | chat UI: `ChatView`, `MessageItem`, `Chart`, `DataTable`, `Sources`, `CiteChip`, `Outputs` (file cards, library tab), `admin/` (incl. `ModelsTab`) |
+| `docs/` | developer docs (Sphinx + MyST): hand-written guides, generated reference (`_ext/repo_docs.py`), API reference from the source (sphinx-autoapi); `docs/db` = tbls schema site |
 | `eval/` | eval set `golden_set/*.csv` (questions, scenarios, difficulty, users, reference; Very easy rows carry exact outputs, `make eval-check`), `eval_set.py`, `fixtures/`, `run_regression.py`, `judge.py` (`make eval`) |
 
 ## Commands
@@ -147,7 +148,12 @@ Seeded users: `daniel.okafor` (store manager, S101), `laura.mitchell` (district 
 - **New infrastructure goes behind an interface (port), not a vendor SDK in core logic.** The ports &
   adapters refactor is on branch `feature/ports-adapters` and isn't merged; don't assume `ports/` exists on
   other branches.
-- **Docs.** Keep README.md and ROADMAP.md product-focused and current when behaviour changes.
+- **Docs.** Keep README.md and ROADMAP.md product-focused and current when behaviour changes. The developer docs
+  (Sphinx, `docs/`, `make docs`) are mostly generated from the code: every new module needs a docstring (why it
+  exists, how data flows), every new `FE/src` file a header comment, every new setting a commented line in
+  `.env.example`, every new make target a `## help` comment. `BE/tests/test_docs.py` enforces these and ratchets
+  undocumented public functions down. Update `docs/architecture/` or `docs/how-to/` when the design or the way
+  to extend it changes; run `make docs-check` (CI runs it with warnings as errors).
 - **Secrets.** `.env` is git-ignored; `.env.example` holds placeholders only.
 
 ## Gotchas

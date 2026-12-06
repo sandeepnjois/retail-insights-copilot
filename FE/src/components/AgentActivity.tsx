@@ -1,3 +1,8 @@
+/*
+ * Agent activity under a question: the live view while a turn runs (the orchestrator's delegations with each
+ * agent's MCP tool calls nested under them) and the history view of a finished answer (which agents answered, with
+ * the full audit on demand).
+ */
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { Block, Step, ToolCallAudit } from '../types'

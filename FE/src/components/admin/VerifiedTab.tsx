@@ -1,3 +1,7 @@
+/*
+ * Admin: the verified-query review queue. Agent SQL behind liked answers or flagged by admins is reviewed,
+ * parameterised and approved here, then reused by the Data Analyst.
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { adminApi, ApiError } from '../../api'
 import type {

@@ -1,3 +1,7 @@
+/*
+ * "About your role": everything a person can see, ask and do in their role, read from the API (KPIs with live
+ * status, the data they can query, the documents they can read, example questions, what is out of bounds).
+ */
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { GuideDocument, KpiCard, KpiDef, Me, RoleGuide as Guide, TablePreview } from '../types'

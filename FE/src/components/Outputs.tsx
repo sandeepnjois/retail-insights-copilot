@@ -1,3 +1,7 @@
+/*
+ * Files the copilot created: download cards (previews for images and infographics) under an answer, and the
+ * library's Created tab.
+ */
 import { useEffect, useState } from 'react'
 import { api, downloadOutput, outputUrl } from '../api'
 import { dayGroup, describeOutput, FORMAT_BADGE, formatBytes, timeOf } from '../files'

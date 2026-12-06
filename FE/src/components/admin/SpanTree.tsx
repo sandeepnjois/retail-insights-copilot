@@ -1,3 +1,7 @@
+/*
+ * Admin: a trace as a waterfall, one row per span indented by depth with a bar on the trace's timeline. Spans
+ * whose parent has not arrived yet become roots.
+ */
 import { useMemo, useState } from 'react'
 import type { TraceSpan } from '../../types'
 import { fmtMs } from './format'

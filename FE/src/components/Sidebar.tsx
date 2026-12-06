@@ -1,3 +1,7 @@
+/*
+ * The left sidebar: new chat, pinned and recent conversations (rename, pin, delete; older ones load on scroll),
+ * the files library, guide and settings, the credits meter and the profile menu.
+ */
 import { useEffect, useRef, useState } from 'react'
 import { CreditsMeter } from './Credits'
 import type { Conversation, Me, UseCase } from '../types'

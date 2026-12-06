@@ -1,3 +1,7 @@
+/*
+ * The public home page: what the copilot is and how a turn works, shown before sign-in (and from the role tiles).
+ * The wording describes the platform's own behaviour, so it holds for every use case.
+ */
 import type { About, AuthOptions } from '../types'
 
 const initials = (name: string) => name.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase()

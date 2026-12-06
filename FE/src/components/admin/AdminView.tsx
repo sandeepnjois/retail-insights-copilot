@@ -1,3 +1,7 @@
+/*
+ * The governance screen for platform admins, with deep-linkable tabs: usage, agent traces, verified queries, the
+ * model registry, driver trees and users.
+ */
 import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'
 import type { AccountRow, AdminFilters, AdminUser } from '../../types'

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Everything the app is built from or shows: code, prompts, use-case packs, seed content, docs.
 CHECKED = ["FE/src", "FE/index.html", "BE/src", "BE/scripts", "BE/config", "BE/db", "BE/model_host", "BE/tests",
            "data", "usecases", "docs", "eval/golden_set", "README.md", "ROADMAP.md", "Makefile"]
-SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "dist"}
+SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "dist", "_build"}   # _build: the generated docs site
 TEXT = {".py", ".ts", ".tsx", ".css", ".html", ".md", ".yaml", ".yml", ".json", ".sql", ".csv", ".txt", ""}
 
 

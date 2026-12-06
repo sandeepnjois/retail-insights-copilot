@@ -6,7 +6,8 @@
   POST /api/auth/signup    public, needs the invite code (SIGNUP_CODE): create an account and sign in
   POST /api/auth/login     public: email (or username) + password -> session cookie
   POST /api/auth/logout    end this session (and drop the prompt session context)
-  GET  /api/auth/whoami    the account behind the cookie: name, roles, the profile in use (401 if none)
+  GET  /api/auth/whoami    the account behind the cookie: name, roles, the profile in use, tour offer (401 if none)
+  POST /api/auth/tour      {"event": "shown" | "taken"}: the guided-tour prompt was offered on a role entry / taken
   GET  /api/auth/profiles  the profiles to try (seeded persona users: persona + stores)
   POST /api/auth/profile   {"profile": "<username>"} use that profile (in the account's own workspace);
                            {"profile": null} back to choosing
@@ -194,6 +195,18 @@ async def whoami(request: Request) -> dict:
     if not who:
         raise HTTPException(401, "Not signed in.")
     return who
+
+
+class TourEvent(BaseModel):
+    event: str = Field(max_length=10)
+
+
+@router.post("/tour")
+async def tour(request: Request, body: TourEvent) -> dict:
+    try:
+        return await accounts(request).tour_event(request.cookies.get(COOKIE, ""), body.event)
+    except AccountError as e:
+        _fail(e)
 
 
 class UseProfile(BaseModel):

@@ -3,7 +3,7 @@ import type {
   DriverTreeDetail, DriverTreeList, GeneratedFile, GuideDocument, RoleGuide, TablePreview, TreeValidation, UseCase,
   KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
   ModelTestResult, NewAccount,
-  Profile, QueryFields, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
+  Profile, QueryFields, TourState, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
   VerifiedQueryRow, VerifiedStats, VerifiedStatus, Whoami,
 } from './types'
 import type { Vocabulary } from './complete'
@@ -46,6 +46,8 @@ export const authApi = {
   signup: (body: NewAccount & { invite_code: string }) =>
     req<Whoami>('/auth/signup', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => req<void>('/auth/logout', { method: 'POST' }),
+  /** The guided-tour prompt was offered on this role entry ("shown") or the tour was started ("taken"). */
+  tour: (event: 'shown' | 'taken') => req<TourState>('/auth/tour', { method: 'POST', body: JSON.stringify({ event }) }),
   /** Begin "Continue with Google": returns Google's consent URL; the invite code is needed only for a new account. */
   googleStart: (body: { origin: string; invite_code: string; timezone: string }) =>
     req<{ url: string }>('/auth/google/start', { method: 'POST', body: JSON.stringify(body) }),

@@ -84,6 +84,10 @@ export const api = {
   deleteConversation: (id: string) => req<void>(`/conversations/${id}`, { method: 'DELETE' }),
   // Stop the reply being generated: the turn's stream then ends with `turn.cancelled` (the partial answer, saved)
   stopTurn: (id: string) => req<{ stopping: boolean }>(`/conversations/${id}/stop`, { method: 'POST', body: '{}' }),
+  // Steer the reply being generated: the note changes or narrows the request; the stream says `steer.applied` once
+  // the copilot has taken it (a note that arrives after the answer is written is not applied)
+  steerTurn: (id: string, content: string) =>
+    req<{ steering: boolean }>(`/conversations/${id}/steer`, { method: 'POST', body: JSON.stringify({ content }) }),
   messages: (id: string, before?: number | null, limit = 20) =>
     req<{ items: Message[]; has_more: boolean; next_before: number | null }>(
       `/conversations/${id}/messages?limit=${limit}${before != null ? `&before=${before}` : ''}`),
@@ -245,7 +249,8 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 }
 
 export type TurnEvent =
-  | 'turn.started' | 'agent.step' | 'chart' | 'diagnosis' | 'file' | 'answer.delta' | 'answer.reset' | 'answer.completed' | 'turn.cancelled'
+  | 'turn.started' | 'agent.step' | 'steer.applied' | 'chart' | 'diagnosis' | 'file' | 'answer.delta' | 'answer.reset'
+  | 'answer.completed' | 'turn.cancelled'
   | 'suggestions' | 'conversation.title' | 'credits' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */

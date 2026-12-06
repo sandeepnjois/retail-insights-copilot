@@ -3,6 +3,8 @@
  * the files library, guide and settings, the credits meter and the profile menu.
  */
 import { useEffect, useRef, useState } from 'react'
+import { NEW_CHAT_KEYS } from '../keys'
+import { AccountAvatar } from './AccountAvatar'
 import { CreditsMeter } from './Credits'
 import type { Conversation, Me, UseCase } from '../types'
 import { BackIcon, FilesIcon, InfoIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, SidebarIcon } from './Icons'
@@ -18,8 +20,6 @@ function group(c: Conversation): string {
   if (days < 30) return 'Previous 30 days'
   return t.toLocaleString(undefined, { month: 'long', year: 'numeric' })
 }
-
-const initials = (name: string) => name.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase()
 
 function ConvItem({ c, active, onSelect, onPin, onRename, onAskDelete }: {
   c: Conversation
@@ -198,7 +198,7 @@ export function Sidebar(props: {
       <FilesIcon />
     </button>
   )
-  const avatar = <span className={`account-avatar ${isDm ? 'dm' : 'sm'}`} title={me.display_name}>{initials(me.display_name)}</span>
+  const avatar = <AccountAvatar me={me} />
 
   if (props.collapsed) {
     return (
@@ -206,7 +206,8 @@ export function Sidebar(props: {
         <div className="rail">
           {back}
           {toggle}
-          <button type="button" className="icon-btn" data-tour="new-chat" onClick={props.onNew} title="New chat" aria-label="New chat">
+          <button type="button" className="icon-btn" data-tour="new-chat" onClick={props.onNew} title={`New chat (${NEW_CHAT_KEYS})`} aria-label="New chat"
+                  aria-keyshortcuts="Meta+Shift+O Control+Shift+O">
             <PlusIcon />
           </button>
           <div className="rail-spacer" />
@@ -234,7 +235,10 @@ export function Sidebar(props: {
         {toggle}
       </div>
 
-      <button type="button" className="new-chat" data-tour="new-chat" onClick={props.onNew}><PlusIcon size={15} /> New chat</button>
+      <button type="button" className="new-chat" data-tour="new-chat" onClick={props.onNew} title={`New chat (${NEW_CHAT_KEYS})`}
+              aria-keyshortcuts="Meta+Shift+O Control+Shift+O">
+        <PlusIcon size={15} /> New chat<kbd className="new-chat-keys" aria-hidden="true">{NEW_CHAT_KEYS}</kbd>
+      </button>
 
       <div className="conv-list" ref={listRef}>
         {pinned.length > 0 && <div className="conv-group">Pinned</div>}

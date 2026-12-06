@@ -238,7 +238,8 @@ async def run_kpi(ctx: Context, kpi_code: str, start_date: date | None = None, e
         "status_rule": f"{d['direction']} on {field}: " + (
             "GREEN at or above green, RED below red, AMBER in between" if d["direction"] == "higher_is_better"
             else "GREEN at or below green, RED above red, AMBER in between"),
-        "citation": {"kind": "kpi", "kpi_code": d["kpi_code"], "title": f"{d['kpi_code']} {d['kpi_name']}",
+        # the title is shown to people: the KPI's name (its code is an internal id, kept in kpi_code)
+        "citation": {"kind": "kpi", "kpi_code": d["kpi_code"], "title": d["kpi_name"],
                      "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": to_psycopg(d["sql_template"]),
                      "params": {k: v.isoformat() for k, v in params.items()}, "row_count": len(rows),
                      "scope": list(scope.stores), "duration_ms": ms},
@@ -292,7 +293,7 @@ async def run_kpi_by_week(ctx: Context, kpi_code: str, first_week: int = 27, las
         "kpi": {"code": d["kpi_code"], "name": d["kpi_name"], "unit": d["unit"], "direction": d["direction"]},
         "weeks": weeks,
         "citation": {"kind": "kpi", "kpi_code": d["kpi_code"],
-                     "title": f"{d['kpi_code']} {d['kpi_name']} by fiscal week (wk {first_week}-{last_week})",
+                     "title": f"{d['kpi_name']} by fiscal week (wk {first_week}-{last_week})",
                      "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": sql_text,
                      "params": {"weeks": f"{first_week}-{last_week}"}, "row_count": len(weeks),
                      "scope": list(scope.stores), "duration_ms": ms},

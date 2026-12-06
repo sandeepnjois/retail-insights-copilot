@@ -1,7 +1,8 @@
 /*
  * One conversation: sends questions, consumes the SSE events of a turn (agent steps, answer text, charts,
  * diagnoses, files, suggestions), renders the messages, follows the streaming answer, and handles attachments,
- * stop and voice mode.
+ * stop, voice mode, questions queued while an answer is written (sent one by one when it is done) and steering
+ * the running answer with a queued question.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError, rememberModelLabels, streamTurn, uploadFile } from '../api'
@@ -9,13 +10,15 @@ import { makeCompleter, type Vocabulary } from '../complete'
 import { MAX_FILES_PER_CHAT, MAX_UPLOAD_MB, kindOf, pendingState, type PendingFile } from '../files'
 import type { Block, ChartBlock, CitationBlock, Conversation, Credits, FileBlock, Me, Message, Step, Upload } from '../types'
 import { ChatFiles } from './ChatFiles'
-import { Composer } from './Composer'
+import { Composer, type QueuedQuestion } from './Composer'
 import { refillTime } from './Credits'
 import { AssistantMessage, UserMessage } from './MessageItem'
 import { VoiceFloater } from './VoiceFloater'
 import { SpeechFeed, type LiveVoiceCall } from '../liveVoice'
 import { useSettings } from '../settings'
 import { Welcome } from './Welcome'
+import { SopViewer, type SopTarget } from './SopViewer'
+import { SopViewerContext } from '../sopViewer'
 
 interface LiveTurn {
   user: Message
@@ -29,14 +32,32 @@ interface LiveTurn {
   stopping: boolean                        // Stop pressed; waiting for the server to save what was done
   error: string | null
   context: { source: string; messages: number } | null
+  steered: string[]                        // notes the copilot took from the user while writing this answer
 }
 
 const PAGE = 20
+const STEER_RETRIES = 4                    // a steer sent right after the question can beat the turn's start
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+// The answer is done: a note still waiting to steer it arrived too late, so it is asked next instead
+const lateNotes = (q: QueuedQuestion[]) => q.map((x) => (x.state === 'steering' ? { ...x, state: 'queued' as const } : x))
+/** streamTurn, tried again on 409 up to `retries` times: a queued question goes out the moment the answer completes,
+ *  which can beat the server freeing the chat. */
+async function streamRetrying(retries: number, ...args: Parameters<typeof streamTurn>): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await streamTurn(...args)
+    } catch (e) {
+      if (attempt < retries && e instanceof ApiError && e.status === 409) { await sleep(700); continue }
+      throw e
+    }
+  }
+}
 const textOf = (m: Message) => m.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n\n')
 
-export function ChatView({ me, conversationId, title, onCreated, onTitle, onActivity, pick, prefill, onFilesChanged, onChatFiles, onCredits }: {
+export function ChatView({ me, conversationId, focusKey, title, onCreated, onTitle, onActivity, pick, prefill, onFilesChanged, onChatFiles, onCredits }: {
   me: Me
   conversationId: string | null
+  focusKey?: number                                  // New chat (button or shortcut): put the cursor in the box
   title: string | null
   onCreated: (c: Conversation) => void
   onTitle: (id: string, title: string) => void
@@ -66,6 +87,10 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     if (prefill) setFill((f) => ({ text: prefill.text, n: (f?.n ?? 0) + 1 }))
   }
   const [suggesting, setSuggesting] = useState(false)                // "ask next" being generated
+  const [queue, setQueue] = useState<QueuedQuestion[]>([])           // typed while an answer was being written
+  const [sopView, setSopView] = useState<SopTarget | null>(null)     // a document open in the side viewer
+  const openSop = useCallback((sopId: string, section?: string | null) =>
+    setSopView({ sopId, section: section ?? null, n: Date.now() }), [])
 
   useEffect(() => { api.autocomplete().then(setVocab).catch(() => {}) }, [])
 
@@ -92,8 +117,10 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   // Load the newest page when switching conversations (skip for a chat we just created)
   useEffect(() => {
     setNotice(null)
-    if (!conversationId) { setMessages([]); setHasMore(false); setLive(null); return }
+    if (!conversationId) { setMessages([]); setHasMore(false); setLive(null); setQueue([]); setSopView(null); return }
     if (justCreated.current === conversationId) { justCreated.current = null; return }
+    setQueue([])                           // a queue belongs to the chat it was typed in
+    setSopView(null)
     let alive = true
     setLoading(true)
     setLive(null)
@@ -238,7 +265,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     send(text, { parentMessageId: question.parent_message_id, cache: 'refresh', replaceFrom: index - 1 })
   }
 
-  const send = async (text: string, opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh'; replaceFrom?: number } = {}) => {
+  // retries: how often to try again when the chat is still busy (queued questions; see streamRetrying)
+  const send = async (text: string, opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh'; replaceFrom?: number; retries?: number } = {}) => {
     if (live?.running) return
     setNotice(null)
     stickToBottom.current = true
@@ -254,7 +282,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
       content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
     setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], files: [], draft: '',
-              running: true, stopping: false, error: null, context: null })
+              running: true, stopping: false, error: null, context: null, steered: [] })
 
     let cid = conversationId
     let userMsg = temp                     // replaced by the persisted message on turn.started
@@ -269,7 +297,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
       }
       const id = cid
       runningCid.current = id
-      await streamTurn(id, text, (event, data) => {
+      await streamRetrying(opts.retries ?? 0, id, text, (event, data) => {
         switch (event) {
           case 'turn.started':
             userMsg = data.user_message
@@ -277,6 +305,20 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                                   context: data.context })
             onActivity(id)
             break
+          case 'steer.applied': {      // the copilot took these notes: they leave the queue and show with the answer
+            const texts = (data.texts ?? []) as string[]
+            setLive((l) => l && { ...l, steered: [...l.steered, ...texts] })
+            setQueue((q) => {
+              let rest = q
+              for (const t of texts) {
+                const i = rest.findIndex((x) => x.state === 'steering' && x.text === t)
+                const j = i >= 0 ? i : rest.findIndex((x) => x.state === 'steering')
+                if (j >= 0) rest = rest.filter((_, k) => k !== j)
+              }
+              return rest
+            })
+            break
+          }
           case 'agent.step':
             setLive((l) => {
               if (!l) return l
@@ -310,6 +352,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             setLive((l) => l && { ...l, draft: '' })
             break
           case 'answer.completed':
+            setQueue(lateNotes)
             voice.finish(draft || textOf(data.message as Message))
             setMessages((m) => [...m, userMsg, data.message])
             setJustDone((data.message as Message).message_id)
@@ -321,6 +364,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             }
             break
           case 'turn.cancelled':          // stopped: the partial answer was saved; it replaces the live view
+            setQueue(lateNotes)
             setMessages((m) => [...m, userMsg, data.message])
             setLive(null)
             break
@@ -341,6 +385,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
             break
           case 'error':
             voice.say(data.message)
+            setQueue(lateNotes)
             setLive((l) => l && { ...l, running: false, error: data.message })
             break
         }
@@ -379,6 +424,41 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
     }
   }
 
+  // Queued questions: sent one at a time once the answer being written is done (or stopped)
+  const enqueue = (text: string) =>
+    setQueue((q) => [...q, { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text, state: 'queued' }])
+  const unqueue = (qid: string) => setQueue((q) => q.filter((x) => x.id !== qid))
+  useEffect(() => {
+    const next = queue[0]
+    if (live?.running || !next || next.state !== 'queued' || me.credits.exhausted || heard.current) return
+    const t = setTimeout(() => {
+      setQueue((q) => q.filter((x) => x.id !== next.id))
+      send(next.text, { retries: 3 })
+    }, 400)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live?.running, queue])
+
+  // Steer: a queued question changes the answer being written instead of waiting its turn
+  const steer = async (qid: string) => {
+    const item = queue.find((x) => x.id === qid)
+    if (!item || !live?.running || live.stopping) return
+    setQueue((q) => q.map((x) => (x.id === qid ? { ...x, state: 'steering' } : x)))
+    for (let attempt = 0; attempt < STEER_RETRIES; attempt++) {
+      const id = runningCid.current
+      try {
+        if (!id) throw new ApiError(409, 'not started')     // the chat is still being created
+        await api.steerTurn(id, item.text)
+        return                                              // `steer.applied` takes it out of the queue
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 409 && attempt < STEER_RETRIES - 1) { await sleep(400); continue }
+        setQueue((q) => q.map((x) => (x.id === qid ? { ...x, state: 'queued' } : x)))   // asked next instead
+        if (!(e instanceof ApiError && e.status === 409)) setNotice(`Couldn't steer the answer: ${(e as Error).message}`)
+        return
+      }
+    }
+  }
+
   const empty = !conversationId && !live
   const isFileDrag = (e: React.DragEvent) => e.dataTransfer.types.includes('Files')
   // Voice mode: something said while an answer is still coming stops that answer (like pressing Stop) and is
@@ -399,7 +479,8 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
   const voiceDetail = live?.steps.filter((s) => s.status === 'running' && s.label).at(-1)?.label
 
   return (
-    <main className={`chat ${dragging ? 'is-dragging' : ''}`}
+    <SopViewerContext.Provider value={openSop}>
+    <main className={`chat ${dragging ? 'is-dragging' : ''} ${sopView ? 'has-side' : ''}`}
           onDragOver={(e) => { if (isFileDrag(e)) { e.preventDefault(); setDragging(true) } }}
           onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false) }}
           onDrop={(e) => { if (!isFileDrag(e)) return; e.preventDefault(); setDragging(false); addFiles([...e.dataTransfer.files]) }}>
@@ -425,7 +506,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
           {loadingOlder && <div className="muted center small">Loading earlier messages…</div>}
           {!hasMore && messages.length > 0 && <div className="muted center small">Start of conversation</div>}
           {messages.map((m, i) => m.role === 'user'
-            ? <UserMessage key={m.message_id} message={m} />
+            ? <UserMessage key={m.message_id} message={m} me={me} />
             : <AssistantMessage key={m.message_id} message={m}
                                 followUps={!live && i === messages.length - 1 && m.status === 'complete'
                                   ? (m.metadata?.suggestions as string[] | undefined) ?? [] : undefined}
@@ -435,7 +516,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                                 autoRead={prefs.auto_read_aloud && !voiceOpen && m.message_id === justDone} />)}
           {live && (
             <>
-              <UserMessage message={live.user} />
+              <UserMessage message={live.user} me={me} />
               {live.error
                 ? <div className="msg msg-assistant is-error"><div className="avatar">!</div>
                     <div className="assistant-body error-text">{live.error}</div></div>
@@ -443,7 +524,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
                     message={{ message_id: live.assistantId ?? 'pending', parent_message_id: null, role: 'assistant',
                                content: [], status: 'streaming', created_at: '' }}
                     live={{ steps: live.steps, running: live.running, draft: live.draft, charts: live.charts,
-                            sources: live.sources, files: live.files }} />}
+                            sources: live.sources, files: live.files, steered: live.steered }} />}
               {live.running && !live.error && live.stopping &&
                 <div className="stopping-note muted small" role="status"><span className="spinner" /> Stopping… saving what was done so far</div>}
             </>
@@ -469,6 +550,9 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
 
       <div className="composer-wrap">
         <Composer onSend={send} disabled={!!live?.running} attachments={pending}
+                  focusKey={`${conversationId ?? 'new'}:${focusKey ?? 0}`}
+                  onQueue={enqueue} queued={queue} onUnqueue={unqueue}
+                  onSteer={live?.running && !live.error && !live.stopping ? steer : undefined}
                   onLiveVoice={() => setVoiceOpen((o) => !o)} liveOn={voiceOpen}
                   liveFloater={<VoiceFloater callRef={voiceCall} conversationId={conversationId} busy={!!live?.running && !live.error}
                                              detail={voiceDetail} onUtterance={onUtterance} onEnded={endVoice} />}
@@ -480,5 +564,7 @@ export function ChatView({ me, conversationId, title, onCreated, onTitle, onActi
         <div className="disclaimer muted small">Answers are generated from your stores' data, SOPs and the files you attach. Check the sources.</div>
       </div>
     </main>
+    {sopView && <SopViewer target={sopView} onClose={() => setSopView(null)} />}
+    </SopViewerContext.Provider>
   )
 }

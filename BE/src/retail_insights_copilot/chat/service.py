@@ -21,6 +21,13 @@ turn cancels it directly, others set a short-lived Redis flag that the turn watc
 status `cancelled` with the text streamed so far, the sources and charts that had arrived, the tool-call audit of
 everything that ran, and the tokens used (charged). The SSE stream ends with `turn.cancelled`. Once the answer is
 saved (title and suggestions still running), there is nothing left to stop.
+
+Steer: POST /api/conversations/{id}/steer adds a note to the turn being generated ("only footwear", "per week").
+Like Stop it reaches the turn on any API worker: the worker running it appends to the turn's inbox directly, others
+push to a short-lived Redis list that the turn watches. The orchestrator takes the notes before its next step
+(`steer.applied` tells the browser which ones it took); a note that arrives too late is not applied, and the browser
+sends it as the next question instead. A steered answer is saved with its notes (metadata.steering) and is never
+reused from the answer cache.
 """
 
 from __future__ import annotations
@@ -49,6 +56,7 @@ from retail_insights_copilot.uploads.repository import UploadRepository
 log = logging.getLogger("chat")
 HEARTBEAT_SECONDS = 15
 STOP_POLL_SECONDS = 0.5                # how often a running turn checks for a stop sent to another API worker
+STEER_MAX_CHARS = 2000                 # a steering note is a short instruction, not a document
 ATTACHMENT_WAIT_SECONDS = 120          # a file sent while still processing: wait this long for it
 
 
@@ -78,6 +86,7 @@ class ChatService:
         self.sessions, self.credits, self.cache = sessions, credits, cache
         self._tasks: set[asyncio.Task] = set()
         self._answering: dict[str, asyncio.Task] = {}     # conversation id -> the cancellable part of its turn
+        self._steering: dict[str, list[str]] = {}          # conversation id -> notes waiting for its running turn
 
     def _metered(self, user: dict) -> bool:
         """Charge and limit this caller? Not for unmetered script sessions (chat_cli, eval runs)."""
@@ -131,6 +140,7 @@ class ChatService:
         if not lock:
             raise TurnRejected(409, "A reply is already being generated in this conversation.")
         await self.context.clear_stop(conversation_id)      # a stop meant for an earlier turn
+        await self.context.clear_steers(conversation_id)    # notes meant for an earlier turn
 
         queue: asyncio.Queue = asyncio.Queue()
 
@@ -153,6 +163,31 @@ class ChatService:
         if not await self.context.running(conversation_id):
             raise TurnRejected(409, "Nothing is being generated in this conversation.")
         await self.context.request_stop(conversation_id)      # running on another worker, or about to start
+
+    async def steer_turn(self, user: dict, conversation_id: str, text: str) -> None:
+        """Add a note to the turn being generated in this conversation (the composer's Steer option)."""
+        text = (text or "").strip()
+        if not text:
+            raise TurnRejected(422, "The note is empty.")
+        if len(text) > STEER_MAX_CHARS:
+            raise TurnRejected(413, f"The note is too long (max {STEER_MAX_CHARS:,} characters).")
+        if not await self.repo.get_conversation(conversation_id, user["user_id"]):
+            raise TurnRejected(404, "Conversation not found.")
+        if (inbox := self._steering.get(conversation_id)) is not None:     # running here
+            inbox.append(text)
+            return
+        if not await self.context.running(conversation_id):
+            raise TurnRejected(409, "Nothing is being generated in this conversation.")
+        await self.context.push_steer(conversation_id, text)           # running on another worker
+
+    async def _watch_steer(self, cid: str, work: asyncio.Task, inbox: list[str]) -> None:
+        """Move notes sent through Redis (from another API worker) into the running turn's inbox."""
+        while not work.done():
+            try:
+                inbox.extend(await self.context.take_steers(cid))
+            except Exception as e:  # noqa: BLE001 - Redis hiccup: keep watching
+                log.warning("steer watch failed for %s: %s", cid, e)
+            await asyncio.sleep(STOP_POLL_SECONDS)
 
     async def _watch_stop(self, cid: str, work: asyncio.Task) -> None:
         """Cancel `work` when a stop for this conversation arrives through Redis (from another API worker)."""
@@ -212,6 +247,8 @@ class ChatService:
         cid, persona = conv["conversation_id"], conv["persona_code"]
         t0 = time.perf_counter()
         assistant = None
+        inbox: list[str] = []                   # steering notes for this turn (steer_turn appends)
+        self._steering[cid] = inbox
         try:
             # Where does the new message attach? Default: the active leaf. A dangling user message
             # (previous turn crashed before replying) is replaced by a sibling, not followed.
@@ -268,12 +305,14 @@ class ChatService:
                     session=session, history=window.messages, question=text,
                     user={"user_id": user["user_id"], "persona": persona, "display_name": user["display_name"],
                           "stores": [s["store_id"] for s in user["stores"]]},
-                    conversation_id=cid, message_id=assistant["message_id"], emit=emit_live, documents=documents)
+                    conversation_id=cid, message_id=assistant["message_id"], emit=emit_live, documents=documents,
+                    steer=inbox)
                 return session, documents, result
 
             work = asyncio.create_task(answer())
             self._answering[cid] = work
             watch = asyncio.create_task(self._watch_stop(cid, work))
+            steer_watch = asyncio.create_task(self._watch_steer(cid, work, inbox))
             try:
                 session, documents, result = await work
             except (TurnCancelled, asyncio.CancelledError) as e:
@@ -288,7 +327,10 @@ class ChatService:
                 return
             finally:
                 self._answering.pop(cid, None)
+                if self._steering.get(cid) is inbox:  # the answer is written: later notes go to the next question
+                    self._steering.pop(cid)
                 watch.cancel()
+                steer_watch.cancel()
 
             result.answer, result.charts, result.citations = (           # house style: no em dashes
                 no_em_dash(result.answer), scrub(result.charts), scrub(result.citations))
@@ -302,6 +344,7 @@ class ChatService:
                 metadata={"agents": agents, "llm_calls": result.usage.get("llm_calls", 0),
                           "citations": len(result.citations), "charts": len(result.charts),
                           **({"files": len(result.files)} if result.files else {}),
+                          **({"steering": result.steering} if result.steering else {}),
                           "prompts": {p["name"]: p["version"] for p in result.prompts}})
             await self.repo.insert_tool_calls(assistant["message_id"], result.tool_calls)
             if self._metered(user):
@@ -358,7 +401,9 @@ class ChatService:
                 # after validation) are normal self-correction.
                 # Turns that created files aren't reused either: the files belong to this user and this chat.
                 # Nor are model estimates: an admin may disable or revoke the model, and a replay would bypass that.
-                if not probe or not result.citations or result.files or result.stop_reason != "end_turn" or any(
+                # Nor steered answers: they answer the question plus the notes, not the question alone.
+                if not probe or not result.citations or result.files or result.stop_reason != "end_turn" \
+                        or result.steering or any(
                         c.get("kind") == "model" for c in result.citations) or any(
                         t.get("status") == "error" and t.get("agent_name") == "copilot" for t in result.tool_calls):
                     return
@@ -385,6 +430,8 @@ class ChatService:
             await emit("error", {"message": "Something went wrong while answering. Please try again.",
                                  "type": type(e).__name__})
         finally:
+            if self._steering.get(cid) is inbox:      # a later turn of this chat may already have its own inbox
+                self._steering.pop(cid)
             await self.context.release(cid, lock)
             await emit("done", {"conversation_id": cid})
 
@@ -405,6 +452,7 @@ class ChatService:
             metadata={"agents": agents, "llm_calls": usage.get("llm_calls", 0), "citations": len(citations),
                       "charts": len(charts), "stopped": {"by": "user", "after_ms": ms, "answer_chars": len(text)},
                       **({"files": len(files)} if files else {}),
+                      **({"steering": partial.steering} if partial and partial.steering else {}),
                       **({"prompts": {p["name"]: p["version"] for p in partial.prompts}} if partial else {})})
         if tool_calls:
             await self.repo.insert_tool_calls(assistant["message_id"], tool_calls)

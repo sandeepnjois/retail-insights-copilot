@@ -7,7 +7,8 @@
                                      per capability, with example questions), the data they can query, the knowledge
                                      documents they can read, models and driver trees they may use, and what is out
                                      of bounds
-  GET /api/me/guide/sops/{sop_id}    one knowledge document, every section, for reading in the guide
+  GET /api/me/guide/sops/{sop_id}    one knowledge document, every section (number, heading, text), for reading in
+                                     the guide and in the chat's document viewer
   GET /api/me/guide/data/{table}     a preview of one table: the first rows the person may see
 
 Nothing here is written for one use case: names and wording come from the use-case profile (usecase.yaml), the
@@ -217,7 +218,10 @@ async def guide_sop(sop_id: str, user: User) -> dict:
     sections = []
     for top in tops:
         sec = await _tool(user, "sop", s.mcp_sop_url, "get_sop_section", {"sop_id": doc["sop_id"], "section": top})
-        sections.append({"section": top, "content": sec.get("content", "")})
+        # the section's own heading ("5. Procedure" -> "Procedure"): the second step of the first part's heading path
+        path = str((sec.get("citation") or {}).get("heading_path") or "").split(" › ")
+        title = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", path[1]).strip() if len(path) > 1 else ""
+        sections.append({"section": top, "title": title, "content": sec.get("content", "")})
     return {"id": doc["sop_id"], "title": doc["title"], "version": doc.get("version"),
             "effective_date": doc.get("effective_date"), "owner": doc.get("owner"), "sections": sections}
 

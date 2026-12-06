@@ -39,7 +39,7 @@ export function describeSize(u: { doc_kind: DocKind; page_count: number | null; 
   const n = u.page_count ?? 0
   if (u.doc_kind === 'spreadsheet') {
     const rows = (u.tables ?? []).reduce((a, t) => a + t.row_count, 0)
-    return `${n} sheet${n === 1 ? '' : 's'} · ${rows.toLocaleString()} rows`
+    return `${n} sheet${n === 1 ? '' : 's'} · ${rows.toLocaleString()} row${rows === 1 ? '' : 's'}`
   }
   if (u.doc_kind === 'slides') return `${n} slide${n === 1 ? '' : 's'}`
   if (u.doc_kind === 'pdf') return `${n} page${n === 1 ? '' : 's'}`

@@ -9,7 +9,7 @@ export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; is_err
 export type CitationBlock = {
   type: 'citation'
   id?: string
-  kind?: 'sql' | 'kpi' | 'sop' | 'doc' | 'doc_sql' | 'model' | 'diagnosis' | 'driver_segments'
+  kind?: 'sql' | 'kpi' | 'kpi_catalog' | 'sop' | 'doc' | 'doc_sql' | 'model' | 'diagnosis' | 'driver_segments'
   agent?: string
   title?: string
   cited?: boolean
@@ -21,8 +21,12 @@ export type CitationBlock = {
   sop_id?: string
   section?: string | null
   heading_path?: string
+  sop_title?: string                 // the knowledge document's title (shown instead of its id)
   excerpt?: string
   version?: string
+  // the governed KPI catalog, read directly by the copilot (no agent): definitions, formulas and target bands
+  kpis?: { name: string; role?: string; description?: string; formula?: string; unit?: string; direction?: string
+           targets?: string }[]
   // uploaded files: doc = a passage (page / slide / section), doc_sql = a query over spreadsheet tables
   upload_id?: string
   filename?: string
@@ -233,7 +237,7 @@ export interface Step {
   id: string
   parent_id?: string
   agent: string
-  kind: 'delegate' | 'tool_call'
+  kind: 'delegate' | 'tool_call' | 'lookup'   // lookup: the copilot read a catalog directly (no agent)
   label: string
   status: 'running' | 'done' | 'error'
   detail?: string
@@ -567,7 +571,7 @@ export interface RoleGuide {
 
 export interface GuideDocument {
   id: string; title: string; version?: string; effective_date?: string; owner?: string
-  sections: { section: string; content: string }[]
+  sections: { section: string; title?: string; content: string }[]
 }
 
 export interface TablePreview { table: string; columns: string[]; rows: Record<string, unknown>[]; limit: number }

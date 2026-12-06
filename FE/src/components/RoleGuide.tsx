@@ -233,7 +233,7 @@ function Data({ guide }: { guide: Guide }) {
                 {pv === 'error' && <div className="error-text small">Could not load a preview.</div>}
                 {pv && typeof pv === 'object' && (
                   <div className="guide-preview">
-                    <div className="muted small">First {pv.rows.length} rows</div>
+                    <div className="muted small">First {pv.rows.length === 1 ? "row" : `${pv.rows.length} rows`}</div>
                     <div className="guide-preview-scroll">
                       <table>
                         <thead><tr>{pv.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>

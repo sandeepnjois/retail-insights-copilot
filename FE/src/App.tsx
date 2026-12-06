@@ -9,6 +9,8 @@ import { AdminView } from './components/admin/AdminView'
 import { ChatView } from './components/ChatView'
 import { GuideTour } from './components/GuideTour'
 import { Home } from './components/Home'
+import { isNewChatKey } from './keys'
+import { rememberDocTitles } from './sopViewer'
 import { legacyTourSeen, tourEntryKey } from './tour'
 import { LibraryPanel } from './components/LibraryPanel'
 import { ProfilePicker } from './components/ProfilePicker'
@@ -55,6 +57,8 @@ export default function App() {
   const autoProfile = useRef(false)                       // the default profile opens once per page load
   const [pick, setPick] = useState<{ upload: Upload; n: number } | null>(null)   // library -> composer
   const [filesVersion, setFilesVersion] = useState(0)                           // refresh the library
+  const [newChat, setNewChat] = useState(0)          // New chat (button or shortcut): the composer takes the focus
+  const startNewChat = () => { setActiveId(null); setNewChat((n) => n + 1) }
   const toggleSidebar = () => setCollapsed((c) => {
     localStorage.setItem('ric.sidebar', c ? 'expanded' : 'collapsed')
     return !c
@@ -109,7 +113,10 @@ export default function App() {
   useEffect(() => {
     if (!chatting) return
     setMe(null); setGuide(null); setGuideFailed(false); setRecent([]); setPinned([]); setCursor(null); setHasMore(true)
-    api.startSession().then((m) => { setMe(m); api.guide().then(setGuide).catch(() => setGuideFailed(true)) })
+    api.startSession().then((m) => {
+      setMe(m)
+      api.guide().then((g) => { setGuide(g); rememberDocTitles(g.documents) }).catch(() => setGuideFailed(true))
+    })
       .catch((e) => setError(e.message))
     api.conversations(null, 50, true).then((p) => setPinned(p.items)).catch(() => setPinned([]))
     loadMore(true)
@@ -129,6 +136,19 @@ export default function App() {
     markTour('shown')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user])
+  // New chat from anywhere on the chat screen: Cmd+Shift+O (Mac) / Ctrl+Shift+O
+  useEffect(() => {
+    if (!chatting) return
+    const key = (e: KeyboardEvent) => {
+      if (!isNewChatKey(e) || e.repeat) return
+      e.preventDefault()
+      startNewChat()
+    }
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatting])
+
   const tourOffer = chatting && !!who?.tour && !who.tour.taken && !legacyTourSeen(who.username)
     && tourDismissed !== user && (who.tour.offer || !!sessionStorage.getItem(tourEntryKey(user)))
   const tourTaken = () => {
@@ -179,7 +199,7 @@ export default function App() {
     <div className={`app ${me.access_level === 'DISTRICT' ? 'persona-dm' : 'persona-sm'} ${collapsed ? 'sidebar-collapsed' : ''}`}>
       <Sidebar
         me={me} pinned={pinned} recent={recent} hasMore={hasMore} loading={loadingConvs}
-        loadMore={() => loadMore()} activeId={activeId} onSelect={setActiveId} onNew={() => setActiveId(null)}
+        loadMore={() => loadMore()} activeId={activeId} onSelect={setActiveId} onNew={startNewChat}
         onSignOut={signOut}
         onSwitchRole={who.acting ? switchRole : undefined}
         onAdmin={isAdmin ? () => { setAdminView('admin'); setActiveId(null) } : undefined}
@@ -213,6 +233,7 @@ export default function App() {
         key={user}
         me={me}
         conversationId={activeId}
+        focusKey={newChat}
         title={active?.title ?? null}
         onCreated={(c) => { setRecent((list) => [c, ...list]); setActiveId(c.conversation_id) }}
         onTitle={(id, title) => patch(id, { title })}

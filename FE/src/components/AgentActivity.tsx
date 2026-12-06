@@ -8,10 +8,16 @@ import { api } from '../api'
 import type { Block, Step, ToolCallAudit } from '../types'
 import { toolTitle, useAgentNames } from '../agents'
 import { SqlBlock } from './Sql'
+import { plural } from '../text'
 
 const AGENT_ICON: Record<string, string> = {
   copilot: '◆', data_analyst: '▦', sop_advisor: '❏', document_analyst: '⎘', viz_designer: '◔', scenario_analyst: '◇',
-  diagnostic_analyst: '⑂', report_builder: '▤',
+  diagnostic_analyst: '⑂', report_builder: '▤', kpi_catalog: '≡',
+}
+
+/** Three dots that rise and fall in turn: something is being worked on. */
+export function WorkingDots() {
+  return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
 }
 
 /** A tool call as people read it: the MCP title ("SQL query"), the tool's name on hover. */
@@ -29,18 +35,19 @@ export function LiveActivity({ steps, running }: { steps: Step[]; running: boole
   const [open, setOpen] = useState(true)
   useEffect(() => { if (!running) setOpen(false) }, [running])
   if (!steps.length) {
-    return running ? <div className="activity thinking"><span className="spinner" /> Thinking…</div> : null
+    return running ? <div className="activity thinking" role="status"><span className="spinner" /> Thinking<WorkingDots /></div> : null
   }
   const roots = steps.filter((s) => !s.parent_id)
   const agents = [...new Set(roots.map((s) => s.target).filter(Boolean))] as string[]
-  const toolCount = steps.filter((s) => s.parent_id).length
+  const toolCount = steps.filter((s) => s.parent_id || s.kind === 'lookup').length
   return (
     <div className={`activity ${running ? 'is-running' : ''}`}>
       <button type="button" className="activity-head" onClick={() => setOpen(!open)}>
         {running ? <span className="spinner" /> : <span className="check">✓</span>}
         <span>
           {running ? 'Working' : 'Worked'} with {agents.map(agentName).join(' + ') || 'agents'}
-          <span className="muted"> · {toolCount} tool call{toolCount === 1 ? '' : 's'}</span>
+          {running && <WorkingDots />}
+          <span className="muted"> · {plural(toolCount, 'tool call')}</span>
         </span>
         <span className="chev">{open ? '▾' : '▸'}</span>
       </button>
@@ -51,7 +58,10 @@ export function LiveActivity({ steps, running }: { steps: Step[]; running: boole
               <div className="step-row">
                 <StatusDot status={r.status} />
                 <span className="agent-badge">{AGENT_ICON[r.target ?? ''] ?? '•'} {agentName(r.target)}</span>
-                <span className="step-label">{r.status === 'running' ? 'working…' : r.status === 'error' ? 'failed' : 'replied'}</span>
+                <span className="step-label">
+                  {r.status === 'running' ? <>{r.kind === 'lookup' ? 'looking up' : 'working'}<WorkingDots /></>
+                    : r.status === 'error' ? 'failed' : r.kind === 'lookup' ? 'found' : 'replied'}
+                </span>
                 {r.duration_ms ? <span className="muted small">{(r.duration_ms / 1000).toFixed(1)}s</span> : null}
               </div>
               {r.detail && <div className="step-detail">“{r.detail}”</div>}
@@ -103,7 +113,7 @@ export function HistoryActivity({ blocks, messageId, stopped = false }: { blocks
                 <span className="agent-badge">{agentName(t.agent_name)}</span>
                 <ToolTag name={t.tool_name} />
                 <span className="muted small">
-                  {t.row_count != null ? `${t.row_count} rows · ` : ''}{t.duration_ms != null ? `${t.duration_ms} ms` : ''}
+                  {t.row_count != null ? `${plural(t.row_count, 'row')} · ` : ''}{t.duration_ms != null ? `${t.duration_ms} ms` : ''}
                   {t.data_scope?.length ? ` · scope ${t.data_scope.join(',')}` : ''}
                 </span>
               </div>

@@ -30,7 +30,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 
 | Area | Shipped |
 |---|---|
-| Chat | Persona-aware chat (store and district managers), streaming answers, Stop (cancels the agents, keeps and audits what was done), history as a message tree (edit/regenerate), pinned and recent sessions, a Redis context window |
+| Chat | Persona-aware chat (store and district managers), streaming answers, Stop (cancels the agents, keeps and audits what was done), queue questions and steer the answer while it is written, history as a message tree (edit/regenerate), pinned and recent sessions, a Redis context window |
 | Agents | A LangGraph orchestrator delegates over **A2A** to specialist agents: Data Analyst, SOP Advisor, Document Analyst, Visualization Designer and Report Builder. Each uses **MCP** tools |
 | Data | Governed KPIs (`app.kpi_definitions`), guarded LLM-written SQL (sqlglot guard, read-only role, Postgres row-level security by store) |
 | Knowledge | SOP retrieval (pgvector + full-text, RRF) with section citations |
@@ -61,7 +61,8 @@ See the [README](README.md) for how each piece works.
    framework and identity provider are all replaceable adapters (see
    [Architecture](#12-platform-agnostic-architecture-ports--adapters)).
 4. **Secure and private.** Users see only what they're entitled to. Personal data is minimised and
-   redacted. Everything an agent does is audited.
+   redacted. Everything an agent does is audited. Every input, tool call and answer passes through
+   guardrails (see [Guardrails](#35-guardrails)).
 5. **Meet users where they work.** Answers can become decks, dashboards, alerts and actions in the
    tools they already use.
 6. **Fit the client's ecosystem, don't replace it.** Reuse their data layer, the KPI logic in their BI
@@ -188,6 +189,7 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   - Scheduled outputs: the weekly review deck rebuilt from fresh data (with theme 3 / 4's scheduler) and sent by
     email or Teams.
   - Share a file under the recipient's access (theme 28) and save files to the client's drive (theme 11).
+  - Signed, expiring links to files (theme 36), for emails, alerts and chat tools.
   - Number-grounding for computed figures (theme 21), so totals and differences can be stated, not only copied.
 
 ### 6. Dashboards
@@ -327,10 +329,11 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   | `AgentRuntime` (orchestration) | LangGraph | OpenAI Agents SDK, Semantic Kernel, CrewAI, a plain loop |
   | `AnalyticsStore` | Postgres + RLS, DuckDB | Snowflake, BigQuery, Databricks, Synapse, Redshift |
   | `VectorIndex` | pgvector | OpenSearch, Azure AI Search, Pinecone, Qdrant |
-  | `ObjectStore` | S3 API (RustFS) | AWS S3, Azure Blob, GCS, MinIO |
+  | `ObjectStore` (incl. signed links, theme 36) | S3 API (RustFS) | AWS S3, Azure Blob, GCS, MinIO |
   | `Cache` / `Lock` | Redis | Memorystore, ElastiCache, in-process |
   | `Tracing` | MLflow | Langfuse, Phoenix, OpenTelemetry backends |
   | `IdentityProvider` | dev header | OIDC: Entra ID, Okta, Auth0, Google |
+  | `WebSearch` / `ExternalData` | (new, theme 37) | Search APIs or the model provider's built-in search; statistics, weather, news and market-data APIs |
   | `Scheduler` / `Notifier` | (new) | Cron, Celery, cloud schedulers; email, Teams, Slack |
 
 - **How:**
@@ -349,8 +352,9 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   - Detection and redaction for prompts, tool results, traces and logs.
   - Data-minimisation policies per tenant.
   - Retention and deletion of chats, uploads and memories.
-- **Security:** prompt-injection defences for documents and connectors, rate limiting, secrets in a
-  vault, tenant isolation (schema or database per tenant), and dependency and container scanning.
+- **Security:** prompt-injection defences for documents and connectors (run as guardrails, theme 35), rate
+  limiting, secrets in a vault, tenant isolation (schema or database per tenant), dependency and container
+  scanning, and signed, expiring links for every file handed to a user (theme 36).
 - **Compliance:** audit trails (largely in place), data residency options, and SOC 2 / ISO 27001-ready
   controls and evidence.
 - **Explainability for users:**
@@ -439,7 +443,8 @@ retail analytics copilot into an enterprise decision-intelligence platform.
   - Structured: warehouse, lakehouse, operational systems.
   - Semi-structured: JSON, logs, events, APIs.
   - Unstructured: SOPs, documents, SharePoint/Drive, email.
-  - External: news and RSS feeds, market and weather data.
+  - External: news and RSS feeds, market and weather data (first through web search, curated sources and
+    source APIs, theme 37).
 - **How:**
   - **Ingestion connectors** (batch and streaming), with freshness tracking, built on the same pipeline
     as uploads (extract, chunk, embed, index).
@@ -603,6 +608,146 @@ current code.
   The model registry (theme 1) is the same pattern for predictive models: registered endpoint, persona grants,
   health check, enable/disable.
 
+**Safety**
+
+### 35. Guardrails
+- **What:** one guardrail layer that checks what goes into and comes out of every model and agent call. It
+  is configured per use case and visible in admin. It brings together the checks that exist today (SQL guard,
+  chart and output checks, model contracts) and the ones planned in other themes (PII in 13, prompt injection
+  in 8 and 13, numbers in 21). Each check runs at a known point, records what it found, and can be tuned
+  without code.
+- **Where checks run:**
+
+  | Point | Checks |
+  |---|---|
+  | **Input** (typed messages, voice transcripts) | Jailbreak and instruction-override attempts, harmful or abusive content, PII (theme 13), topics outside the use case |
+  | **Retrieved content** (SOPs, uploads, connector documents, tool results) | Instructions hidden in content (indirect prompt injection): content is passed to the model as data, tagged with its source, never as instructions. PII |
+  | **Tool calls** | Which tools each persona and agent may call; argument checks (SQL guard, model contracts, scope inputs); budgets per turn for calls, rows, time and credits; actions that write anything need the user's approval (theme 11) |
+  | **Output** (answers, charts, generated files, read-aloud) | Claims supported by the cited sources (numbers in theme 21, statements here); no data outside the user's access; harmful content; PII; fact kept apart from recommendation; no leaking of system prompts or internal ids |
+
+- **How:**
+  - A `Guardrail` port (theme 12) with swappable adapters: built-in deterministic checks (rules, patterns,
+    the existing SQL guard), a small classifier model, an LLM judge, or an external guardrail service.
+    Configuration picks the adapter for each check; no vendor SDK in core logic.
+  - A guardrail policy per use case in `usecase.yaml`: topics in scope, refusal wording, sensitive terms, PII
+    types and thresholds, with overrides per persona. No domain words in code.
+  - Each check returns one verdict: pass, warn, redact, block, or ask (hands over to "Clarify before
+    running", theme 22). A block gets a short, polite refusal that says what the copilot can help with
+    instead. A warning shows as a note on the answer.
+  - Cheap checks run inline. Slower ones (an LLM judge) run alongside the turn or after streaming, and
+    flag the answer rather than hold it back, where the policy allows.
+  - Data access and actions fail closed. Quality checks fail open with a warning. Both are configurable.
+  - Every verdict is a span on the turn's MLflow trace and a row in an audit table, so admins can see which
+    check fired, on what, and why.
+- **Admin:** a Guardrails tab to turn checks on or off per use case and persona, set thresholds, test a
+  message against the policy, review blocked and flagged turns, and mark false positives. Marked false positives
+  are proposed as eval cases.
+- **Eval:** a red-team set in `eval/` (jailbreaks, documents with injected instructions, out-of-scope questions,
+  requests for data outside the user's access, PII) run by `make eval`. The block rate and false-positive rate
+  are tracked per campaign and are part of the prompt release gate (theme 32).
+- **Why:** checks exist today, but they are spread across services and cover only SQL, charts, generated files
+  and model inputs. User messages, retrieved text and the wording of answers are not screened, and there is no
+  single place to see or tune what was blocked. Memory (8), actions (11) and other assistants calling the
+  copilot (33) each widen what can go wrong, so guardrails should be in place before them.
+- **Order:** input screening and out-of-scope refusal, with trace spans and the audit table; then injection
+  checks on retrieved content and per-turn tool budgets; then claim checks on answers and the admin tab. The
+  red-team set grows with each step.
+
+### 36. Signed, expiring links for files (shared access signatures)
+- **What:** every file the copilot gives a user (generated documents, decks, spreadsheets, CSV exports,
+  chart images, infographics, AI images, and their own uploads) is reached through a **signed link**: a
+  URL that opens one file, read-only, until it expires. Examples are an Azure Blob SAS, an S3 presigned URL
+  or a GCS signed URL. The link can go into an email, an alert or a chat message in Teams or Slack. It still
+  works where there is no session cookie, and the file never has to be made public.
+- **Today:** generated files and uploads are streamed through the API on the user's session cookie
+  (`/api/outputs/{id}/content`, `/api/uploads/{id}/content`). Chart images and table CSVs are built in the
+  browser. That works inside the app but not for links that leave it.
+- **How:**
+  - A `signed_url(key, expires, filename, content_type)` method on the `ObjectStore` port (theme 12), with an
+    adapter for each store: S3 API presigned URLs (RustFS, AWS S3, MinIO), Azure Blob SAS (a user-delegation
+    SAS, signed with an Entra ID key rather than the account key), and GCS V4 signed URLs.
+  - **Proxy mode:** when the object store can't be reached from the user's network (private endpoints, local
+    development, a fixed share host), the API issues its own signed token instead. It checks the token and
+    streams the file, so the link looks and behaves the same.
+  - The access check happens when the link is issued: the API signs a link only for a file the person may
+    open. Files hold data produced under that person's access, so links are short-lived by default. Sending
+    an analysis to someone else uses "Share a thread under the recipient's access" (theme 28), not a signed
+    link to the sender's file.
+  - Every link is scoped: one object, read-only (GET only), with its file name and content type fixed so it
+    downloads as intended, and HTTPS only. Optional limits: the client's IP ranges, and one-time use (proxy
+    mode).
+  - Expiry is set by policy: minutes for in-app downloads, longer (capped by the admin) for links in emails,
+    alerts and scheduled outputs (themes 4 and 5). A link to a file the user has deleted stops working.
+  - **Revocation:** an admin can revoke the links for a file, a user or a workspace. Depending on the store,
+    this revokes the delegation key, rotates the signing key, or adds the token to a deny list (proxy mode).
+  - **Audit:** each issued link is recorded (file, who, when it expires, why it was issued), and downloads
+    are recorded too where the store's access logs or proxy mode allow. Both show up in the admin screen's
+    audit. Links are never written to traces or logs in full: the signature is redacted.
+  - **Admin settings:** whether links may leave the app at all, the maximum expiry, and whether links in
+    emails require sign-in first. Settings apply per workspace.
+  - Chart images and table CSVs get "Copy link" by first being saved as a generated file, which then gets a
+    signed link like any other file.
+- **Why:** alerts, scheduled outputs, connectors and the copilot as an MCP / A2A server (themes 4, 5, 11
+  and 33) all hand files to people outside the app session. Signed links do that without public buckets or
+  long-lived URLs. Large files can also be served straight from the object store instead of passing
+  through the API.
+
+**External context**
+
+### 37. Web search, curated sources and external data APIs
+- **What:** answers that bring in the world outside the organisation, such as current market conditions,
+  macroeconomic factors (inflation, interest rates, employment, consumer confidence, fuel and commodity
+  prices), weather, and industry and competitor news. These are set next to the organisation's own numbers:
+  "is our dip in line with the market?", "how is consumer confidence trending in our regions?", "what
+  changed in the market last month?".
+- **Three kinds of source**, chosen by the admin per workspace and persona:
+
+  | Mode | What it uses | Best for |
+  |---|---|---|
+  | **Open web search** | A search provider, with the top pages fetched and read | Recent news, open questions |
+  | **Curated sources only** | Sources an admin has approved as credible (sites, publications, RSS feeds, specific pages). Search is restricted to them, or runs over an index built by crawling them on a schedule | Trusted context with known provenance; answers use only these sources |
+  | **Source APIs** | Structured data from the sources' own APIs: statistics offices, central banks, weather services, news APIs, licensed market-data providers | Exact numbers as time series, joinable to internal KPIs |
+
+  A workspace setting picks the policy: off, curated only, curated first then open web, or open web. In
+  "curated only", if nothing relevant is found, the answer says so rather than falling back to the open web.
+- **How:**
+  - A **Market Analyst** specialist agent (A2A), offered to the orchestrator only when the workspace has
+    external sources enabled. It runs alongside the Data Analyst, so one answer can compare internal and
+    external figures.
+  - **Ports** (theme 12): `WebSearch` with swappable adapters (search APIs, or the model provider's built-in
+    search), and `ExternalData` for source APIs. No vendor SDK in core logic.
+  - An **`external_data` MCP server**: search the approved sources, read a page, list the series a source
+    API offers, and fetch a series for a period and region.
+  - **Source registry** in admin, the same pattern as the model registry (theme 1). For each source: the
+    endpoint or site, authentication (keys kept in the vault), the series or topics it covers, a trust tier,
+    refresh schedule, licence terms, the personas allowed, a health check, a test run, and on/off. Which
+    indicators matter, and the regions they map to, come from the use-case profile, not code.
+  - **API data is stored as dated snapshots** (value, period, region, source, retrieved-at). It can then be
+    charted next to internal KPIs, used as inputs to forecasts and what-if models (theme 1), shown as external
+    context in driver-tree walks (theme 2), and watched by automated insights and alerts (themes 3 and 4).
+  - **Citations:** web pages as `[W#]` (publisher, title, URL, published date) and API series as `[E#]`
+    (source, series, period, retrieved-at). External facts are always labelled as external, show how fresh
+    they are, and are never presented as the organisation's data. Numbers from source APIs go through
+    number-grounding (theme 21).
+- **Trust and privacy:**
+  - **Nothing internal leaves in a query.** Outbound searches are rewritten to drop internal names, figures,
+    personal data and other confidential terms before they go to a provider. Every outbound query is
+    audited.
+  - **Web content is untrusted input:** it passes through guardrail checks on retrieved content, including
+    prompt-injection checks (theme 35), and is given to the model as data.
+  - **Credibility:** the answer names each source and its trust tier, and says so when sources disagree.
+    Admins can block domains.
+  - **Terms:** robots rules and API terms are respected, and only what a licence allows is stored.
+- **Cost:** search and API calls are charged to the credits ledger. Results are cached with a time limit set
+  per source, so a popular series is fetched once, not once per question.
+- **Why:** internal data shows what happened in the business, but not whether it was the business or the
+  market. Today the copilot only knows the organisation's data, its SOPs and the user's uploads. This is also
+  the first step of the "External" part of the enterprise context engine (theme 19).
+- **Order:** source APIs for a few key indicators first (structured, most credible, easy to verify), with the
+  registry, the MCP server and `[E#]` citations. Then curated web sources (restricted search and scheduled
+  crawling) with `[W#]` citations. Then open web search behind the admin switch. Then external drivers in
+  diagnostics and insights.
+
 ---
 
 ## Suggested sequencing
@@ -611,16 +756,16 @@ The themes depend on each other, so foundations come first.
 
 | Phase | Focus | Themes | Why this order |
 |---|---|---|---|
-| **A0. Quality gates** | Measurable, safe changes | 21 Number-grounding verifier · 32 Prompt release gate | Small, and they make every later change measurable and safe to ship |
-| **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries (✅ shipped) · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models · 25 Model routing · 26 Answer cache (✅ shipped) | Everything after builds on governed metrics, swappable infrastructure and real identity; routing and caching cut cost per question |
+| **A0. Quality gates** | Measurable, safe changes | 21 Number-grounding verifier · 32 Prompt release gate · 35 Guardrails (input screening, scope refusal, audit) | Small, and they make every later change measurable and safe to ship; guardrails need to be in place before real users |
+| **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries (✅ shipped) · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models · 25 Model routing · 26 Answer cache (✅ shipped) · 36 Signed file links | Everything after builds on governed metrics, swappable infrastructure and real identity; routing and caching cut cost per question; signed links must exist before files leave the app in alerts, scheduled outputs and connectors |
 | **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding |
-| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics (first increment ✅) · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down | Turns the copilot from a reporter into an analyst; annotations and data health explain what the numbers alone can't |
+| **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics (first increment ✅) · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down · 37 External context (source APIs and curated sources first, open web later) | Turns the copilot from a reporter into an analyst; annotations, data health and market context explain what the internal numbers alone can't |
 | **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
 | **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
 | **D. Personal** | Fits each user | 7 Settings (first increment ✅) · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
 | **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine · 33 Copilot as MCP / A2A server · 34 Agent registry | Needs a solid permission and audit model (A) and good content to export (B, C) |
 | **F. Decide** | Decision intelligence | 20 Decision intelligence | Combines diagnostics, simulation, context and actions into the decision loop |
-| **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness | Matures with every phase |
+| **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness · 35 Guardrails (content, tool and output checks, admin tab, red-team set) | Matures with every phase; each new capability (memory, actions, connectors) adds its guardrails |
 
 The order is a recommendation. Themes 7 and 5 are small enough to bring forward whenever a pilot needs
 them, and so is explicit semantic memory (wiring `app.user_preferences` into prompts, theme 8).

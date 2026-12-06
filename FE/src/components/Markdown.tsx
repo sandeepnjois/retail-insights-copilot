@@ -1,11 +1,12 @@
 /*
- * Renders an answer's markdown: citation ids become CiteChips, knowledge references become reference links, and
- * tables get a CSV download.
+ * Renders an answer's markdown: citation ids become CiteChips, knowledge references become reference links (named
+ * by the document's title, not its id, and opening the document viewer in a chat), and tables get a CSV download.
  */
 import { Children, createContext, isValidElement, useContext, useMemo, useRef, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { downloadCsv } from '../csv'
+import { docTitle, useDocTitles, useSopViewer } from '../sopViewer'
 import type { CitationBlock } from '../types'
 import { CiteChip } from './CiteChip'
 import { DownloadIcon } from './Icons'
@@ -16,6 +17,7 @@ const LABEL = /^[A-Z][^.!?\n]{2,48}:$/                                // "Recomm
 const SOP_BRACKET = /\[([^[\]]*SOP-[A-Z]{2}-\d{3}[^[\]]*)\](?!\()/g    // "[SOP-SM-002 Sections 4.2, 4.3]"
 const SOP_PLAIN = /\bSOP-[A-Z]{2}-\d{3}(?:,?\s+Sections?\s+\d+(?:\.\d+)*(?:\s*(?:,|and|&|to|-|–)\s*\d+(?:\.\d+)*)*)?/g
 const LINK = /(\[[^\]]*\]\([^)]*\))/                                  // existing markdown links stay intact
+const DOC_ID = /\bSOP-[A-Z]{2}-\d{3}\b/                                // the document id inside a reference
 
 /** Normalise SOP references and turn them into reference links the renderer shows in italics. */
 function prepare(text: string): string {
@@ -64,8 +66,36 @@ function DownloadableTable({ children }: { children: ReactNode }) {
   )
 }
 
-/** What the source chips need; passed by context so the renderer's components below stay the same between renders. */
-const Cites = createContext<{ byId: Record<string, CitationBlock>; onCite?: (id: string) => void }>({ byId: {} })
+/** What the source chips need; passed by context so the renderer's components below stay the same between renders.
+ *  `docs`: document titles by id, from this answer's own sources. */
+const Cites = createContext<{ byId: Record<string, CitationBlock>; docs: Record<string, string>; onCite?: (id: string) => void }>(
+  { byId: {}, docs: {} })
+
+/** A reference to a knowledge document ("SOP-SM-001 Section 5.2"), shown with the document's title instead of its
+ *  id ("Inventory Replenishment & Out-of-Stock Recovery, Section 5.2"); in a chat, a click opens the document at
+ *  that section. Without a known title the reference reads as before. */
+function DocRef({ children, bracket }: { children?: ReactNode; bracket: boolean }) {
+  const { docs } = useContext(Cites)
+  const open = useSopViewer()
+  useDocTitles()
+  const text = plain(children)
+  const m = text.match(DOC_ID)
+  if (!m || m.index == null) return <em className="ref">{bracket ? <>[{children}]</> : children}</em>
+  const id = m[0]
+  const title = docs[id.toUpperCase()] ?? docTitle(id)
+  const rest = text.slice(m.index + id.length).replace(/^[\s,:]+/, '').trim()
+  const lead = text.slice(0, m.index).trim()
+  const label = title ? [lead, rest ? `${title}, ${rest}` : title].filter(Boolean).join(' ') : text
+  const section = rest.match(/Sections?\s+(\d+(?:\.\d+)*)/)?.[1] ?? null
+  const where = `${id}${section ? ` Section ${section}` : ''}`
+  const shown = bracket ? `[${label}]` : label
+  const cls = title ? 'ref ref-doc' : 'ref'
+  if (!open) return title ? <span className={cls} title={where}>{shown}</span> : <em className={cls}>{shown}</em>
+  return (
+    <button type="button" className={`${cls} ref-open`} onClick={() => open(id, section)}
+            title={`${where}: open the full document`}>{title ? shown : <em>{shown}</em>}</button>
+  )
+}
 
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
   const { byId, onCite } = useContext(Cites)
@@ -73,8 +103,8 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
     const id = href.slice(6)
     return <CiteChip id={id} source={byId[id]} onCite={onCite}>{children}</CiteChip>
   }
-  if (href === '#ref') return <em className="ref">[{children}]</em>
-  if (href === '#ref-inline') return <em className="ref">{children}</em>
+  if (href === '#ref') return <DocRef bracket>{children}</DocRef>
+  if (href === '#ref-inline') return <DocRef bracket={false}>{children}</DocRef>
   return <a href={href} target="_blank" rel="noreferrer">{children}</a>
 }
 
@@ -103,7 +133,9 @@ export function Markdown({ text, onCite, sources }: {
   text: string; onCite?: (id: string) => void; sources?: CitationBlock[]
 }) {
   const byId = useMemo(() => Object.fromEntries((sources ?? []).filter((c) => c.id).map((c) => [c.id!, c])), [sources])
-  const cites = useMemo(() => ({ byId, onCite }), [byId, onCite])
+  const docs = useMemo(() => Object.fromEntries((sources ?? []).filter((c) => c.sop_id && c.sop_title)
+    .map((c) => [c.sop_id!.toUpperCase(), c.sop_title!])), [sources])
+  const cites = useMemo(() => ({ byId, docs, onCite }), [byId, docs, onCite])
   const body = useMemo(() => prepare(text), [text])
   return (
     <div className="md">

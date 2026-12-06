@@ -4,7 +4,9 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
 
-let names: Record<string, string> = { copilot: 'Copilot' }
+// The copilot's own direct lookups (no agent) read like a source: `kpi_catalog` on live steps, `lookup_kpis` as a tool
+let names: Record<string, string> = { copilot: 'Copilot', kpi_catalog: 'KPI catalog', lookup_kpis: 'KPI catalog' }
+const OWN_TOOLS: Record<string, string> = { lookup_kpis: 'KPI catalog' }
 const listeners = new Set<() => void>()
 
 const words = (key: string) => key.replace(/^ask_/, '').split(/[_\s]+/).filter(Boolean)
@@ -19,6 +21,7 @@ export function agentName(key?: string | null): string {
 /** `run_sql` -> the MCP title when the step has one, else "Run sql". */
 export function toolTitle(name?: string | null, title?: string | null): string {
   if (title) return title
+  if (name && OWN_TOOLS[name]) return OWN_TOOLS[name]
   const w = words(name ?? '').join(' ')
   return w ? w[0].toUpperCase() + w.slice(1) : ''
 }

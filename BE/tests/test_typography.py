@@ -18,6 +18,14 @@ def test_replaced_with_spaced_hyphen():
     assert no_em_dash("3.1 – 5.0% stays") == "3.1 – 5.0% stays"      # en dash ranges are fine
 
 
+def test_before_a_figure_a_comma_not_a_minus():
+    # " - 0.7" would read as minus 0.7
+    assert no_em_dash(f"4.7%, amber {EM_DASH} 0.7 points above") == "4.7%, amber, 0.7 points above"
+    assert no_em_dash(f"down {EM_DASH} $1,200 below plan") == "down, $1,200 below plan"
+    assert no_em_dash(f"weeks 27 {EM_DASH} 39") == "weeks 27 - 39"        # between two figures it is a range
+    assert no_em_dash(f"up 4% {EM_DASH} 5% last week") == "up 4% - 5% last week"
+
+
 def test_scrub_walks_json_like_values():
     value = {"title": f"A {EM_DASH} B", "rows": [[f"x{EM_DASH}y", 3]], "n": 1.5, "png": b"\x00"}
     assert scrub(value) == {"title": "A - B", "rows": [["x - y", 3]], "n": 1.5, "png": b"\x00"}

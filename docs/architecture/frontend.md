@@ -17,7 +17,12 @@ npm run lint     # oxlint
   **`types.ts`** has the shapes of everything the API returns.
 - **`components/ChatView.tsx`** owns a conversation: it sends a question, consumes the SSE events and renders
   `MessageItem`s. Citations (`CiteChip`, `Sources`), data cards (`Chart`, `DataTable`), diagnoses (`Diagnosis`,
-  lazy `DriverTreeCanvas`) and generated files (`Outputs`) hang off a message.
+  lazy `DriverTreeCanvas`) and generated files (`Outputs`) hang off a message. While an answer is written, the
+  `Composer` queues new questions (sent when it is done) and offers to steer the running answer with one; a
+  cited knowledge document opens in the side viewer (`SopViewer`, opened through the `sopViewer.ts` context from
+  `Sources` and from references in the answer text, which show the document's title instead of its id).
+- **Keyboard:** `keys.ts` holds the app-wide shortcuts (new chat: Cmd+Shift+O on a Mac, Ctrl+Shift+O elsewhere);
+  a new chat puts the cursor in the composer.
 - **`components/admin/`** is the governance screen: usage, traces, users, verified queries, models, driver trees.
 - **Presentation belongs to the app.** The model chooses *what* to chart; `chartTheme.ts` and `chartLayout.ts`
   decide colours, sizing, labels and legends, so every chart looks the same whatever the model wrote.

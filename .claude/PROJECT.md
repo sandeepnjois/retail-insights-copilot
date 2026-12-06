@@ -38,10 +38,17 @@ FE (React 19 + Vite, :5173)
   `BE/config/chat_models.yaml` (built by `scripts/sync_chat_models.py`, tool-calling checked). The turn's model is a contextvar
   (`llm.use_model` / `active_model`), set by the chat service and by each agent from the A2A metadata `llm_model`;
   `chat_model()` uses it. Read `active_model()`, not `settings().llm_model`, in turn code.
-- SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `answer.completed`
+- SSE events a turn emits: `agent.step`, `steer.applied` (`{texts}`), `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `answer.completed`
   (or `turn.cancelled` when the user presses Stop: `POST /api/conversations/{id}/stop`; the partial answer is saved as
   status `cancelled` and A2A agents get `tasks/cancel`),
   `suggestions` (an empty list when follow-ups are skipped) and `done`.
+
+- Steering: `POST /api/conversations/{id}/steer` adds a note to the running turn (in-process inbox, or the Redis list
+  `conv:{id}:steer` from another worker); the orchestrator's copilot node takes notes before each LLM call and goes
+  round once more if one arrives during the final answer. The FE queues questions typed during a turn and sends
+  the ones never applied as the next question.
+- KPI definitions: the orchestrator's own `lookup_kpis` tool (no agent) reads `ChatRepository.kpi_definitions`; one
+  `kpi_catalog` source, never the internal KPI codes.
 
 ## Key concepts
 - **Citations.** Ids are `D` for data results, `S` for SOP passages, `U` for uploaded files and `M` for model

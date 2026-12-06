@@ -258,9 +258,25 @@ background on the server (closing the browser doesn't stop it), so Stop is an ex
   Redis flag that the turn checks twice a second. Once the answer is saved (title and suggestions may still be
   running) there is nothing left to stop, and the endpoint answers 409. `make chat` stops on Ctrl-C.
 
+**Queue and steer.** While an answer is being written, the empty message box alternates between "press Esc to stop"
+and "press Enter to queue". A question typed then is **queued** and sent automatically when the answer is done (or
+stopped); each queued question can be removed, or used to **steer the answer** being written instead
+(`POST /api/conversations/{id}/steer`). The orchestrator takes the note before its next step, so the answer follows
+it ("only last week", "also give the SKU-days"); the note is shown above the answer ("You added: ...") and saved
+with it. A note that arrives after the answer is written is sent as the next question instead.
+
+**Answer presentation.** The answer's opening line is highlighted by outcome: blue by default, light red when what
+it reports is red against its target, green when all of it is green (from the status of the cited results). Each
+question shows the person's avatar, the same badge as in the sidebar. KPIs are named by name (internal KPI codes are
+not shown), formulas are shown as expressions, and knowledge documents are referred to by their title: clicking a
+reference, or "View full document" on a cited passage in Sources, opens the whole document in a panel on the right
+with the cited section highlighted. A new chat (button or Cmd+Shift+O / Ctrl+Shift+O) puts the cursor in the box.
+
 **No fixed workflow.** Every agent is the same small LangGraph loop (`agent ⇄ tools`). The LLM picks
 the tools, the order and when to stop. The orchestrator's tools are the two A2A agents, discovered from
-their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are MCP tools:
+their Agent Cards (`/.well-known/agent-card.json`), plus `lookup_kpis`, which reads the user's governed KPI catalog
+(definitions, formulas, target bands) straight from the app database, so "what KPIs am I measured on" and "how is X
+calculated" are answered in one quick step without an agent. The specialists' tools are MCP tools:
 
 | MCP server | Tools |
 |---|---|

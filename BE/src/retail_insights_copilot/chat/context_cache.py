@@ -21,6 +21,8 @@ Keys (all expire together):
   conv:{id}:lock  STR   holder id of an in-flight turn (short TTL)
   conv:{id}:stop  STR   the user asked to stop the in-flight turn (short TTL; the API process running the turn
                         watches it, so Stop works whichever API worker receives it)
+  conv:{id}:steer LIST  notes the user sent to steer the in-flight turn, oldest first (short TTL; taken by the API
+                        process running the turn, like the stop flag)
 
 A stopped answer (status `cancelled`) stays in the window with STOPPED_NOTE appended, so the next question knows
 the earlier one was not fully answered.
@@ -189,6 +191,30 @@ class ConversationContext:
 
     async def clear_stop(self, conversation_id: str) -> None:
         await self.redis.delete(self._stop_key(conversation_id))
+
+    # -- steer ---------------------------------------------------------------------------
+    @staticmethod
+    def _steer_key(cid: str) -> str:
+        return f"conv:{cid}:steer"
+
+    async def push_steer(self, conversation_id: str, text: str, seconds: int = 300) -> None:
+        """A note for the in-flight turn, received by an API worker that isn't running it."""
+        k = self._steer_key(conversation_id)
+        async with self.redis.pipeline(transaction=True) as p:
+            p.rpush(k, text).expire(k, seconds)
+            await p.execute()
+
+    async def take_steers(self, conversation_id: str) -> list[str]:
+        """The notes waiting for the in-flight turn, oldest first (taken: each is returned once)."""
+        k = self._steer_key(conversation_id)
+        async with self.redis.pipeline(transaction=True) as p:
+            p.lrange(k, 0, -1).delete(k)
+            items, _ = await p.execute()
+        return list(items or [])
+
+    async def clear_steers(self, conversation_id: str) -> None:
+        """Drop notes left for an earlier turn (a new turn starts with an empty inbox)."""
+        await self.redis.delete(self._steer_key(conversation_id))
 
     async def inspect(self, conversation_id: str) -> dict:
         ctx_k, meta_k, _ = self._keys(conversation_id)

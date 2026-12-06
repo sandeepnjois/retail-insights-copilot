@@ -50,7 +50,9 @@ sequenceDiagram
 5. **Orchestrate** (`copilot/orchestrator.py`). A LangGraph loop: the orchestrator LLM decides which
    specialists to ask; each becomes a tool call over A2A (`copilot/a2a_client.py`). Agents that run in parallel
    reserve citation id ranges (`D1`, `D101`, ...). Follow-ups that earlier sources fully answer are answered
-   without new agent calls.
+   without new agent calls. KPI definitions ("what am I measured on", "how is X calculated", a KPI's target bands)
+   come from the orchestrator's own `lookup_kpis` tool, which reads the user's governed KPI catalog from the app
+   database without a specialist agent; its result is one `kpi_catalog` source, without the internal KPI codes.
 6. **Specialists work** (`agents/specialist.py`). Each agent renders its prompt from the registry, opens an MCP
    session carrying the user's identity in trusted headers, and loops "think, maybe call tools, think". Every
    tool call is streamed back as an A2A status update, shown in the UI as a live agent step.
@@ -67,7 +69,8 @@ sequenceDiagram
 
 | Event | Payload | Shown as |
 |---|---|---|
-| `agent.step` | `id`, `agent`, `kind`, `status` and a label | live activity under the question |
+| `agent.step` | `id`, `agent`, `kind` (`delegate`, `tool_call`, or `lookup` for the copilot's own catalog lookup), `status` and a label | live activity under the question |
+| `steer.applied` | `{texts}`: the notes the orchestrator took | "You added: ..." above the answer; the notes leave the queue |
 | `answer.delta` | text | the answer as it is written |
 | `chart` | `{chart, sources}` | a chart card |
 | `diagnosis` | `{source}` | a driver-tree diagnosis card |
@@ -83,6 +86,19 @@ sequenceDiagram
 cancels it directly; any other worker sets a short-lived Redis flag that the turn polls. Agents receive A2A
 `tasks/cancel`, report the tool calls they already made (so the audit is complete), and stop. The partial
 answer is saved with status `cancelled`, and the tokens used are charged.
+
+## Steering a turn
+
+While an answer is written, the composer queues what the user types (sent one by one when the answer is done). A
+queued question can instead **steer** the running answer: `POST /api/conversations/{id}/steer` with the note. Like
+Stop, it reaches the turn on any API worker: the worker running it appends to the turn's in-memory inbox, any other
+worker pushes to the short-lived Redis list `conv:{id}:steer` that the turn polls. Before each orchestrator LLM call
+the copilot node takes the notes waiting and adds them as a user message ("this changes or narrows the request, it
+is not a new question"), so the next step (a delegation or the answer) follows them; if a note arrives while the final
+answer is being written, the graph goes round once more and the text so far is reset. Each note taken is announced
+with `steer.applied` and saved with the answer (`metadata.steering`). A note that arrives after the answer is written
+is not applied, and the browser sends it as the next question instead. Steered answers are never stored in the
+answer cache: they answer the question plus the notes.
 
 ## Citations
 

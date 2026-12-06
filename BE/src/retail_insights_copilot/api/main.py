@@ -85,7 +85,7 @@ async def lifespan(app: FastAPI):
     app.state.trees = TreeRegistry(pool)            # KPI driver trees (diagnosis blueprints) managed by admins
     app.state.preferences = PreferenceRepository(pool)   # user settings: prompts, voice, answer cache, UI
     copilot = Copilot(directory, redis=redis, models=app.state.models.available_for_user,
-                      trees=app.state.trees.available_for_user)
+                      trees=app.state.trees.available_for_user, kpis=repo.kpi_definitions)
     app.state.chat = ChatService(repo, context, copilot, uploads, sessions, app.state.credits, app.state.answer_cache)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
@@ -343,7 +343,7 @@ class NewMessage(BaseModel):
 async def send_message(request: Request, user: User, conversation_id: str, body: NewMessage,
                        x_eval_experiment: Annotated[str | None, Header()] = None) -> StreamingResponse:
     """Send a message and stream the turn as Server-Sent Events:
-    turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed | turn.cancelled (Stop),
+    turn.started, agent.step*, steer.applied*, chart*, answer.delta*, answer.reset?, answer.completed | turn.cancelled (Stop),
     suggestions?, conversation.title?, error?, done.
     X-Eval-Experiment: an eval run's MLflow experiment id - the turn's trace goes there instead of the app
     experiment (ignored unless the experiment is tagged eval_type=regression). Eval turns never use the answer
@@ -370,6 +370,24 @@ async def stop_turn(request: Request, user: User, conversation_id: str) -> dict:
     except TurnRejected as e:
         raise HTTPException(e.status, e.detail) from e
     return {"stopping": True}
+
+
+class SteerNote(BaseModel):
+    """A note that steers the reply being generated ("only the last week")."""
+    content: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/api/conversations/{conversation_id}/steer", status_code=202)
+async def steer_turn(request: Request, user: User, conversation_id: str, body: SteerNote) -> dict:
+    """Steer the reply being generated in this conversation: the note changes or narrows the request, and the
+    orchestrator follows it from its next step (the stream says so with `steer.applied`). A note that arrives after
+    the answer is written is not applied (the browser then sends it as the next question). 409 when nothing is
+    being generated."""
+    try:
+        await request.app.state.chat.steer_turn(user, conversation_id, body.content)
+    except TurnRejected as e:
+        raise HTTPException(e.status, e.detail) from e
+    return {"steering": True}
 
 
 @app.get("/api/conversations/{conversation_id}/context")

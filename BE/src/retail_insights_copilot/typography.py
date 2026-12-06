@@ -12,11 +12,23 @@ from typing import Any
 
 EM_DASH = "\u2014"
 _DASH = re.compile(r"[ \t]*\u2014[ \t]*")
+# An em dash right before a figure ("amber \u2014 0.7 points above"): a hyphen there would read as a minus sign
+# ("amber - 0.7"), so it becomes a comma. Figures: digits, a decimal point, or a currency sign or sign before them.
+# Between two figures it is a range ("27 \u2014 39") and stays a spaced hyphen.
+_DASH_BEFORE_NUMBER = re.compile(r"[ \t]*\u2014[ \t]*(?=[$\u00a3\u20ac+\u2212-]?\.?\d)")
+
+
+def _before_number(m: re.Match) -> str:
+    before = m.string[:m.start()].rstrip()
+    return " - " if before[-1:].isdigit() or before[-1:] == "%" else ", "
 
 
 def no_em_dash(text: str) -> str:
-    """An em dash, with any spaces around it, becomes ' - ' (written \\u2014 here so this file has none)."""
-    return _DASH.sub(" - ", text) if EM_DASH in text else text
+    """An em dash, with any spaces around it, becomes ', ' before a figure and ' - ' elsewhere (written \\u2014
+    here so this file has none)."""
+    if EM_DASH not in text:
+        return text
+    return _DASH.sub(" - ", _DASH_BEFORE_NUMBER.sub(_before_number, text))
 
 
 def scrub(value: Any) -> Any:

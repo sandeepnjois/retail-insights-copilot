@@ -184,5 +184,22 @@ def new_server(name: str, instructions: str, vector: bool = False) -> FastMCP:
                    host="127.0.0.1", port=0)
 
 
-__all__ = ["Context", "Pools", "caller", "describe", "jsonable", "new_server", "pools", "profile_text", "scoped_query",
-           "serve", "settings"]
+__all__ = ["Context", "Pools", "caller", "column_units", "describe", "jsonable", "new_server", "pools", "profile_text",
+           "scoped_query", "serve", "settings"]
+
+
+UNIT_SUFFIXES = {"bps": "basis points (1 bp = 0.01 percentage points); report as bps, never convert",
+                 "pct": "percent", "pp": "percentage points", "usd": "US dollars", "eur": "euros", "gbp": "pounds",
+                 "units": "units", "days": "days", "hours": "hours", "count": "count"}
+
+
+def column_units(columns: list[str]) -> dict[str, str]:
+    """Units of result columns from the naming convention <name>_<unit> (variance_bps, margin_pct, cost_usd), so
+    the model reports each value in its own unit instead of converting it."""
+    out = {}
+    for c in columns:
+        suffix = str(c).lower().rsplit("_", 1)[-1] if "_" in str(c) else ""
+        if suffix in UNIT_SUFFIXES:
+            out[c] = UNIT_SUFFIXES[suffix]
+    return out
+

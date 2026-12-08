@@ -117,7 +117,7 @@ def _card(t: DriverTree) -> dict:
             "outline": "\n".join(_outline(t.root)), "guidance": t.root.guidance}
 
 
-@mcp.tool()
+@mcp.tool(title="Driver trees")
 @describe
 async def list_driver_trees(ctx: Context) -> dict:
     """The driver trees this user may use: which KPIs each explains, its nodes (how the KPI breaks down: × multiply,
@@ -197,7 +197,7 @@ async def _window(d: Diagnoser, tree: DriverTree, focus_first: int, focus_last: 
         raise ValueError(str(e)) from None
 
 
-@mcp.tool()
+@mcp.tool(title="Diagnosis")
 @describe
 async def diagnose(ctx: Context, tree_key: str, focus_first: int, focus_last: int,
                    baseline: str = "default", baseline_first: int | None = None,
@@ -269,7 +269,7 @@ async def diagnose(ctx: Context, tree_key: str, focus_first: int, focus_last: in
                      if res["baseline_scaled"] else "")}
 
 
-@mcp.tool()
+@mcp.tool(title="Drill-down")
 @describe
 async def drill_driver(ctx: Context, tree_key: str, node_id: str, dimension: str, focus_first: int,
                        focus_last: int, baseline: str = "default", baseline_first: int | None = None,
@@ -306,7 +306,7 @@ async def drill_driver(ctx: Context, tree_key: str, node_id: str, dimension: str
             "columns": cols, "rows": rows, "row_count": len(rows)}
 
 
-@mcp.tool()
+@mcp.tool(title="Driver trend")
 @describe
 async def driver_trend(ctx: Context, tree_key: str, node_id: str, first: int, last: int,
                        scope_ids: list[str] | None = None) -> dict:

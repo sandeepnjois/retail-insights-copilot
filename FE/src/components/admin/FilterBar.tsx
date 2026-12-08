@@ -1,3 +1,6 @@
+/*
+ * The filter row above admin tabs: time range, user, persona and, on the traces tab, which turns to show.
+ */
 import type { AccountRow, AdminFilters, TurnOnly } from '../../types'
 import { PRESETS, presetOf, rangeFor } from './format'
 

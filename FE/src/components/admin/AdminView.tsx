@@ -1,3 +1,7 @@
+/*
+ * The governance screen for platform admins, with deep-linkable tabs: usage, agent traces, verified queries, the
+ * model registry, driver trees and users.
+ */
 import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'
 import type { AccountRow, AdminFilters, AdminUser } from '../../types'
@@ -58,9 +62,9 @@ export function AdminView({ admin, onSignOut, onTryCopilot }: { admin: AdminUser
                   onClick={() => setTab('users')}>Users</button>
         </nav>
         <div className="admin-who">
-          <span className="small"><strong>{admin.display_name}</strong> <span className="muted">· {admin.roles.join(', ')}</span></span>
-          <button type="button" className="btn primary" onClick={onTryCopilot}>Try the copilot</button>
-          <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
+          <span className="small"><strong>{admin.display_name}</strong></span>
+          <button type="button" className="btn btn-sm primary" onClick={onTryCopilot}>Try the copilot</button>
+          <button type="button" className="btn btn-sm" onClick={onSignOut}>Sign out</button>
         </div>
       </header>
       {(tab === 'usage' || tab === 'traces') && <FilterBar value={filters} onChange={setFilters} users={users} showOnly={tab === 'traces'} />}

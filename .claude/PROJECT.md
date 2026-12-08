@@ -43,10 +43,17 @@ FE (React 19 + Vite, :5173)
   `BE/config/chat_models.yaml` (built by `scripts/sync_chat_models.py`, tool-calling checked). The turn's model is a contextvar
   (`llm.use_model` / `active_model`), set by the chat service and by each agent from the A2A metadata `llm_model`;
   `chat_model()` uses it. Read `active_model()`, not `settings().llm_model`, in turn code.
-- SSE events a turn emits: `agent.step`, `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `answer.completed`
+- SSE events a turn emits: `agent.step`, `steer.applied` (`{texts}`), `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `answer.completed`
   (or `turn.cancelled` when the user presses Stop: `POST /api/conversations/{id}/stop`; the partial answer is saved as
   status `cancelled` and A2A agents get `tasks/cancel`),
   `suggestions` (an empty list when follow-ups are skipped) and `done`.
+
+- Steering: `POST /api/conversations/{id}/steer` adds a note to the running turn (in-process inbox, or the Redis list
+  `conv:{id}:steer` from another worker); the orchestrator's copilot node takes notes before each LLM call and goes
+  round once more if one arrives during the final answer. The FE queues questions typed during a turn and sends
+  the ones never applied as the next question.
+- KPI definitions: the orchestrator's own `lookup_kpis` tool (no agent) reads `ChatRepository.kpi_definitions`; one
+  `kpi_catalog` source, never the internal KPI codes.
 
 ## Key concepts
 - **Use-case pack.** `insights_copilot/usecase.py` loads the pack (`usecase()`): `.scope` (table, id / name / group
@@ -136,7 +143,8 @@ FE (React 19 + Vite, :5173)
 | `usecases/<name>/` | a use-case pack (see usecases/README.md); `usecases/retail/` is the reference pack |
 | `BE/scripts/` | loaders, `run_backend.py`, `register_prompts.py`, `chat_cli.py` |
 | `FE/src/components/` | chat UI: `ChatView`, `MessageItem`, `Chart`, `DataTable`, `Sources`, `CiteChip`, `Outputs` (file cards, library tab), `admin/` (incl. `ModelsTab`) |
-| `eval/` | the eval runner: `eval_set.py`, `run_regression.py`, `judge.py` (`make eval`); the set itself is the pack's `eval/golden_set/*.csv` (+ `fixtures/`, `eval_config.yaml` users, `judge_context.md`) |
+| `docs/` | developer docs (Sphinx + MyST): hand-written guides, generated reference (`_ext/repo_docs.py`), API reference from the source (sphinx-autoapi); the pack's `docs/db` = tbls schema site |
+| `eval/` | the eval runner: `eval_set.py`, `run_regression.py`, `judge.py` (`make eval`), `dashboard.py` (`make eval-dashboard`); the set itself is the pack's `eval/golden_set/*.csv` (questions, scenarios, difficulty, users, reference; Very easy rows carry exact outputs, `make eval-check`) (+ `fixtures/`, `eval_config.yaml` users, `judge_context.md`) |
 
 ## Commands
 ```bash
@@ -164,7 +172,12 @@ S101–S104, `platform.admin`).
 - **New infrastructure goes behind an interface (port), not a vendor SDK in core logic.** The ports &
   adapters refactor is on branch `feature/ports-adapters` and isn't merged; don't assume `ports/` exists on
   other branches.
-- **Docs.** Keep README.md and ROADMAP.md product-focused and current when behaviour changes.
+- **Docs.** Keep README.md and ROADMAP.md product-focused and current when behaviour changes. The developer docs
+  (Sphinx, `docs/`, `make docs`) are mostly generated from the code: every new module needs a docstring (why it
+  exists, how data flows), every new `FE/src` file a header comment, every new setting a commented line in
+  `.env.example`, every new make target a `## help` comment. `BE/tests/test_docs.py` enforces these and ratchets
+  undocumented public functions down. Update `docs/architecture/` or `docs/how-to/` when the design or the way
+  to extend it changes; run `make docs-check` (CI runs it with warnings as errors).
 - **Secrets.** `.env` is git-ignored; `.env.example` holds placeholders only.
 
 ## Gotchas

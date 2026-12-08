@@ -23,11 +23,12 @@ import uuid
 from datetime import date
 from typing import Any
 
-from insights_copilot.kpis import to_psycopg
+from insights_copilot.kpis import kpis_named, to_psycopg
 from insights_copilot.llm import aembed
 from insights_copilot.mcp_servers.common import (
     Context,
     caller,
+    column_units,
     describe,
     jsonable,
     new_server,
@@ -125,7 +126,7 @@ async def _allowed_tables(ctx: Context) -> set[str]:
     return {t["name"] for t in (await _catalog(ctx))["tables"]}
 
 
-@mcp.tool()
+@mcp.tool(title="Data catalog")
 @describe
 async def get_data_catalog(ctx: Context) -> dict:
     """Describe the tenant database: every table and column with its business meaning, keys and
@@ -134,7 +135,7 @@ async def get_data_catalog(ctx: Context) -> dict:
     return await _catalog(ctx)
 
 
-@mcp.tool()
+@mcp.tool(title="KPI list")
 @describe
 async def list_kpis(ctx: Context) -> dict:
     """List the caller's KPIs: code, name, definition, formula, unit, direction (higher/lower is better),
@@ -165,19 +166,53 @@ async def list_kpis(ctx: Context) -> dict:
                            "lower_is_better: <= green is GREEN, > red is RED, else AMBER."}
 
 
-@mcp.tool()
+def period_dates(first: int, last: int) -> tuple[date, date]:
+    """Periods by number -> (first day, last day), from the binding's period calendar, so tools turn periods into
+    dates in code instead of the model doing date arithmetic."""
+    if not 1 <= first <= last <= PERIOD.max:
+        raise ValueError(f"Periods must satisfy 1 <= first <= last <= {PERIOD.max} "
+                         f"(data loaded: {PERIOD.first}-{PERIOD.last}).")
+    return PERIOD.start_of(first), PERIOD.end_of(last)
+
+
+async def _targets(conn, kpi_id, scope_ids: list[str]) -> dict:
+    """The target bands a KPI's status is judged against, per unit of the caller's scope (plus the default used for
+    the roll-up), so an answer can say *why* a value is GREEN / AMBER / RED, not just that it is."""
+    rows = await (await conn.execute(
+        f"SELECT {APP.scope} AS scope_id, green_threshold, red_threshold FROM app.kpi_thresholds WHERE kpi_id = %s",
+        (kpi_id,))).fetchall()
+    by = {r["scope_id"]: r for r in rows}
+    out = {}
+    for key in [*scope_ids, None]:
+        t = by.get(key) or by.get(None)
+        if t:
+            out[key or "rollup"] = {"green": jsonable(t["green_threshold"]), "red": jsonable(t["red_threshold"])}
+    return out
+
+
+@mcp.tool(title="KPI")
 @describe
-async def run_kpi(ctx: Context, kpi_code: str, start_date: date = PERIOD.start_date,
-                  end_date: date = PERIOD.end_date) -> dict:
-    """Compute a governed KPI per {unit} (plus the rollup across the caller's {units}) for a date range,
-    with GREEN/AMBER/RED status against target. KPIs on a {period} grain include whole {periods} inside the range.
+async def run_kpi(ctx: Context, kpi_code: str, start_date: date | None = None, end_date: date | None = None,
+                  first_period: int | None = None, last_period: int | None = None) -> dict:
+    """Compute a governed KPI per {unit} (plus the roll-up across all the caller's {units}) for a range, with
+    GREEN/AMBER/RED status, the target bands behind the status, and the components the KPI is computed from.
+
+    Give the range EITHER as {periods} by number (first_period/last_period, preferred: the dates are worked out
+    for you) OR as dates (start_date/end_date). KPIs on a {period} grain include whole {periods} inside the range.
+    Default: the whole data period ({start_date} to {end_date}).
 
     Args:
-        kpi_code: e.g. {example:kpi_code}. See list_kpis.
-        start_date: first day of the range (default: start of the data, {start_date}).
-        end_date: last day of the range (default: end of the data, {end_date}).
+        kpi_code: a governed KPI code, e.g. {example:kpi_code}. See list_kpis.
+        start_date: first day of the range.
+        end_date: last day of the range.
+        first_period: first {period} of the range, by number (instead of dates; {first_period}-{last_period} are loaded).
+        last_period: last {period} of the range (instead of dates; defaults to first_period).
     """
     scope = await caller(ctx)
+    if first_period is not None or last_period is not None:
+        start_date, end_date = period_dates(first_period or last_period, last_period or first_period)
+    start_date = start_date or PERIOD.start_date
+    end_date = end_date or PERIOD.end_date
     async with pools(ctx).meta.connection() as conn:
         d = await (await conn.execute("""
             SELECT kpi_id, kpi_code, kpi_name, unit, direction, evaluate_on, formula, sql_template,
@@ -198,23 +233,37 @@ async def run_kpi(ctx: Context, kpi_code: str, start_date: date = PERIOD.start_d
             r["status"] = (await (await conn.execute("SELECT app.kpi_status(%s, %s::varchar, %s::numeric) s",
                            (d["kpi_id"], r.get(SCOPE.id), r.get(field)))).fetchone())["s"]
         roll = rollup[0] if rollup else {}
-        if roll.get("value") is not None and len(scope.scope_ids) > 1:
+        multi = len(scope.scope_ids) > 1
+        # the roll-up's status is judged on the same field as each unit's (e.g. a variance, not the raw value)
+        if multi and roll.get(field) is not None:
             roll["status"] = (await (await conn.execute("SELECT app.kpi_status(%s, NULL, %s::numeric) s",
-                              (d["kpi_id"], roll["value"]))).fetchone())["s"]
+                              (d["kpi_id"], roll[field]))).fetchone())["s"]
+        targets = await _targets(conn, d["kpi_id"], list(scope.scope_ids) if multi else
+                                 [r.get(SCOPE.id) for r in rows])
+    if not multi:
+        targets.pop("rollup", None)
     return {
         "kpi": {"code": d["kpi_code"], "name": d["kpi_name"], "unit": d["unit"], "direction": d["direction"],
                 "formula": d["formula"], "status_evaluated_on": field},
-        "period": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()},
+        "period": {"start_date": start_date.isoformat(), "end_date": end_date.isoformat(),
+                   **({"periods": f"{first_period or last_period}-{last_period or first_period}"}
+                      if first_period or last_period else {})},
         "by_scope": rows,
-        "rollup": roll,
-        "citation": {"kind": "kpi", "kpi_code": d["kpi_code"], "title": f"{d['kpi_code']} {d['kpi_name']}",
+        "rollup": roll if multi else {},
+        "column_units": column_units(list(rows[0]) if rows else []),
+        "targets": targets,
+        "status_rule": f"{d['direction']} on {field}: " + (
+            "GREEN at or above green, RED below red, AMBER in between" if d["direction"] == "higher_is_better"
+            else "GREEN at or below green, RED above red, AMBER in between"),
+        # the title is shown to people: the KPI's name (its code is an internal id, kept in kpi_code)
+        "citation": {"kind": "kpi", "kpi_code": d["kpi_code"], "title": d["kpi_name"],
                      "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": to_psycopg(d["sql_template"]),
                      "params": {k: v.isoformat() for k, v in params.items()}, "row_count": len(rows),
                      "scope": list(scope.scope_ids), "duration_ms": ms},
     }
 
 
-@mcp.tool()
+@mcp.tool(title=f"KPI by {PERIOD.name}")
 @describe
 async def run_kpi_by_period(ctx: Context, kpi_code: str, first: int = PERIOD.first, last: int = PERIOD.last) -> dict:
     """Compute a governed KPI for each {period} (per {unit}, with GREEN/AMBER/RED status). Use this for
@@ -264,14 +313,14 @@ async def run_kpi_by_period(ctx: Context, kpi_code: str, first: int = PERIOD.fir
         "kpi": {"code": d["kpi_code"], "name": d["kpi_name"], "unit": d["unit"], "direction": d["direction"]},
         "periods": periods,
         "citation": {"kind": "kpi", "kpi_code": d["kpi_code"],
-                     "title": f"{d['kpi_code']} {d['kpi_name']} by {PERIOD.name} ({first}-{last})",
+                     "title": f"{d['kpi_name']} by {PERIOD.name} ({first}-{last})",
                      "tables": [f"tenant.{t}" for t in d["source_tables"]], "sql": sql_text,
                      "params": {"periods": f"{first}-{last}"}, "row_count": len(periods),
                      "scope": list(scope.scope_ids), "duration_ms": ms},
     }
 
 
-@mcp.tool()
+@mcp.tool(title="SQL query")
 @describe
 async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
     """Run ONE read-only PostgreSQL SELECT against the tenant schema and return the rows.
@@ -300,7 +349,7 @@ async def run_sql(ctx: Context, sql: str, purpose: str) -> dict:
     ms = int((time.perf_counter() - t0) * 1000)
     return {
         "columns": cols, "rows": rows, "row_count": len(rows), "truncated": truncated,
-        "row_limit": settings().sql_row_limit,
+        "row_limit": settings().sql_row_limit, "column_units": column_units(cols),
         "citation": {"kind": "sql", "title": result_title(purpose), "tables": checked.tables, "sql": checked.sql,
                      "row_count": len(rows), "scope": list(scope.scope_ids), "duration_ms": ms},
     }
@@ -310,7 +359,7 @@ def _verified(ctx: Context) -> VerifiedQueryRepository:
     return VerifiedQueryRepository(pools(ctx).meta)
 
 
-@mcp.tool()
+@mcp.tool(title="Verified search")
 @describe
 async def search_verified_queries(ctx: Context, question: str) -> dict:
     """Find verified queries: known-good SQL approved by the organisation, that answer a request like this one.
@@ -324,7 +373,11 @@ async def search_verified_queries(ctx: Context, question: str) -> dict:
     [vector] = await aembed([" ".join(question.split())[:2000]])
     hits = await _verified(ctx).search(scope.user_id, scope.persona, vector, k=settings().verified_matches,
                                        min_similarity=settings().verified_min_similarity)
-    return {"matches": [{"query_id": h["query_id"], "name": h["name"], "description": h["description"] or "",
+    async with pools(ctx).meta.connection() as conn:
+        catalog = await (await conn.execute(
+            "SELECT kpi_code AS code, kpi_name AS name FROM app.kpi_definitions WHERE is_active")).fetchall()
+    return {"kpis_named": [dict(k) for k in kpis_named(question, [dict(k) for k in catalog])],
+            "matches": [{"query_id": h["query_id"], "name": h["name"], "description": h["description"] or "",
                          "parameters": describe_params(parse_params(h["parameters"])),
                          "similarity": h["similarity"], "answers_questions_like": h["matched_question"],
                          "tables": h["tables"]} for h in hits],
@@ -332,7 +385,7 @@ async def search_verified_queries(ctx: Context, question: str) -> dict:
                     "their default. Write SQL with run_sql only for what no match answers."}
 
 
-@mcp.tool()
+@mcp.tool(title="Verified query")
 @describe
 async def run_verified_query(ctx: Context, query_id: str, parameters: dict[str, Any] | None = None,
                              purpose: str = "") -> dict:

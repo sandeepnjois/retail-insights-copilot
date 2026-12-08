@@ -1,7 +1,13 @@
+/*
+ * The left sidebar: new chat, pinned and recent conversations (rename, pin, delete; older ones load on scroll),
+ * the files library, guide and settings, the credits meter and the profile menu.
+ */
 import { useEffect, useRef, useState } from 'react'
+import { NEW_CHAT_KEYS } from '../keys'
+import { AccountAvatar } from './AccountAvatar'
 import { CreditsMeter } from './Credits'
-import type { Conversation, Me } from '../types'
-import { BackIcon, FilesIcon, HelpIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, SidebarIcon } from './Icons'
+import type { Conversation, Me, UseCase } from '../types'
+import { BackIcon, FilesIcon, InfoIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, SidebarIcon } from './Icons'
 import { uc } from '../usecase'
 
 function group(c: Conversation): string {
@@ -15,8 +21,6 @@ function group(c: Conversation): string {
   if (days < 30) return 'Previous 30 days'
   return t.toLocaleString(undefined, { month: 'long', year: 'numeric' })
 }
-
-const initials = (name: string) => name.split(' ').map((p) => p[0]).join('').slice(0, 2).toUpperCase()
 
 function ConvItem({ c, active, onSelect, onPin, onRename, onAskDelete }: {
   c: Conversation
@@ -136,6 +140,9 @@ export function Sidebar(props: {
   onSwitchRole?: () => void          // back to the role tiles (accounts using a profile)
   onAdmin?: () => void               // admins: back to the governance screen
   onHelp: () => void
+  onGuide: () => void                // the guided tour
+  guideNew?: boolean                 // first visit in this role: the Guide button invites a tour
+  brand?: UseCase                    // the use case: the assistant's and the organisation's names
   onFiles: () => void
   onSettings: () => void
   collapsed: boolean
@@ -164,7 +171,8 @@ export function Sidebar(props: {
   )
 
   const back = (
-    <button type="button" className="icon-btn back" onClick={props.onSwitchRole ?? props.onSignOut}
+    <button type="button" className="icon-btn back" data-tour={props.onSwitchRole ? 'switch-role' : undefined}
+            onClick={props.onSwitchRole ?? props.onSignOut}
             title={props.onSwitchRole ? 'Switch role' : 'Sign out'} aria-label={props.onSwitchRole ? 'Switch role' : 'Sign out'}>
       <BackIcon /></button>
   )
@@ -176,21 +184,22 @@ export function Sidebar(props: {
     </button>
   )
   const help = (
-    <button type="button" className="icon-btn" onClick={props.onHelp} title="KPI guide" aria-label="KPI guide">
-      <HelpIcon />
+    <button type="button" className="icon-btn" data-tour="role-guide" onClick={props.onHelp} title="About your role"
+            aria-label="About your role: KPIs, data, documents and what you can ask">
+      <InfoIcon size={17} />
     </button>
   )
   const settings = (
-    <button type="button" className="icon-btn" onClick={props.onSettings} title="Settings" aria-label="Settings">
+    <button type="button" className="icon-btn" data-tour="settings" onClick={props.onSettings} title="Settings" aria-label="Settings">
       <SettingsIcon />
     </button>
   )
   const files = (
-    <button type="button" className="icon-btn" onClick={props.onFiles} title="Your files" aria-label="Your files">
+    <button type="button" className="icon-btn" data-tour="files" onClick={props.onFiles} title="Your files" aria-label="Your files">
       <FilesIcon />
     </button>
   )
-  const avatar = <span className={`account-avatar ${wide ? 'wide' : 'narrow'}`} title={me.display_name}>{initials(me.display_name)}</span>
+  const avatar = <AccountAvatar me={me} />
 
   if (props.collapsed) {
     return (
@@ -198,10 +207,13 @@ export function Sidebar(props: {
         <div className="rail">
           {back}
           {toggle}
-          <button type="button" className="icon-btn" onClick={props.onNew} title="New chat" aria-label="New chat">
+          <button type="button" className="icon-btn" data-tour="new-chat" onClick={props.onNew} title={`New chat (${NEW_CHAT_KEYS})`} aria-label="New chat"
+                  aria-keyshortcuts="Meta+Shift+O Control+Shift+O">
             <PlusIcon />
           </button>
           <div className="rail-spacer" />
+          <button type="button" className={`icon-btn guide-rail ${props.guideNew ? 'is-new' : ''}`} data-tour="guide"
+                  onClick={props.onGuide} title="Guide: a tour of what you can do" aria-label="Start the guided tour">?</button>
           {files}
           {help}
           {settings}
@@ -218,13 +230,16 @@ export function Sidebar(props: {
         {back}
         <span className="logo">◆</span>
         <div className="brand-text">
-          <div className="brand-name">{uc.app_name}</div>
-          <div className="brand-sub">{uc.organization}</div>
+          <div className="brand-name">{props.brand?.name ?? uc.app_name}</div>
+          <div className="brand-sub">{props.brand?.organization ?? uc.organization}</div>
         </div>
         {toggle}
       </div>
 
-      <button type="button" className="new-chat" onClick={props.onNew}><PlusIcon size={15} /> New chat</button>
+      <button type="button" className="new-chat" data-tour="new-chat" onClick={props.onNew} title={`New chat (${NEW_CHAT_KEYS})`}
+              aria-keyshortcuts="Meta+Shift+O Control+Shift+O">
+        <PlusIcon size={15} /> New chat<kbd className="new-chat-keys" aria-hidden="true">{NEW_CHAT_KEYS}</kbd>
+      </button>
 
       <div className="conv-list" ref={listRef}>
         {pinned.length > 0 && <div className="conv-group">Pinned</div>}
@@ -242,6 +257,10 @@ export function Sidebar(props: {
         </div>
       </div>
 
+      <button type="button" className={`guide-btn ${props.guideNew ? 'is-new' : ''}`} data-tour="guide" onClick={props.onGuide}
+              title="A tour of what you can ask and do" aria-label="Start the guided tour">
+        <span className="guide-btn-q" aria-hidden="true">?</span>Guide<span className="guide-btn-sub">Take the tour</span>
+      </button>
       <CreditsMeter credits={me.credits} />
       <div className="account">
         {avatar}

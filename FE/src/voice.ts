@@ -212,13 +212,13 @@ class Speaker {
     try {
       for (let i = fromSentence; i < this.sentences.length && token === this.token; i++) {
         const w0 = i === fromSentence ? fromWord : 0
-        const s = this.sentences[i]
         const clip = this.clip(id, textOf(i, w0))
         for (let k = 1; k <= 2 && i + k < this.sentences.length; k++) this.clip(id, textOf(i + k))   // prefetch
+        const s = this.sentence(i)
         paint('tts-sentence', rangesFor(s, s.words[w0]?.start ?? 0, s.text.length))
         const blob = await clip
         if (token !== this.token) return
-        await this.speak(blob, s, w0, token)
+        await this.speak(blob, i, w0, token)
       }
     } catch {
       /* fall through to idle; the user can press play again */
@@ -227,13 +227,14 @@ class Speaker {
   }
 
   /** Play one clip, moving the word highlight along an estimate of where speech is (no word timestamps). */
-  private async speak(blob: Blob, s: Sentence, w0: number, token: number) {
+  private async speak(blob: Blob, i: number, w0: number, token: number) {
     const clip = ++this.clipId
     const url = URL.createObjectURL(blob)
     this.audio.src = url
     this.audio.defaultPlaybackRate = this.audio.playbackRate = settingsStore.value.tts_speed || 1   // Settings > Voice
     await this.audio.play()
     this.emit('playing')
+    let s = this.sentence(i)
     const words = s.words.slice(w0)
     // weight = characters, plus a pause for punctuation; skip ~0.15 s of leading/trailing silence
     const weights = words.map((w) => w.end - w.start + 1 + (/[,;:]$/.test(s.text.slice(w.start, w.end)) ? 4 : 0))
@@ -245,6 +246,12 @@ class Speaker {
       const p = Math.min(1, Math.max(0, (this.audio.currentTime - 0.15) / Math.max(0.3, d - 0.35)))
       let acc = 0, k = 0
       while (k < words.length - 1 && acc + weights[k] < p * total) acc += weights[k++]
+      const now = this.sentence(i)
+      if (now !== s) {                                 // the answer was re-rendered: paint the sentence again
+        s = now
+        shown = -1
+        paint('tts-sentence', rangesFor(s, s.words[w0]?.start ?? 0, s.text.length))
+      }
       if (k !== shown) { shown = k; paint('tts-word', rangesFor(s, words[k].start, words[k].end)) }
       requestAnimationFrame(tick)
     }
@@ -255,6 +262,17 @@ class Speaker {
     URL.revokeObjectURL(url)
   }
 
+  /** Sentence `i`, segmenting the answer again if its text nodes were replaced (a re-render keeps the same text,
+   *  so the sentence order and word offsets are unchanged). */
+  private sentence(i: number): Sentence {
+    const s = this.sentences[i]
+    if (this.root && s?.pieces.some((p) => !p.node.isConnected)) {
+      const fresh = segment(this.root)
+      if (fresh.length === this.sentences.length) this.sentences = fresh
+    }
+    return this.sentences[i]
+  }
+
   private handleClick(e: MouseEvent) {
     if (!this.current || !this.root) return
     if ((e.target as HTMLElement).closest('button, a, .chart-card, .md-table')) return
@@ -262,7 +280,7 @@ class Speaker {
     const caret = caretAt(e.clientX, e.clientY)
     if (!caret) return
     for (let i = 0; i < this.sentences.length; i++) {
-      const s = this.sentences[i]
+      const s = this.sentence(i)
       const p = s.pieces.find((x) => x.node === caret.node)
       if (!p) continue
       const at = p.from + caret.offset - s.base

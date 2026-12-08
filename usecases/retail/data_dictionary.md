@@ -1,4 +1,4 @@
-# Data Dictionary — Silver Layer
+# Data Dictionary: Silver Layer
 
 **Company:** Cascade Ridge Outfitters (fictional specialty outdoor retailer)
 **Scope:** District D10 "Puget Sound", 4 stores, FY2026 Q3 (fiscal weeks 27–39, 2026-08-02 → 2026-10-31)

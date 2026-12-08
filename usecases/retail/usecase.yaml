@@ -16,6 +16,52 @@
 #                           orchestrator also sees as the tool description
 # Values may be multi-line. An omitted value renders as empty text.
 
+# Which use case this profile is (the landing page lists the use cases a deployment serves)
+usecase:
+  key: retail-store-operations
+  label: Retail store operations
+
+# The home page visitors see before signing in (GET /api/about): what the copilot is and how it helps. "What you can
+# ask" comes from the Agent Cards below and "Who it's for" from the persona seed, so they need nothing here.
+home:
+  headline: Ask your store data anything, and find out why it happened
+  summary: >-
+    A copilot for store and district managers. Ask a question in plain language and get an answer built from your
+    own sales, traffic, inventory and labor data and the company's SOPs, with every number cited, a chart when it
+    helps, and the next step to take.
+  benefits:
+    - title: Answers in seconds, not reports
+      text: >-
+        No dashboards to dig through and no analyst queue. Ask how your store did against plan and get the figure,
+        the target and the status.
+    - title: Know why, not just what
+      text: >-
+        Ask why a KPI moved and the copilot walks the KPI driver tree to the root causes, with each driver's share of
+        the change.
+    - title: Act within policy
+      text: >-
+        Answers bring in the SOP sections that apply: thresholds, required actions and when to escalate, each with
+        its section cited.
+    - title: Plan ahead
+      text: >-
+        Forecast the coming weeks and test what-ifs, such as fewer labor hours or a better in-stock rate, on approved
+        models before you commit.
+    - title: Share the story
+      text: >-
+        Turn a conversation into a PDF brief, a slide deck for the weekly business review or an Excel export.
+    - title: Only the data you're responsible for
+      text: >-
+        Each role sees only its own stores, enforced in the database, and every answer is traced for review.
+  # One plain line per capability (agent key) for "What you can ask"; without one, the Agent Card's first sentence
+  capabilities:
+    data_analyst: Sales, plan, traffic, conversion, inventory, labor, margin and shrink, scored against target.
+    diagnostic_analyst: Why a KPI moved, traced through its drivers down to the categories, products and days behind it.
+    knowledge_advisor: What the SOPs say about a situation, the action required and who to escalate to.
+    scenario_analyst: Forecasts for the coming weeks and what-if scenarios on approved models.
+    viz_designer: A chart for any answer where one helps.
+    report_builder: PDF and Word briefs, slide decks, Excel exports and infographics from your conversation.
+    document_analyst: Questions about your own files, such as a deck, a report or a spreadsheet you attach.
+
 context:
   assistant_name: Retail Insights Copilot
   # organization_name comes from app.tenants.tenant_name; set it here to override
@@ -27,7 +73,9 @@ context:
     "the quarter" all mean FY2026 Q3. Months are fiscal months: August = fiscal weeks 27-30,
     September = weeks 31-35 (5 weeks, 2026-08-30 to 2026-10-03), October = weeks 36-39.
   data_topics: >-
-    sales vs plan, traffic, conversion, ATV/UPT, inventory and out-of-stocks, labor, margin, shrink, employees
+    sales vs plan, traffic, conversion, ATV/UPT, inventory and out-of-stocks, labor, margin, shrink, employees;
+    reference data: store attributes (format, size, opening date, location), the product catalog (category, brand,
+    list price, theft-risk tier)
   out_of_scope_topics: >-
     other districts, competitors, periods outside that data (forecasts and what-if scenarios only through the
     approved predictive models)
@@ -185,6 +233,7 @@ agents:
       - Months are FISCAL months (4-5-4), never calendar dates. For "September" filter fiscal_week BETWEEN 31 AND 35
         (daily tables also have fiscal_month = 'September'). Never derive months from week_start_date / business_date.
       - SKU-level weekly tables must be aggregated to store-week before joining the weekly plan.
+      - Net sales for a store and a day or period: also return foot traffic and transactions (the sales drivers).
     sanity_checks: >-
       Store sales vs plan is normally 80-120%, conversion 15-35%, and a weekly share of plan is never ~2%.
     root_cause_method: >-
@@ -343,6 +392,66 @@ agents:
         as the conversation states them.
       - Name stores by name with the store id in parentheses on first mention.
 
+# The role guide (FE: "About your role" and the guided tour): example questions per persona and capability (the agent
+# keys of the Agent Cards above), and a few tips. A capability without examples here falls back to its card's.
+guide:
+  personas:
+    store_manager:
+      tips:
+        - Questions are about your own store; other stores and district rankings are outside your access.
+        - Name a period the way you think of it ("last quarter", "September", "week 31"); fiscal months are used.
+        - Ask "why" to get a driver-tree diagnosis, and "what should I do" to bring in the SOPs.
+      examples:
+        data_analyst:
+          - How did my store do against plan last quarter?
+          - What was my conversion rate in fiscal September?
+          - Which 5 products sold the most units in Q3?
+          - Show my weekly net sales vs plan as a chart.
+        diagnostic_analyst:
+          - Why did conversion dip in late August?
+          - What drove my sales miss in weeks 29 to 32?
+        knowledge_advisor:
+          - When do I have to escalate an out-of-stock?
+          - How much of a service-recovery discount can I approve?
+          - What's the weekday staffing ratio for floor associates?
+        scenario_analyst:
+          - What will my sales look like over the next 4 weeks?
+          - If my out-of-stock rate dropped to 3%, what would happen to conversion and sales?
+        viz_designer:
+          - Chart my weekly out-of-stock rate for the quarter.
+        report_builder:
+          - Summarise this chat as a PDF for my district manager.
+          - Make a 5-slide deck of my Q3 results.
+        document_analyst:
+          - Attach a spreadsheet or report and ask "what does this say about my store?"
+    district_manager:
+      tips:
+        - You see every store in the district; district figures are totals across stores, with the store breakdown.
+        - Name a period the way you think of it ("last quarter", "September", "week 31"); fiscal months are used.
+        - Ask "why" to get a driver-tree diagnosis, and "what does policy require" to bring in the SOPs.
+      examples:
+        data_analyst:
+          - Where did the district land against plan for Q3?
+          - Which store had the highest gross margin in Q3?
+          - Compare shrink % of sales across my stores.
+          - Show weekly sales vs plan by store as a chart.
+        diagnostic_analyst:
+          - Why is S104's shrink so high?
+          - What drove the margin drop at S101 in weeks 33 to 36?
+        knowledge_advisor:
+          - What triggers an LP store audit?
+          - When does a store go into Tier 3?
+        scenario_analyst:
+          - What will district sales look like next month?
+          - What if we cut weekday labor hours by 10% at S103?
+        viz_designer:
+          - Chart labor cost % of sales by store.
+        report_builder:
+          - Make a WBR deck for the district.
+          - Export the store scorecard to Excel.
+        document_analyst:
+          - Attach store visit notes and ask which actions are overdue.
+
 # How generated files look (outputs/brand.py). Colours are hex; logo / templates are optional paths in the repo.
 outputs:
   brand:
@@ -389,7 +498,6 @@ ui:
   disclaimer: Answers are generated from your stores' data, SOPs and the files you attach. Check the sources.
   welcome: "Ask about {scope}: performance, drivers, and what the SOPs require. Answers cite the exact tables and SOP
     sections they come from."
-  picker_note: Each role sees its own stores' data and SOPs.
   signup_note: "After signing up you can try any role: store and district manager views."
   # Column-name parts the tables show in capitals (on top of the platform's own: id, kpi, pct, ...)
   acronyms: [sku, oos, atv, upt, splh, sop, nps]

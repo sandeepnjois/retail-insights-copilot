@@ -1,4 +1,4 @@
-"""Brand: how generated files look. Comes from the use-case profile (`outputs.brand` in data/usecase.yaml), so a
+"""Brand: how generated files look. Comes from the use-case profile (`outputs.brand` in the pack's usecase.yaml), so a
 client's colours, font, logo and Office templates apply without code changes. Defaults match the app's theme."""
 
 from __future__ import annotations

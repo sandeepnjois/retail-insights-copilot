@@ -28,7 +28,7 @@ BE_PROCS := $(BE)/.venv/bin/python3 (scripts/run_backend.py|-m (retail_)?insight
 FE_PROCS := $(FE)/node_modules/.bin/vite
 
 .PHONY: help setup env deps infra infra-down infra-reset db db-tenant db-app db-demo prompts prompts-update data validate \
-        up share share-url share-stop set-password backend models frontend stop restart status health chat eval eval-check mlflow storage ui-build docs logs-db psql redis-cli clean test
+        up share share-setup share-url share-stop set-password backend models frontend stop restart status health chat eval eval-check eval-dashboard mlflow storage ui-build docs docs-serve docs-check docs-db logs-db psql redis-cli clean test
 
 help: ## Show this help
 	@printf "\nInsights Copilot  (use case: $(notdir $(PACK)))\n\n"
@@ -98,13 +98,25 @@ up: infra ## Start infra, all backend services and the UI together (Ctrl-C stops
 	  wait
 
 # ---------------------------------------------------------------------------------------------
-# Sharing: a public link for colleagues (Cloudflare quick tunnel), all inside one tmux session so it
-# keeps running after you close the terminal. `caffeinate` keeps the Mac from idle-sleeping while it runs
-# (a sleeping Mac is unreachable, tmux or not). Closing the lid still sleeps the Mac.
+# Sharing: a public link for colleagues, all inside one tmux session so it keeps running after you close the
+# terminal. `caffeinate` keeps the Mac from idle-sleeping while it runs (a sleeping Mac is unreachable, tmux or
+# not). Closing the lid still sleeps the Mac.
+#   Fixed link:   SHARE_HOST=app.example.com in .env (a hostname on a domain in your Cloudflare account), then
+#                 `make share-setup` once (Cloudflare sign-in, a named tunnel, the DNS record). From then on
+#                 `make share` always serves https://<SHARE_HOST>.
+#   Random link:  without SHARE_HOST (or before share-setup), a Cloudflare quick tunnel: a new
+#                 *.trycloudflare.com address every time.
+# The UI dev server and the voice WebSocket accept the tunnel's hostname through SHARE_HOSTS, set from SHARE_HOST.
 # Needs: brew install tmux cloudflared
 # ---------------------------------------------------------------------------------------------
 SHARE_SESSION ?= copilot-share
 SHARE_LOG     := $(ROOT)/.share-tunnel.log
+SHARE_TUNNEL  ?= ric
+SHARE_HOST    ?= $(shell grep -E '^SHARE_HOST=' $(ROOT)/.env 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"' ")
+export SHARE_HOSTS ?= $(SHARE_HOST)
+# Homebrew's tools, also from terminals that don't load ~/.zprofile (e.g. the VS Code terminal)
+export PATH := $(PATH)$(if $(wildcard /opt/homebrew/bin),:/opt/homebrew/bin)
+NAMED_TUNNEL   = [ -n "$(SHARE_HOST)" ] && [ -f "$(HOME)/.cloudflared/cert.pem" ] && cloudflared tunnel info $(SHARE_TUNNEL) >/dev/null 2>&1
 
 share: ## Share the app: tmux session with the app + a Cloudflare tunnel; prints the public link
 	@command -v tmux >/dev/null || { echo "tmux not found. Install it: brew install tmux"; exit 1; }
@@ -112,18 +124,39 @@ share: ## Share the app: tmux session with the app + a Cloudflare tunnel; prints
 	@set -e; if tmux has-session -t $(SHARE_SESSION) 2>/dev/null; then \
 	  echo "Already sharing (tmux session '$(SHARE_SESSION)')."; $(MAKE) --no-print-directory share-url; exit 0; fi; \
 	: > $(SHARE_LOG); \
+	if $(NAMED_TUNNEL); then \
+	  tunnel="cloudflared tunnel run --url $(UI) $(SHARE_TUNNEL)"; ready='Registered tunnel connection'; \
+	else \
+	  [ -z "$(SHARE_HOST)" ] || echo "SHARE_HOST=$(SHARE_HOST) is set but its tunnel isn't ready: run make share-setup. Using a random link for now."; \
+	  tunnel="cloudflared tunnel --url $(UI)"; ready='https://[a-z0-9-]+\.trycloudflare\.com'; \
+	fi; \
 	tmux new-session -d -s $(SHARE_SESSION) -n app -c $(ROOT) "caffeinate -ims $(MAKE) up"; \
 	tmux set-option -t $(SHARE_SESSION) remain-on-exit on >/dev/null; \
 	tmux new-window -t $(SHARE_SESSION) -n tunnel -c $(ROOT) \
-	  "until curl -sf $(UI) >/dev/null; do sleep 1; done; cloudflared tunnel --url $(UI) 2>&1 | tee $(SHARE_LOG)"; \
+	  "until curl -sf $(UI) >/dev/null; do sleep 1; done; $$tunnel 2>&1 | tee $(SHARE_LOG)"; \
 	echo "Starting the app and the tunnel (about a minute on first start) ..."; \
-	for i in $$(seq 1 240); do grep -Eq 'https://[a-z0-9-]+\.trycloudflare\.com' $(SHARE_LOG) 2>/dev/null && break; sleep 1; done; \
+	for i in $$(seq 1 240); do grep -Eq "$$ready" $(SHARE_LOG) 2>/dev/null && break; sleep 1; done; \
 	$(MAKE) --no-print-directory share-url; \
 	printf "  Watch / stop:  tmux attach -t $(SHARE_SESSION)   (Ctrl-b d to detach)  |  make share-stop\n\n"
 
+share-setup: ## One-time setup of a fixed link for SHARE_HOST (in .env): Cloudflare sign-in, named tunnel, DNS record
+	@command -v cloudflared >/dev/null || { echo "cloudflared not found. Install it: brew install cloudflared"; exit 1; }
+	@[ -n "$(SHARE_HOST)" ] || { echo "Set SHARE_HOST in .env first, e.g. SHARE_HOST=app.example.com (on a domain in your Cloudflare account)."; exit 1; }
+	@set -e; \
+	if [ ! -f "$(HOME)/.cloudflared/cert.pem" ]; then \
+	  echo "Opening Cloudflare in the browser: pick the domain of $(SHARE_HOST) and click Authorize ..."; \
+	  cloudflared tunnel login; fi; \
+	cloudflared tunnel info $(SHARE_TUNNEL) >/dev/null 2>&1 || cloudflared tunnel create $(SHARE_TUNNEL); \
+	cloudflared tunnel route dns --overwrite-dns $(SHARE_TUNNEL) $(SHARE_HOST); \
+	printf "\n  Done. From now on make share serves \033[1mhttps://$(SHARE_HOST)\033[0m\n"; \
+	if tmux has-session -t $(SHARE_SESSION) 2>/dev/null; then printf "  Restart sharing to switch to it: make share-stop && make share\n"; fi; echo
+
 share-url: ## Print the public link of a running `make share`
-	@url=$$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' $(SHARE_LOG) 2>/dev/null | tail -1); \
-	if [ -n "$$url" ]; then printf "\n  Public link  \033[1m$$url\033[0m\n\n"; \
+	@if [ -n "$(SHARE_HOST)" ] && grep -q 'Registered tunnel connection' $(SHARE_LOG) 2>/dev/null \
+	     && ! grep -q 'trycloudflare\.com' $(SHARE_LOG); then \
+	  printf "\n  Public link  \033[1mhttps://$(SHARE_HOST)\033[0m  (fixed)\n\n"; exit 0; fi; \
+	url=$$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' $(SHARE_LOG) 2>/dev/null | tail -1); \
+	if [ -n "$$url" ]; then printf "\n  Public link  \033[1m$$url\033[0m  (changes on every start)\n\n"; \
 	else echo "No tunnel link yet. Check: tmux attach -t $(SHARE_SESSION)  (window 'tunnel')"; fi
 
 share-stop: ## Stop sharing: close the tunnel, the app and the tmux session
@@ -164,6 +197,9 @@ chat: ## Ask a question from the terminal: make chat Q="..." USER_=<username> (d
 eval: ## Regression eval vs the pack's answer key (eval/golden_set), tracked in MLflow: make eval ARGS="--conversations CV03,CV13"
 	cd $(BE) && uv run python ../eval/run_regression.py $(ARGS)
 
+eval-dashboard: ## Eval runs side by side (iterations, accuracy, cost, latency, per-question grid): make eval-dashboard ARGS="--campaign x"
+	cd $(BE) && uv run python ../eval/dashboard.py --open $(ARGS)
+
 eval-check: ## Check the eval set CSVs: structure, ground truth of the Very easy answers, coverage
 	cd $(BE) && uv run python ../eval/eval_set.py --check --summary
 
@@ -190,7 +226,24 @@ storage: ## Open the object store console (user uploads: bucket S3_UPLOADS_BUCKE
 ui-build: ## Type-check and build the UI for production (FE/dist)
 	cd $(FE) && npm run build
 
-docs: ## Regenerate schema docs (usecases/<name>/docs/db) from the live database
+# Developer docs (Sphinx): docs/ -> docs/_build/html. API reference, settings, make targets, routes, scripts and
+# source maps are generated from the code on every build; see docs/contributing/documentation.md.
+DOCS_BUILD := cd $(BE) && uv run --group docs sphinx-build -b html --jobs auto ../docs ../docs/_build/html
+
+docs: ## Build the developer docs (Sphinx) into docs/_build/html
+	$(DOCS_BUILD)
+	@printf "\n  Docs  \033[1mfile://$(ROOT)/docs/_build/html/index.html\033[0m\n\n"
+
+docs-serve: ## Live-preview the developer docs at http://127.0.0.1:8000 (rebuilds on save)
+	cd $(BE) && uv run --group docs sphinx-autobuild ../docs ../docs/_build/html --port 8000 \
+	  --watch src --watch scripts --watch ../usecases --watch ../FE/src --watch ../README.md --watch ../Makefile \
+	  --ignore "*/reference/api/*"
+
+docs-check: ## Build the docs from scratch and fail on any warning (what CI runs)
+	rm -rf $(ROOT)/docs/_build
+	$(DOCS_BUILD) -W --keep-going
+
+docs-db: ## Regenerate the database schema docs (usecases/<name>/docs/db) from the live database (tbls)
 	cd $(ROOT) && scripts/gen_db_docs.sh
 
 psql: ## Open psql in the Postgres container
@@ -206,5 +259,5 @@ test: ## Platform tests + the active pack's tests (no services needed)
 	cd $(BE) && uv run pytest -q tests $(wildcard $(PACK)/tests)
 
 clean: ## Remove build outputs and caches (keeps .env, data and containers)
-	rm -rf $(FE)/dist
+	rm -rf $(FE)/dist $(ROOT)/docs/_build
 	find $(BE) -name __pycache__ -type d -prune -exec rm -rf {} +

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CitationBlock } from '../types'
 import { uc, w } from '../usecase'
 import { docIdOf, isKnowledge } from '../knowledge'
+import { sourceTitle } from '../text'
 
 /*
  * A citation chip ([D1] / [S2] / [U1] / [M1]) in an answer. Hover or keyboard focus shows what the source is
@@ -29,13 +30,16 @@ function describe(id: string, c?: CitationBlock): { kind: string; title: string;
             c.scope?.length ? `${uc.words.units} ${c.scope.join(', ')}` : ''].filter(Boolean).join(' · ')
   } else if (c.kind === 'doc_sql') {
     kind = 'Your file · query result'
-    meta = [rows != null && `${rows} rows`, (c.files ?? []).join(', ')].filter(Boolean).join(' · ')
+    meta = [rows != null && `${rows} row${rows === 1 ? '' : 's'}`, (c.files ?? []).join(', ')].filter(Boolean).join(' · ')
   } else if (c.kind === 'model') {
     kind = 'Model estimate · not actuals'
     meta = [c.model_name && `${c.model_name}${c.model_version ? ` v${c.model_version}` : ''}`,
             c.scope?.length ? `${uc.words.units} ${c.scope.join(', ')}` : ''].filter(Boolean).join(' · ')
     const note = c.warnings?.[0] ?? ''
     return { kind, title: c.title ?? '', meta, excerpt: note.length > 160 ? `${note.slice(0, 157)}…` : note }
+  } else if (c.kind === 'kpi_catalog') {
+    kind = 'Data · KPI catalog'
+    meta = `${c.kpis?.length ?? 0} KPI definition${c.kpis?.length === 1 ? '' : 's'} · governed`
   } else if (c.kind === 'doc') {
     meta = [c.filename, c.location].filter(Boolean).join(' · ')
   } else if (isKnowledge(c)) {
@@ -43,7 +47,7 @@ function describe(id: string, c?: CitationBlock): { kind: string; title: string;
     meta = [docIdOf(c), c.version && `v${c.version}`].filter(Boolean).join(' ')
   }
   if (c.reused) kind += ' · from earlier in this chat'
-  const title = (c.title ?? (c.source ? `${c.source} Section ${c.section}` : '')).replace(/§\s?/g, 'Section ')
+  const title = sourceTitle(c)
   const ex = (c.excerpt ?? c.quote ?? '').replace(/\s+/g, ' ').trim()
   return { kind, title, meta, excerpt: ex.length > 160 ? `${ex.slice(0, 157)}…` : ex }
 }

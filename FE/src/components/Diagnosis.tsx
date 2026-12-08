@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import { fmtDelta, fmtValue, layout, pathView, pct, RELATION_HELP, STATUS_HELP, STATUS_LABEL } from '../driverTree'
+import { fmtDelta, fmtValue, layout, pathView, pct, RELATION_HELP, STATUS_HELP, STATUS_LABEL, tone } from '../driverTree'
 import type { Breakdown, CitationBlock, Diagnosis, DiagnosisNode } from '../types'
 import { slug } from '../csv'
 import type { TreeExporter } from './DriverTreeCanvas'
@@ -8,7 +8,8 @@ import { uc, w } from '../usecase'
 
 /*
  * A driver-tree diagnosis under an answer: how the Diagnostic Analyst's walk explained the KPI move.
- *   header      the tree, the focus period and the baseline it was compared with
+ *   header      why the KPI moved: scope, focus period, the baseline it was compared with, the tree
+ *   stat row    the KPI against its baseline, the change, plan and the other baselines
  *   chips       the root causes (click to select), the KPI against the other baselines and the plan
  *   diagram     the walked tree (React Flow, lazy-loaded): path bold, offsets amber, influence dashed
  *   detail      the selected node: numbers, the persona's guidance, where the move sits (segments), knowledge references
@@ -135,9 +136,25 @@ function DiagnosisBody({ d, large, pathOnly, initial, onPick, exportRef }: {
 }) {
   const root = d.nodes[0]
   const others = (d.comparisons ?? []).filter((c) => !c.used)
+  const byId = new Map(d.nodes.map((n) => [n.id, n]))
+  const t = root ? tone(root, byId) : 0
   return (
     <>
-      <p className="dtree-headline" title={d.headline}>{shortHeadline(d.headline)}</p>
+      {root?.value != null
+        ? (
+          <div className="dtree-stat" title={d.headline}>
+            <span className="dtree-stat-value">{fmtValue(root.unit, root.value)}</span>
+            <span className="muted">vs {fmtValue(root.unit, root.baseline)}</span>
+            {root.delta != null && <span className={`dtree-stat-delta tone-${t}`}>{fmtDelta(root.unit, root.delta)}</span>}
+            {d.plan?.attainment_pct != null && <span className="dtree-stat-extra muted" title="Plan for the same period and scope">{d.plan.attainment_pct.toFixed(1)}% of plan</span>}
+            {others.map((c) => (
+              <span key={c.baseline} className="dtree-stat-extra muted" title={`${root.label}: ${fmtValue(root.unit, c.value)} vs ${fmtValue(root.unit, c.baseline_value)}`}>
+                vs {c.label}: <strong className={`dir-${c.direction}`}>{c.direction === 'flat' ? 'flat' : fmtDelta(root.unit, c.delta)}</strong>
+              </span>
+            ))}
+          </div>
+        )
+        : <p className="dtree-headline" title={d.headline}>{shortHeadline(d.headline)}</p>}
       <div className="dtree-chips">
         {d.root_causes.map((c) => (
           <button key={c.node_id} type="button" className={`dtree-cause ${c.role === 'offsetting' ? 'is-offsetting' : ''} ${initial === c.node_id ? 'on' : ''}`}
@@ -149,7 +166,7 @@ function DiagnosisBody({ d, large, pathOnly, initial, onPick, exportRef }: {
         ))}
         {!d.root_causes.length && <span className="muted small">No driver moved enough to explain the change.</span>}
       </div>
-      {(others.length > 0 || d.plan) && (
+      {root?.value == null && (others.length > 0 || d.plan) && (
         <div className="dtree-compare muted small">
           {d.plan && <span title={`Plan for the same period and ${uc.words.units}`}>{d.plan.attainment_pct != null ? `${d.plan.attainment_pct.toFixed(1)}% of plan` : `plan ${fmtValue(root?.unit, d.plan.value)}`}</span>}
           {others.map((c) => (
@@ -220,21 +237,30 @@ export function DiagnosisCard({ source, diagnosis, title }: { source?: CitationB
     return () => document.removeEventListener('keydown', key)
   }, [full])
   if (!d?.nodes?.length) return null
-  const heading = title ?? 'How the driver tree explains it'
+  const root = d.nodes[0]
+  const moved = root?.delta == null || Math.abs(root.delta) < 1e-9 ? 'held' : root.delta > 0 ? 'rose' : 'fell'
+  const heading = title ?? (root ? `Why ${root.label} ${moved}` : 'Driver tree diagnosis')
   const units = (d.period.focus.scope ?? []).join(', ')
-  const sub = `${d.period.focus.label} vs ${d.period.baseline.label}${units ? ` · ${units}` : ''} · ${d.tree.name} v${d.tree.version}`
+  const sub = [units, d.period.focus.label, `compared with ${d.period.baseline.label}`].filter(Boolean).join(' · ')
+  const treeName = `${d.tree.name} v${d.tree.version}`
   const name = slug(`${d.tree.name} ${d.period.focus.label} ${units}`)
   const wholeTree = (
-    <button type="button" className={`text-btn ${pathOnly ? '' : 'on'}`} aria-pressed={!pathOnly} onClick={() => setPathOnly(!pathOnly)}
-            title={pathOnly ? 'Show the whole tree, including the branches the walk did not need' : 'Show only the walked path'}>
-      {pathOnly ? 'Whole tree' : 'Walked path'}</button>
+    <div className="segmented dtree-view-switch" role="radiogroup" aria-label="Tree view">
+      <button type="button" role="radio" aria-checked={pathOnly} className={pathOnly ? 'on' : ''} onClick={() => setPathOnly(true)}
+              title="Only the branches the walk followed">Path</button>
+      <button type="button" role="radio" aria-checked={!pathOnly} className={pathOnly ? '' : 'on'} onClick={() => setPathOnly(false)}
+              title="Every branch, including the ones the walk did not need">Whole tree</button>
+    </div>
   )
   return (
     <figure className="chart-card dtree-card">
-      <div className="chart-top">
-        <figcaption>
-          <span className="chart-title">{heading}{source?.id ? <span className="cite cite-D dtree-cite">{source.id}</span> : null}</span>
-          <span className="muted small">{sub}</span>
+      <div className="dtree-head">
+        <figcaption className="dtree-titles">
+          <span className="dtree-title">
+            <span className="chart-title">{heading}</span>
+            {source?.id ? <span className="cite cite-D dtree-cite">{source.id}</span> : null}
+          </span>
+          <span className="dtree-sub muted small">{sub}<span className="dtree-tree-name"> · {treeName}</span></span>
         </figcaption>
         <div className="chart-tools">
           {wholeTree}
@@ -247,7 +273,7 @@ export function DiagnosisCard({ source, diagnosis, title }: { source?: CitationB
         <div className="fs-backdrop" onMouseDown={() => setFull(false)}>
           <div className="fs-panel dtree-fs" role="dialog" aria-modal="true" aria-label={heading} onMouseDown={(e) => e.stopPropagation()}>
             <header className="fs-head">
-              <div className="fs-titles"><div className="chart-title">{heading}</div><div className="muted small">{sub}</div></div>
+              <div className="fs-titles"><div className="chart-title">{heading}</div><div className="muted small">{sub} · {treeName}</div></div>
               <div className="chart-tools">
                 {wholeTree}
                 <span className="tool-sep" />

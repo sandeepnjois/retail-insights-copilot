@@ -1,3 +1,7 @@
+/*
+ * Voice mode while it is on: owns the live voice call (microphone in, answers read aloud) and shows a small
+ * floater with its state above the voice button.
+ */
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { LiveVoiceCall, type LiveMessage, type LiveState } from '../liveVoice'
 

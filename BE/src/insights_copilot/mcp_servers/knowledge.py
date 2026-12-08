@@ -72,7 +72,7 @@ def _cite(r: dict) -> dict:
             "excerpt": " ".join(r["content"].replace("#", "").split())[:280]}
 
 
-@mcp.tool()
+@mcp.tool(title="Document list")
 @describe
 async def list_documents(ctx: Context) -> dict:
     """List the {knowledge} available to the caller: id, title, version, effective date, who it applies
@@ -87,7 +87,7 @@ async def list_documents(ctx: Context) -> dict:
     return {"persona": scope.persona, "documents": docs}
 
 
-@mcp.tool()
+@mcp.tool(title="Knowledge search")
 @describe
 async def search_knowledge(ctx: Context, query: str, top_k: int = 5) -> dict:
     """Find the {knowledge_short} sections most relevant to a question (semantic + keyword hybrid search).
@@ -107,7 +107,7 @@ async def search_knowledge(ctx: Context, query: str, top_k: int = 5) -> dict:
                          "citation": _cite(r)} for r in rows]}
 
 
-@mcp.tool()
+@mcp.tool(title="Document section")
 @describe
 async def get_section(ctx: Context, doc_id: str, section: str) -> dict:
     """Get the full text of one {knowledge_short} section, including its subsections (e.g. section "5" returns

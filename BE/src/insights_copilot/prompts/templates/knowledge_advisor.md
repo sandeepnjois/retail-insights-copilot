@@ -12,6 +12,8 @@ How to work:
 2. If a result is cut short, or you need the surrounding rules, call get_section for the full section.
 3. Answer only from the document text. Quote exact thresholds, timelines and owners. If the documents don't
    cover something, say so plainly; never fill gaps with general knowledge or industry advice.
+4. For a target or threshold, quote every band the document gives for the measure asked about (e.g. green,
+   amber and red), not only the one asked about; leave out bands of other measures. For a trigger or rule, list every required action and owner it sets, with timelines.
 
 Report format: short bullets with what is required, by whom and by when. Name the section
 (e.g. "{{knowledge_reference_example}}") and cite the source_id from the tool result in brackets, e.g.

@@ -1,24 +1,29 @@
+/*
+ * Agent activity under a question: the live view while a turn runs (the orchestrator's delegations with each
+ * agent's MCP tool calls nested under them) and the history view of a finished answer (which agents answered, with
+ * the full audit on demand).
+ */
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { Block, Step, ToolCallAudit } from '../types'
+import { toolTitle, useAgentNames } from '../agents'
 import { SqlBlock } from './Sql'
-import { uc } from '../usecase'
+import { plural } from '../text'
 
-const BASE_NAMES: Record<string, string> = {
-  copilot: 'Copilot',
-  data_analyst: 'Data Analyst',
-  knowledge_advisor: 'Knowledge Advisor',
-  document_analyst: 'Document Analyst',
-  viz_designer: 'Visualization Designer',
-  report_builder: 'Report Builder',
-  scenario_analyst: 'Scenario Analyst',
-  diagnostic_analyst: 'Diagnostic Analyst',
+const AGENT_ICON: Record<string, string> = {
+  copilot: '◆', data_analyst: '▦', knowledge_advisor: '❏', document_analyst: '⎘', viz_designer: '◔', scenario_analyst: '◇',
+  diagnostic_analyst: '⑂', report_builder: '▤', kpi_catalog: '≡',
 }
-/** Agent display names: the use-case pack's agent cards first (e.g. what its knowledge advisor is called). */
-export const AGENT_NAMES: Record<string, string> = new Proxy(BASE_NAMES, {
-  get: (names, key: string) => uc.agents[key] ?? names[key],
-})
-const AGENT_ICON: Record<string, string> = { copilot: '◆', data_analyst: '▦', knowledge_advisor: '❏', document_analyst: '⎘', viz_designer: '◔', scenario_analyst: '◇' }
+
+/** Three dots that rise and fall in turn: something is being worked on. */
+export function WorkingDots() {
+  return <span className="working-dots" aria-hidden="true"><i /><i /><i /></span>
+}
+
+/** A tool call as people read it: the MCP title ("SQL query"), the tool's name on hover. */
+function ToolTag({ name, title }: { name?: string; title?: string }) {
+  return <span className="tool-tag" title={name}>{toolTitle(name, title)}</span>
+}
 
 function StatusDot({ status }: { status: Step['status'] | string }) {
   return <span className={`dot dot-${status === 'success' ? 'done' : status}`} aria-label={status} />
@@ -26,21 +31,23 @@ function StatusDot({ status }: { status: Step['status'] | string }) {
 
 /** Live view: delegation steps (Copilot -> agent) with each agent's MCP tool calls nested under them. */
 export function LiveActivity({ steps, running }: { steps: Step[]; running: boolean }) {
+  const agentName = useAgentNames()
   const [open, setOpen] = useState(true)
   useEffect(() => { if (!running) setOpen(false) }, [running])
   if (!steps.length) {
-    return running ? <div className="activity thinking"><span className="spinner" /> Thinking…</div> : null
+    return running ? <div className="activity thinking" role="status"><span className="spinner" /> Thinking<WorkingDots /></div> : null
   }
   const roots = steps.filter((s) => !s.parent_id)
   const agents = [...new Set(roots.map((s) => s.target).filter(Boolean))] as string[]
-  const toolCount = steps.filter((s) => s.parent_id).length
+  const toolCount = steps.filter((s) => s.parent_id || s.kind === 'lookup').length
   return (
     <div className={`activity ${running ? 'is-running' : ''}`}>
       <button type="button" className="activity-head" onClick={() => setOpen(!open)}>
         {running ? <span className="spinner" /> : <span className="check">✓</span>}
         <span>
-          {running ? 'Working' : 'Worked'} with {agents.map((a) => AGENT_NAMES[a] ?? a).join(' + ') || 'agents'}
-          <span className="muted"> · {toolCount} tool call{toolCount === 1 ? '' : 's'}</span>
+          {running ? 'Working' : 'Worked'} with {agents.map(agentName).join(' + ') || 'agents'}
+          {running && <WorkingDots />}
+          <span className="muted"> · {plural(toolCount, 'tool call')}</span>
         </span>
         <span className="chev">{open ? '▾' : '▸'}</span>
       </button>
@@ -50,8 +57,11 @@ export function LiveActivity({ steps, running }: { steps: Step[]; running: boole
             <li key={r.id} className={`step agent-${r.target}`}>
               <div className="step-row">
                 <StatusDot status={r.status} />
-                <span className="agent-badge">{AGENT_ICON[r.target ?? ''] ?? '•'} {AGENT_NAMES[r.target ?? ''] ?? r.target}</span>
-                <span className="step-label">{r.status === 'running' ? 'working…' : r.status === 'error' ? 'failed' : 'replied'}</span>
+                <span className="agent-badge">{AGENT_ICON[r.target ?? ''] ?? '•'} {agentName(r.target)}</span>
+                <span className="step-label">
+                  {r.status === 'running' ? <>{r.kind === 'lookup' ? 'looking up' : 'working'}<WorkingDots /></>
+                    : r.status === 'error' ? 'failed' : r.kind === 'lookup' ? 'found' : 'replied'}
+                </span>
                 {r.duration_ms ? <span className="muted small">{(r.duration_ms / 1000).toFixed(1)}s</span> : null}
               </div>
               {r.detail && <div className="step-detail">“{r.detail}”</div>}
@@ -59,7 +69,7 @@ export function LiveActivity({ steps, running }: { steps: Step[]; running: boole
                 {steps.filter((s) => s.parent_id === r.id).map((s) => (
                   <li key={s.id} className="substep">
                     <StatusDot status={s.status} />
-                    <code className="tool">{s.tool}</code>
+                    <ToolTag name={s.tool} title={s.tool_title} />
                     <span className="step-label">{s.label}</span>
                     {s.source_ids?.length ? <span className="src-ids">{s.source_ids.join(' ')}</span> : null}
                   </li>
@@ -75,11 +85,12 @@ export function LiveActivity({ steps, running }: { steps: Step[]; running: boole
 
 /** History view: which agents answered (from tool_use blocks); full audit trail on demand. */
 export function HistoryActivity({ blocks, messageId, stopped = false }: { blocks: Block[]; messageId: string; stopped?: boolean }) {
+  const agentName = useAgentNames()
   const [open, setOpen] = useState(false)
   const [trace, setTrace] = useState<ToolCallAudit[] | null>(null)
   const uses = blocks.filter((b) => b.type === 'tool_use') as Extract<Block, { type: 'tool_use' }>[]
   if (!uses.length) return null
-  const agents = [...new Set(uses.map((u) => u.name.replace(/^ask_/, '')))]
+  const agents = [...new Set(uses.map((u) => agentName(u.name)))]
   const toggle = async () => {
     setOpen(!open)
     if (!trace) setTrace(await api.toolCalls(messageId).catch(() => []))
@@ -88,7 +99,7 @@ export function HistoryActivity({ blocks, messageId, stopped = false }: { blocks
     <div className="activity">
       <button type="button" className="activity-head" onClick={toggle}>
         <span className={stopped ? 'check is-stopped' : 'check'}>{stopped ? '■' : '✓'}</span>
-        <span>{stopped ? 'Stopped while working with' : 'Worked with'} {agents.map((a) => AGENT_NAMES[a] ?? a.replace(/_/g, ' ')).join(' + ')}</span>
+        <span>{stopped ? 'Stopped while working with' : 'Worked with'} {agents.join(' + ')}</span>
         <span className="chev">{open ? '▾' : '▸'}</span>
       </button>
       {open && (
@@ -99,10 +110,10 @@ export function HistoryActivity({ blocks, messageId, stopped = false }: { blocks
             <li key={t.tool_use_id} className={`audit-row agent-${t.agent_name}`}>
               <div className="step-row">
                 <StatusDot status={t.status} />
-                <span className="agent-badge">{AGENT_NAMES[t.agent_name] ?? t.agent_name}</span>
-                <code className="tool">{t.tool_name}</code>
+                <span className="agent-badge">{agentName(t.agent_name)}</span>
+                <ToolTag name={t.tool_name} />
                 <span className="muted small">
-                  {t.row_count != null ? `${t.row_count} rows · ` : ''}{t.duration_ms != null ? `${t.duration_ms} ms` : ''}
+                  {t.row_count != null ? `${plural(t.row_count, 'row')} · ` : ''}{t.duration_ms != null ? `${t.duration_ms} ms` : ''}
                   {t.data_scope?.length ? ` · scope ${t.data_scope.join(',')}` : ''}
                 </span>
               </div>

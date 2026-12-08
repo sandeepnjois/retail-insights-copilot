@@ -1,4 +1,3 @@
-import { uc } from '../../usecase'
 // Number, time and date formatting for the governance screen.
 
 const intFmt = new Intl.NumberFormat('en-US')
@@ -51,7 +50,3 @@ export function presetOf(from: string, to: string): RangePreset | null {
 }
 
 export const pretty = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2))
-
-export const AGENT_LABEL: Record<string, string> = new Proxy<Record<string, string>>({
-  copilot: 'Copilot', data_analyst: 'Data Analyst', knowledge_advisor: 'Knowledge Advisor', document_analyst: 'Document Analyst', viz_designer: 'Visualization Designer',
-}, { get: (names, key: string) => uc.agents[key] ?? names[key] })

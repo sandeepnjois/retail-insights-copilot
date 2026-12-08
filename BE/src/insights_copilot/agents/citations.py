@@ -50,6 +50,9 @@ def describe(c: dict) -> str:
         return f"[{c['id']}] {c.get('title')} ({c.get('doc_id')} v{c.get('version')})"
     if c.get("kind") == "doc":
         return f"[{c['id']}] uploaded file {c.get('filename')}, {c.get('location')}"
+    if c.get("kind") == "kpi_catalog":
+        names = ", ".join(k.get("name", "") for k in c.get("kpis") or [])
+        return f"[{c['id']}] {c.get('title')} - the governed KPI catalog (definitions, formulas, targets): {names}"
     if c.get("kind") == "doc_sql":
         res = c.get("result") or {}
         cols = f"; chartable columns: {', '.join(res.get('columns', []))} ({len(res.get('rows', []))} rows)" if res else ""

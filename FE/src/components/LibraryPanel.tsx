@@ -4,6 +4,7 @@ import { badgeFor, dayGroup, describeSize, formatBytes, timeOf } from '../files'
 import type { Upload } from '../types'
 import { CloseIcon, DownloadIcon, PlusIcon, TrashIcon } from './Icons'
 import { CreatedFiles } from './Outputs'
+import { plural } from '../text'
 
 /** "Your files": what the user uploaded and what the copilot created for them, newest first, grouped by day. */
 export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
@@ -112,7 +113,7 @@ export function LibraryPanel({ onClose, onUse, onOpenChat, refreshKey }: {
                       {f.summary && <p className="lib-summary">{f.summary}</p>}
                       {f.tables.length > 0 && (
                         <ul className="lib-tables">
-                          {f.tables.map((t) => <li key={t.name}><code>{t.sheet}</code> {t.row_count.toLocaleString()} rows · {t.columns.length} columns</li>)}
+                          {f.tables.map((t) => <li key={t.name}><code>{t.sheet}</code> {plural(t.row_count, 'row')} · {plural(t.columns.length, 'column')}</li>)}
                         </ul>
                       )}
                       {(f.metadata?.warnings ?? []).map((w) => <p key={w} className="muted small">⚠ {w}</p>)}

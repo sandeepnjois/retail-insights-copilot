@@ -35,6 +35,7 @@ from insights_copilot.security.scope import scope_items
 from insights_copilot.usecase import usecase
 
 MAX_FAILED, LOCK_MINUTES = 10, 15
+TOUR_PROMPTS = 3               # role entries (any role, per account) that offer the guided tour
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 WORKSPACE_SEP = "~"            # workspace username = <account username>~<profile username>
 
@@ -53,6 +54,26 @@ def token_hash(token: str) -> str:
 
 def new_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def _tour(prompts: int, taken: bool) -> dict:
+    """Whether the next role entry offers the guided tour: until it was taken or offered TOUR_PROMPTS times."""
+    return {"prompts": int(prompts), "taken": bool(taken), "offer": not taken and prompts < TOUR_PROMPTS}
+
+
+def _clean_account(display_name: str, email: str, tz: str) -> tuple[str, str, str]:
+    """A new account's name, email and time zone, checked (AccountError 400) and normalised."""
+    display_name = " ".join((display_name or "").split())[:120]
+    email = (email or "").strip().lower()
+    if len(display_name) < 2:
+        raise AccountError(400, "Enter your name.")
+    if not _EMAIL.match(email) or len(email) > 254:
+        raise AccountError(400, "Enter a valid email address.")
+    try:
+        ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        tz = "UTC"
+    return display_name, email, tz
 
 
 def _profiles_sql() -> str:
@@ -157,7 +178,9 @@ class AccountRepository:
                 SELECT u.username, u.display_name, u.email,
                        COALESCE((SELECT array_agg(role) FROM app.user_roles r WHERE r.user_id = u.user_id), '{}') AS roles,
                        EXISTS (SELECT 1 FROM app.user_personas up WHERE up.user_id = u.user_id) AS has_persona,
-                       (SELECT default_profile FROM app.user_preferences pf WHERE pf.user_id = u.user_id) AS default_profile
+                       (SELECT default_profile FROM app.user_preferences pf WHERE pf.user_id = u.user_id) AS default_profile,
+                       COALESCE((SELECT tour_prompts FROM app.user_preferences pf WHERE pf.user_id = u.user_id), 0) AS tour_prompts,
+                       COALESCE((SELECT tour_taken FROM app.user_preferences pf WHERE pf.user_id = u.user_id), false) AS tour_taken
                 FROM app.users u WHERE u.user_id = %s""", (s["account_user_id"],))).fetchone()
             acting = None
             if s["username"] != s["account_username"]:
@@ -168,7 +191,27 @@ class AccountRepository:
                     JOIN app.user_personas up ON up.user_id = w.user_id AND up.is_default
                     JOIN app.personas p ON p.persona_id = up.persona_id
                     WHERE w.username = %s""", (s["username"],))).fetchone()
-        return {**dict(a), "acting": dict(acting) if acting else None}
+        a = dict(a)
+        tour = _tour(a.pop("tour_prompts"), a.pop("tour_taken"))
+        return {**a, "tour": tour, "acting": dict(acting) if acting else None}
+
+    async def tour_event(self, token: str, event: str) -> dict:
+        """The guided-tour prompt: `shown` counts a role entry that offered it, `taken` stops further offers.
+        Per account (the person), whichever role they are in."""
+        s = await self.resolve(token)
+        if not s:
+            raise AccountError(401, "Please sign in.")
+        if event not in ("shown", "taken"):
+            raise AccountError(400, "Unknown tour event.")
+        async with self.pool.connection() as conn:
+            r = await (await conn.execute("""
+                INSERT INTO app.user_preferences AS p (user_id, tour_prompts, tour_taken)
+                VALUES (%(u)s, CASE WHEN %(shown)s THEN 1 ELSE 0 END, NOT %(shown)s)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    tour_prompts = LEAST(p.tour_prompts + CASE WHEN %(shown)s THEN 1 ELSE 0 END, 32767),
+                    tour_taken = p.tour_taken OR NOT %(shown)s
+                RETURNING tour_prompts, tour_taken""", {"u": s["account_user_id"], "shown": event == "shown"})).fetchone()
+        return _tour(r["tour_prompts"], r["tour_taken"])
 
     # -- profiles and workspaces -------------------------------------------------------------
     async def profiles(self) -> list[dict]:
@@ -258,37 +301,69 @@ class AccountRepository:
     async def create_user(self, *, display_name: str, email: str, password: str, tz: str = "",
                           created_via: str = "signup") -> dict:
         """A new account: name, email, password. It picks profiles after signing in."""
-        display_name = " ".join((display_name or "").split())
-        email = (email or "").strip().lower()
-        if not (2 <= len(display_name) <= 120):
-            raise AccountError(400, "Enter your name.")
-        if not _EMAIL.match(email) or len(email) > 254:
-            raise AccountError(400, "Enter a valid email address.")
+        display_name, email, tz = _clean_account(display_name, email, tz)
         if problem := check_strength(password or ""):
             raise AccountError(400, problem)
-        try:
-            ZoneInfo(tz)
-        except (ZoneInfoNotFoundError, ValueError, TypeError):
-            tz = "UTC"
         async with self.pool.connection() as conn, conn.transaction():
-            t = await self._tenant(conn)
-            if await (await conn.execute("""SELECT 1 FROM app.users WHERE tenant_id = %s AND lower(email) = %s
-                                            AND account_user_id IS NULL""", (t["tenant_id"], email))).fetchone():
-                raise AccountError(409, "An account with this email already exists. Sign in instead.")
-            base = re.sub(r"[^a-z0-9._-]+", ".", email.split("@")[0]).strip(".")[:40] or "user"
-            taken = {r["username"] for r in await (await conn.execute(
-                "SELECT username FROM app.users WHERE tenant_id = %s AND username LIKE %s",
-                (t["tenant_id"], f"{base}%"))).fetchall()}
-            username = base if base not in taken else next(f"{base}{i}" for i in range(2, 10_000)
-                                                           if f"{base}{i}" not in taken)
-            u = await (await conn.execute("""
-                INSERT INTO app.users (tenant_id, username, email, display_name, timezone, created_via)
-                VALUES (%s, %s, %s, %s, %s, %s) RETURNING user_id""",
-                (t["tenant_id"], username, email, display_name, tz, created_via))).fetchone()
-            await conn.execute("INSERT INTO app.user_preferences (user_id) VALUES (%s)", (u["user_id"],))
+            u = await self._insert_account(conn, display_name, email, tz, created_via)
             await conn.execute("INSERT INTO app.user_credentials (user_id, password_hash) VALUES (%s, %s)",
                                (u["user_id"], hash_password(password)))
+        return u
+
+    async def _insert_account(self, conn, display_name: str, email: str, tz: str, created_via: str) -> dict:
+        """The account row and its preferences (no password); 409 if the email already has an account."""
+        t = await self._tenant(conn)
+        if await (await conn.execute("""SELECT 1 FROM app.users WHERE tenant_id = %s AND lower(email) = %s
+                                        AND account_user_id IS NULL""", (t["tenant_id"], email))).fetchone():
+            raise AccountError(409, "An account with this email already exists. Sign in instead.")
+        base = re.sub(r"[^a-z0-9._-]+", ".", email.split("@")[0]).strip(".")[:40] or "user"
+        taken = {r["username"] for r in await (await conn.execute(
+            "SELECT username FROM app.users WHERE tenant_id = %s AND username LIKE %s",
+            (t["tenant_id"], f"{base}%"))).fetchall()}
+        username = base if base not in taken else next(f"{base}{i}" for i in range(2, 10_000)
+                                                       if f"{base}{i}" not in taken)
+        u = await (await conn.execute("""
+            INSERT INTO app.users (tenant_id, username, email, display_name, timezone, created_via)
+            VALUES (%s, %s, %s, %s, %s, %s) RETURNING user_id""",
+            (t["tenant_id"], username, email, display_name, tz, created_via))).fetchone()
+        await conn.execute("INSERT INTO app.user_preferences (user_id) VALUES (%s)", (u["user_id"],))
         return {"user_id": str(u["user_id"]), "username": username, "email": email, "display_name": display_name}
+
+    async def sign_in_external(self, *, provider: str, subject: str, email: str, email_verified: bool,
+                               name: str = "", tz: str = "", may_create: bool = False) -> str:
+        """An identity the provider vouched for -> account user_id. In order: the account already linked to this
+        identity; else the account with the same verified email (now linked); else, when `may_create` (the person
+        brought the invite code), a new account without a password. Otherwise AccountError(403, "needs_invite")."""
+        async with self.pool.connection() as conn, conn.transaction():
+            linked = await (await conn.execute("""
+                SELECT u.user_id, u.is_active FROM app.user_identities i JOIN app.users u USING (user_id)
+                WHERE i.provider = %s AND i.subject = %s""", (provider, subject))).fetchone()
+            if linked:
+                if not linked["is_active"]:
+                    raise AccountError(403, "inactive")
+                user_id = linked["user_id"]
+            else:
+                if not email_verified or not _EMAIL.match(email or ""):
+                    raise AccountError(403, "unverified")
+                t = await self._tenant(conn)
+                same = await (await conn.execute("""
+                    SELECT user_id, is_active FROM app.users WHERE tenant_id = %s AND lower(email) = %s
+                      AND account_user_id IS NULL""", (t["tenant_id"], email))).fetchone()
+                if same and not same["is_active"]:
+                    raise AccountError(403, "inactive")
+                if same:
+                    user_id = same["user_id"]
+                elif may_create:
+                    display_name, email, tz = _clean_account(name or email.split("@")[0], email, tz)
+                    user_id = (await self._insert_account(conn, display_name, email, tz, provider))["user_id"]
+                else:
+                    raise AccountError(403, "needs_invite")
+                await conn.execute("""INSERT INTO app.user_identities (provider, subject, user_id, email)
+                                      VALUES (%s, %s, %s, %s)""", (provider, subject, user_id, email))
+            await conn.execute("UPDATE app.user_identities SET last_used_at = now(), email = %s "
+                               "WHERE provider = %s AND subject = %s", (email or None, provider, subject))
+            await conn.execute("UPDATE app.users SET last_login_at = now() WHERE user_id = %s", (user_id,))
+        return str(user_id)
 
     async def set_password(self, username: str, password: str) -> None:
         if problem := check_strength(password):
@@ -320,7 +395,11 @@ class AccountRepository:
                                  WHERE a.user_id = u.user_id), '{{}}') AS scope_ids,
                        (SELECT max(a.{c.group})::text FROM app.user_data_access a
                         WHERE a.user_id = u.user_id) AS scope_group,
-                       EXISTS (SELECT 1 FROM app.user_credentials c WHERE c.user_id = u.user_id) AS can_sign_in,
+                       array_remove(ARRAY[
+                           CASE WHEN EXISTS (SELECT 1 FROM app.user_credentials c WHERE c.user_id = u.user_id)
+                                THEN 'password' END,
+                           CASE WHEN EXISTS (SELECT 1 FROM app.user_identities i WHERE i.user_id = u.user_id
+                                             AND i.provider = 'google') THEN 'google' END], NULL) AS sign_in_methods,
                        COALESCE((SELECT array_agg(role) FROM app.user_roles r WHERE r.user_id = u.user_id), '{{}}') AS roles,
                        COALESCE((SELECT array_agg(pr.display_name || ' · ' || pp.display_name ORDER BY pr.username)
                                  FROM app.users w JOIN app.users pr ON pr.user_id = w.profile_of
@@ -341,6 +420,7 @@ class AccountRepository:
             limit = float(r["daily_credit_limit"]) if r["daily_credit_limit"] is not None else s.credits_per_day
             used = float(r["used_usd_today"]) / s.usd_per_credit
             out.append({**{k: v for k, v in r.items() if k not in ("user_id", "used_usd_today", "daily_credit_limit")},
+                        "can_sign_in": bool(r["sign_in_methods"]),
                         "created_at": r["created_at"].isoformat(),
                         "last_login_at": r["last_login_at"].isoformat() if r["last_login_at"] else None,
                         "scope": [items[x] for x in r["scope_ids"] if x in items],

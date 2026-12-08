@@ -105,6 +105,10 @@ class Settings:
     # Sign-in (accounts/). SIGNUP_CODE empty = self sign-up closed (admins can still add users).
     signup_code: str = os.getenv("SIGNUP_CODE", "")
     auth_session_days: int = _int("AUTH_SESSION_DAYS", 7)
+    # Sign in with Google (accounts/google.py): both empty = off. Offered on the local UI and https://<SHARE_HOSTS>.
+    google_client_id: str = os.getenv("GOOGLE_CLIENT_ID", "")
+    google_client_secret: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
+    share_hosts: str = os.getenv("SHARE_HOSTS", "") or os.getenv("SHARE_HOST", "")
 
     # Daily credits (accounts/credits.py): every LLM call is priced from LLM_PRICING and charged to the user.
     # Default 5 credits/day at $0.05 each = $0.25/day. Prices are USD per 1M tokens "input/output".

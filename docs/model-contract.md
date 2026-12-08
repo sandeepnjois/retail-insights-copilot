@@ -144,7 +144,7 @@ The retail pack's reference host (`usecases/retail/model_host/`) serves three mo
 | `instock-scenario` | simulation | An out-of-stock target or change, overall or for one category: conversion, transactions and net sales through a within-store regression of conversion on the out-of-stock rate |
 
 ```bash
-cd BE && uv run python -m model_host.server     # http://127.0.0.1:8201/models  (started by `make up` too)
+make models                                     # http://127.0.0.1:8201/models  (started by `make up` too)
 curl -s http://127.0.0.1:8201/models/labor-scenario
 curl -s -X POST http://127.0.0.1:8201/models/labor-scenario/predict -H 'content-type: application/json' \
      -d '{"inputs": {"labor_change_pct": -10, "days": "weekdays", "store_ids": ["S101"]}}'

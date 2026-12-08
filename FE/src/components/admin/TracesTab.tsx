@@ -1,7 +1,11 @@
+/*
+ * Admin: every chat turn, newest first; selecting one opens its trace.
+ */
+import { useAgentNames } from '../../agents'
 import { useEffect, useState } from 'react'
 import { adminApi } from '../../api'
 import type { AdminFilters, TurnRow } from '../../types'
-import { AGENT_LABEL, fmtDateTime, fmtInt, fmtMs } from './format'
+import { fmtDateTime, fmtInt, fmtMs } from './format'
 import { TurnDrawer } from './TurnDrawer'
 import { personaTone } from '../../usecase'
 
@@ -17,6 +21,7 @@ function StatusCell({ t }: { t: TurnRow }) {
 export function TracesTab({ filters, selected, onSelect }: {
   filters: AdminFilters; selected: string | null; onSelect: (messageId: string | null) => void
 }) {
+  const agentName = useAgentNames()
   const [items, setItems] = useState<TurnRow[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -63,7 +68,7 @@ export function TracesTab({ filters, selected, onSelect }: {
                     {t.conversation_title && <div className="muted small clamp1">in “{t.conversation_title}”</div>}</td>
                   <td>{t.stop_reason === 'cache' ? <span className="agent-tag a-cache" title="Reused from the answer cache: no LLM calls">⚡ answer cache</span>
                     : t.agents.length ? t.agents.map((a) => (
-                    <span key={a} className={`agent-tag a-${a}`}>{AGENT_LABEL[a] ?? a}</span>)) : <span className="muted small">none</span>}</td>
+                    <span key={a} className={`agent-tag a-${a}`}>{agentName(a)}</span>)) : <span className="muted small">none</span>}</td>
                   <td className="num">{fmtMs(t.latency_ms)}</td>
                   <td className="num">{t.input_tokens != null ? fmtInt((t.input_tokens ?? 0) + (t.output_tokens ?? 0)) : '–'}</td>
                   <td className="num">{t.tool_calls}</td>

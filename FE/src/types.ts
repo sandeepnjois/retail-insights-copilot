@@ -1,10 +1,15 @@
+/*
+ * Types for everything the API returns: message content blocks (text, tool calls, citations, charts, files,
+ * diagnoses), conversations, users and settings, admin rows. Mirrors the backend's JSON; keep it in step when an
+ * API response changes.
+ */
 export type TextBlock = { type: 'text'; text: string }
 export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
 export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; is_error?: boolean; content: unknown }
 export type CitationBlock = {
   type: 'citation'
   id?: string
-  kind?: 'sql' | 'kpi' | 'knowledge' | 'doc' | 'doc_sql' | 'model' | 'diagnosis' | 'driver_segments'
+  kind?: 'sql' | 'kpi' | 'kpi_catalog' | 'knowledge' | 'doc' | 'doc_sql' | 'model' | 'diagnosis' | 'driver_segments'
   agent?: string
   title?: string
   cited?: boolean
@@ -14,11 +19,14 @@ export type CitationBlock = {
   row_count?: number
   scope?: string[]
   doc_id?: string                    // a knowledge document section (S#)
-  doc_title?: string
   section?: string | null
   heading_path?: string
+  doc_title?: string                 // the knowledge document's title (shown instead of its id)
   excerpt?: string
   version?: string
+  // the governed KPI catalog, read directly by the copilot (no agent): definitions, formulas and target bands
+  kpis?: { name: string; role?: string; description?: string; formula?: string; unit?: string; direction?: string
+           targets?: string }[]
   // uploaded files: doc = a passage (page / slide / section), doc_sql = a query over spreadsheet tables
   upload_id?: string
   filename?: string
@@ -173,7 +181,11 @@ export interface Whoami {
   username: string; display_name: string; email: string; roles: string[]; has_persona: boolean
   acting: { profile: string; profile_name: string; persona_code: string; persona_name: string } | null
   default_profile?: string | null      // Settings > Start-up: opened after sign-in instead of the picker
+  tour?: TourState                     // the guided-tour prompt, per account
 }
+
+/** The guided-tour prompt: offered on the first few role entries (any role) until the tour is taken. */
+export interface TourState { prompts: number; taken: boolean; offer: boolean }
 
 /** A profile tile: a seeded persona user people can try (in their own private workspace). */
 export interface Profile {
@@ -181,7 +193,10 @@ export interface Profile {
   data_scope_level: string; scope_group: string | null; scope: ScopeItem[]
 }
 
-export interface AuthOptions { signup_open: boolean; credits_per_day: number; usd_per_credit: number }
+export interface AuthOptions {
+  signup_open: boolean; credits_per_day: number; usd_per_credit: number
+  google_origins: string[]          // where "Continue with Google" works (empty = not set up)
+}
 export interface NewAccount { display_name: string; email: string; password: string; timezone: string }
 
 /** A row of the admin Users tab (also feeds the user filter). */
@@ -189,8 +204,8 @@ export interface AccountRow {
   username: string; display_name: string; email: string
   persona_code: string | null; persona_name: string | null; persona_description: string | null
   data_scope_level: string | null; scope_group: string | null; scope_ids: string[]; scope: ScopeItem[]
-  created_via: 'seed' | 'signup' | 'admin' | 'profile'; created_at: string; last_login_at: string | null
-  timezone: string; can_sign_in: boolean; roles: string[]; credits_used_today: number; credits_limit: number
+  created_via: 'seed' | 'signup' | 'admin' | 'profile' | 'google'; created_at: string; last_login_at: string | null
+  timezone: string; can_sign_in: boolean; sign_in_methods: ('password' | 'google')[]; roles: string[]; credits_used_today: number; credits_limit: number
   profiles_used: string[]
   unlimited: boolean
 }
@@ -224,11 +239,12 @@ export interface Step {
   id: string
   parent_id?: string
   agent: string
-  kind: 'delegate' | 'tool_call'
+  kind: 'delegate' | 'tool_call' | 'lookup'   // lookup: the copilot read a catalog directly (no agent)
   label: string
   status: 'running' | 'done' | 'error'
   detail?: string
   tool?: string
+  tool_title?: string
   target?: string
   source_ids?: string[]
   row_count?: number | null
@@ -510,3 +526,55 @@ export interface DriverTreeDetail extends DriverTreeRow {
                  feedback_rating: number | null }[]
 }
 export interface TreeValidation { ok: boolean; problems: string[]; outline: DiagnosisNode[]; tree_key: string | null }
+
+/** A use case this deployment serves (the landing page's use-case picker). */
+export interface UseCase {
+  key: string
+  label: string                     // e.g. the domain, as people name it
+  name: string                      // the assistant's name for it
+  organization: string
+  description: string
+  domain: string
+  data_period: string
+  active: boolean
+}
+
+/** The public home page (GET /api/about): all wording comes from the use-case profile and the persona seed. */
+export interface About {
+  usecase: UseCase
+  headline: string
+  summary: string
+  benefits: { title: string; text: string }[]
+  capabilities: { key: string; name: string; description: string; example: string }[]
+  roles: { name: string; description: string }[]
+  knowledge_name: string
+}
+
+/** The role guide: what the signed-in persona can see, ask and do (GET /api/me/guide). */
+export interface RoleGuide {
+  usecase: UseCase
+  persona: { code: string; name: string; description: string; review_cadence: string; tips: string[] }
+  scope: { label: string; unit: string; items: { id: string; name: string }[] }
+  data_period: string
+  calendar: string
+  data_topics: string
+  knowledge: { name: string; short: string }
+  starter_questions: string[]
+  capabilities: { key: string; name: string; description: string; skills: { name: string; description: string }[];
+                  examples: string[] }[]
+  documents: { id: string; title: string; version?: string; effective_date?: string; owner?: string;
+               applies_to: string[]; related_kpis: string[]; sections: { section: string; title: string }[] }[]
+  tables: { name: string; description: string; scoped: boolean;
+            columns: { name: string; type: string; description: string }[] }[]
+  models: { name: string; kind: string; description: string }[]
+  trees: { name: string; kpis: string[]; description: string }[]
+  out_of_scope: string
+}
+
+export interface GuideDocument {
+  id: string; title: string; version?: string; effective_date?: string; owner?: string
+  sections: { section: string; title?: string; content: string }[]
+}
+
+export interface TablePreview { table: string; columns: string[]; rows: Record<string, unknown>[]; limit: number }
+

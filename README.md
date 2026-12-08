@@ -14,7 +14,7 @@ writing a new pack, not changing code: see [usecases/README.md](usecases/README.
 The reference pack, [usecases/retail/](usecases/retail/), is a synthetic retailer; the examples in this README come
 from it.
 
-> **Status: Phase 1 — working chat system.** React chat UI → FastAPI (SSE) → LangGraph Copilot
+> **Status: Phase 1: working chat system.** React chat UI → FastAPI (SSE) → LangGraph Copilot
 > orchestrator → A2A specialist agents → MCP servers → Postgres (row-level security, pgvector), with
 > Redis for conversation context. See [Chat system](#chat-system). An **admin / governance** screen
 > shows usage and an MLflow trace of every chat turn. See [Governance & agent observability](#governance--agent-observability).
@@ -28,6 +28,9 @@ from it.
 > "if out-of-stocks drop to 3%, what does conversion do?" are answered by predictive models hosted outside the copilot,
 > registered by admins (endpoint, personas, on/off) and run by a Scenario Analyst agent. See
 > [What-if simulation & forecasting](#what-if-simulation--forecasting).
+> **Role guide and tour:** each role can see what it can ask (KPIs with live status, the data it can query with a
+> row preview, the SOPs it can read, example questions per capability, what's out of bounds), and a guided tour shows
+> new users around. See [Role guide, tour and use cases](#role-guide-tour-and-use-cases).
 >
 > **What's next:** driver-based simulation and saved scenarios, KPI driver-tree diagnostics, automated insights,
 > alerts, dashboards, generated reports/decks, memory, a semantic layer, connectors and a cloud-agnostic
@@ -124,6 +127,7 @@ make infra db       # Postgres + Redis + MLflow, then load the pack's tenant dat
 make up             # all backend services + UI  ->  http://localhost:5173   (Ctrl-C stops)
 make set-password U=platform.admin   # seeded users (incl. the admin) need a password to sign in
 make share          # public link for others to try it (Cloudflare tunnel, in tmux); make share-stop
+make share-setup    # once, for a fixed link: SHARE_HOST=app.example.com in .env (a domain on Cloudflare)
 make status         # containers, service ports, API health
 make stop           # stop app processes        (make infra-down stops the containers)
 make chat Q="Which stores need my attention?" USER_=laura.mitchell   # ask from the terminal (defaults: the pack's dev.user)
@@ -163,15 +167,15 @@ uv run python scripts/load_tenant_data.py     # (re)create tenant schema + SOP K
 uv run python scripts/load_app_data.py --demo # migrate app schema + seed + demo chats + verify
 docker exec -it ric-postgres psql -U copilot_admin -d retail_copilot   # explore: \dt+ tenant.*  \dt+ app.*
 ```
-**Schema docs** live in [docs/db/](docs/db/) and are generated from the live database:
-- **[docs/db/index.html](docs/db/index.html): interactive ERD explorer.** Both schemas in one
+**Schema docs** live in the pack, [usecases/retail/docs/db/](usecases/retail/docs/db/), and are generated from the live database (`make docs-db`):
+- **[usecases/retail/docs/db/index.html](usecases/retail/docs/db/index.html): interactive ERD explorer.** Both schemas in one
   self-contained, offline page. Pan and zoom, drag tables, click a table to highlight its
   relationships and see its columns, comments, indexes and constraints, focus on a table's
   neighbours, search across tables, columns and comments, and switch between all columns, keys only
   and names only. Deep links work, e.g. `index.html#app.users`.
   - In VS Code: run the task **DB: serve schema explorer**, then **Simple Browser: Show** with
     `http://127.0.0.1:8765`. You can also open the file in any browser.
-- **[docs/db/tenant](docs/db/tenant/README.md) and [docs/db/app](docs/db/app/README.md):**
+- **[usecases/retail/docs/db/tenant](usecases/retail/docs/db/tenant/README.md) and [usecases/retail/docs/db/app](usecases/retail/docs/db/app/README.md):**
   Markdown reference pages with SVG diagrams, produced by [tbls](https://github.com/k1LoW/tbls).
 
 Descriptions come from the `COMMENT ON` statements in the DDL. The app schema's soft references
@@ -266,13 +270,29 @@ background on the server (closing the browser doesn't stop it), so Stop is an ex
   Redis flag that the turn checks twice a second. Once the answer is saved (title and suggestions may still be
   running) there is nothing left to stop, and the endpoint answers 409. `make chat` stops on Ctrl-C.
 
+**Queue and steer.** While an answer is being written, the empty message box alternates between "press Esc to stop"
+and "press Enter to queue". A question typed then is **queued** and sent automatically when the answer is done (or
+stopped); each queued question can be removed, or used to **steer the answer** being written instead
+(`POST /api/conversations/{id}/steer`). The orchestrator takes the note before its next step, so the answer follows
+it ("only last week", "also give the SKU-days"); the note is shown above the answer ("You added: ...") and saved
+with it. A note that arrives after the answer is written is sent as the next question instead.
+
+**Answer presentation.** The answer's opening line is highlighted by outcome: blue by default, light red when what
+it reports is red against its target, green when all of it is green (from the status of the cited results). Each
+question shows the person's avatar, the same badge as in the sidebar. KPIs are named by name (internal KPI codes are
+not shown), formulas are shown as expressions, and knowledge documents are referred to by their title: clicking a
+reference, or "View full document" on a cited passage in Sources, opens the whole document in a panel on the right
+with the cited section highlighted. A new chat (button or Cmd+Shift+O / Ctrl+Shift+O) puts the cursor in the box.
+
 **No fixed workflow.** Every agent is the same small LangGraph loop (`agent ⇄ tools`). The LLM picks
 the tools, the order and when to stop. The orchestrator's tools are the two A2A agents, discovered from
-their Agent Cards (`/.well-known/agent-card.json`). The specialists' tools are MCP tools:
+their Agent Cards (`/.well-known/agent-card.json`), plus `lookup_kpis`, which reads the user's governed KPI catalog
+(definitions, formulas, target bands) straight from the app database, so "what KPIs am I measured on" and "how is X
+calculated" are answered in one quick step without an agent. The specialists' tools are MCP tools:
 
 | MCP server | Tools |
 |---|---|
-| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi`, `run_kpi_by_period` (governed SQL from `app.kpi_definitions`), `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
+| `tenant-data` | `get_data_catalog`, `list_kpis`, `run_kpi` (governed SQL from `app.kpi_definitions`, per scope unit plus the roll-up across the user's data access, with status, the target bands behind it and the components the value is computed from; the range as dates or as periods by number), `run_kpi_by_period`, `run_sql` (agent-written SELECT), `search_verified_queries`, `run_verified_query` (approved known-good SQL, typed parameters) |
 | `knowledge` | `list_documents`, `search_knowledge` (pgvector cosine + full-text, RRF fused), `get_section` |
 | `user-docs` | `list_documents`, `search_documents` (hybrid, like SOPs), `read_document` (page / slide range), `query_tables` (DuckDB SQL over spreadsheet sheets) |
 | `models` | `list_models` (the persona's enabled models and their inputs), `describe_model` (model card), `run_model` (inputs checked against the model's schema and the user's stores, then the endpoint is called) |
@@ -421,11 +441,22 @@ label, provider group, price), grouped by provider. Each answer shows the model 
 
 ## Sign-in and daily credits
 
+**Home page.** A shared link opens on a public home page (`GET /api/about`, no sign-in): what the copilot is, how
+it helps, how it works, what people can ask and who it's for, then Sign in / Create account. Its wording comes from
+the use-case profile (`home:` in [data/usecase.yaml](data/usecase.yaml): headline, summary, benefits, one line per
+capability), the Agent Cards (example questions) and the persona seed (roles); a profile without `home:` still gets a
+working page. Signed-in people reach it from the role tiles with "About". A chat link (`#/c/...`) skips it.
+
 **Accounts.** People sign in with email and password. The browser holds only an opaque HttpOnly cookie, and
 the server stores its SHA-256 (`app.auth_sessions`, 7-day sliding expiry). Passwords are scrypt hashes
 (`app.user_credentials`). Ten wrong passwords in a row lock the account for 15 minutes.
 - **Self sign-up** needs the invite code in `SIGNUP_CODE` (empty = closed) and asks only for name, email
   and password.
+- **Sign in with Google** (optional: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`). OpenID Connect code flow with
+  PKCE ([accounts/google.py](BE/src/insights_copilot/accounts/google.py)). A Google identity links to the
+  account with the same verified email; a new person enters the invite code once, then continues with Google, and
+  gets an account without a password (`app.user_identities`, migration 018). Offered on `http://localhost:5173` and
+  `https://<SHARE_HOST>`; each needs `<origin>/api/auth/google/callback` among the OAuth client's redirect URIs.
 - **Roles to try.** After signing in, people pick a tile: one per seeded persona user (Daniel, Store
   Manager S101; Priya, Store Manager S103; Laura, District Manager D10). They can switch at any time.
   - Picking a role the first time creates that person's **workspace** for it: an `app.users` row named
@@ -458,6 +489,36 @@ cost the gateway reports for each image (`IMAGE_PRICE_USD` when it reports none)
   of a cent). Platform admins aren't metered.
 - The sidebar shows what's left and when it refills, updated after every answer (`credits` SSE event,
   `GET /api/me/credits`).
+
+## Role guide, tour and use cases
+
+Made for people trying the copilot for the first time (peers, analysts giving feedback), and generic: every word
+comes from the use-case profile, the persona seed, the Agent Cards and the registries, not from the UI code.
+
+- **Use case** (role tiles page): a picker of the use cases the deployment serves (`GET /api/usecases`; today the one
+  profile loaded from `USECASE_FILE`, named by its `usecase: {key, label}` block), with the organisation and data
+  period. The page lists more as more profiles are served.
+- **About your role** (the ⓘ button in the sidebar; `GET /api/me/guide`): tabs for
+  - *Overview*: the role, its data access, data period, topics, review rhythm, starter questions, tips, and what is
+    outside what it can ask;
+  - *What you can ask*: one card per capability the role is offered (the same rule as the orchestrator: forecasts only
+    with a granted model, why-questions only with a granted driver tree), with the granted models and trees, and
+    example questions. Clicking one opens a new chat with it in the composer;
+  - *KPIs*: definition, formula, target bands per store and the current value with its status;
+  - *Data*: the tables the copilot queries, their columns, and a preview of the rows the person may see
+    (`GET /api/me/guide/data/{table}`, through the tenant-data MCP server, so row-level security applies);
+  - *SOPs*: the documents the role can read, opened in full (`GET /api/me/guide/sops/{id}`, through the SOP MCP server,
+    so the documents' readable-by lists apply).
+- **Guide** (bottom of the sidebar, roles only, not the admin screens): a guided tour that spotlights the composer,
+  suggestions, KPI cards, attachments, voice, what an answer contains, the role guide, chats, files, settings and
+  switching roles. Steps only appear for what is on screen and offered to the role. It never starts by itself: on
+  a person's first 3 role entries (any role, counted per account so it follows them across browsers; a refresh is not
+  a new entry) the button pulses and a bubble offers it, and once they take the tour it isn't offered again
+  (`TOUR_PROMPTS`, `POST /api/auth/tour`, migration 019). The Guide button always starts it.
+
+Example questions and tips per persona live in the profile (`guide.personas.<persona>.examples.<agent key>` and
+`tips`); a capability without examples there shows its Agent Card's skill examples. `tests/test_guide.py` checks the
+profile's guide block against the capabilities the code knows.
 
 ## Settings and personalisation
 
@@ -876,6 +937,9 @@ one are faster, cheaper and consistent, and say so with a **✓ verified** badge
   and they are listed in its prompt. It runs a match with `run_verified_query`, setting parameters from the request
   ("September" → weeks 31-35). Values are checked against their types and inserted as typed SQL literals (never
   pasted as text), then the SQL goes through the same guard, read-only role and row-level security as `run_sql`.
+  Governed KPIs come first: when the request names a KPI from the catalog (its name, or the acronym in its name),
+  the same step tells the analyst to answer it with `run_kpi`, and a verified query is used only when it answers
+  the same measure at the same grain (a breakdown by category doesn't answer a request for the overall figure).
 - **Badge.** The result cites like any data source (`[D1]`), with **✓ verified** in the sources panel and the query
   name on its SQL.
 - **Measured.** Every use is a `run_verified_query` row in `app.tool_calls` (query id, parameters, exact SQL, store

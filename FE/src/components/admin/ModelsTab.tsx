@@ -1,3 +1,7 @@
+/*
+ * Admin: the predictive model registry. Register a model by its endpoint, read its card and inputs, grant it to
+ * personas, switch it on or off, health-check and test-run it.
+ */
 import { useCallback, useEffect, useState } from 'react'
 import { adminApi, ApiError } from '../../api'
 import type {
@@ -6,6 +10,7 @@ import type {
 import { DataTable } from '../DataTable'
 import { CloseIcon } from '../Icons'
 import { fmtDateTime, fmtInt, fmtMs } from './format'
+import { plural } from '../../text'
 import { useEscape } from './hooks'
 import { uc, w } from '../../usecase'
 
@@ -323,7 +328,7 @@ function ModelDrawer({ modelId, list, onClose, onChanged, onOpenTurn }: {
                   </div>
                   {result && (
                     <div className="model-result">
-                      <p className="small"><strong>{result.title || 'Result'}</strong> <span className="muted">· v{result.version} · {fmtMs(result.duration_ms)} · {result.rows.length} rows</span></p>
+                      <p className="small"><strong>{result.title || 'Result'}</strong> <span className="muted">· v{result.version} · {fmtMs(result.duration_ms)} · {plural(result.rows.length, 'row')}</span></p>
                       {result.warnings.length > 0 && <ul className="model-warn">{result.warnings.map((w) => <li key={w}>⚠ {w}</li>)}</ul>}
                       <DataTable columns={result.columns} rows={result.rows} />
                       {result.assumptions.length > 0 && <ul className="model-notes">{result.assumptions.map((a) => <li key={a}>{a}</li>)}</ul>}

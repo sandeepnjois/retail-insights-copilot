@@ -52,12 +52,22 @@ def schema_brief(catalog: dict) -> str:
 def verified_brief(data: dict) -> str:
     """Verified queries that may answer the request, for the system prompt (empty when none match)."""
     matches = data.get("matches") or []
+    named = data.get("kpis_named") or []
+    lines = []
+    if named:
+        lines += ["## Governed KPIs this request names",
+                  "Answer their headline value with run_kpi (the governed definition, with status, target bands and "
+                  "components) for exactly the scope and period asked; add breakdowns only if asked."]
+        lines += [f"- {k['code']} {k['name']}" for k in named]
     if not matches:
-        return ""
-    lines = ["## Verified queries that may answer this request",
-             "Known-good SQL approved by the organisation. If one answers the request, possibly with other "
-             "parameter values, run it with run_verified_query instead of writing SQL. Write SQL only for what "
-             "none of them answers."]
+        return "\n".join(lines)
+    lines += ["## Verified queries that may answer this request",
+             "Known-good SQL approved by the organisation, found by similarity, so check each one answers exactly "
+             "what is asked: the same measure at the same grain (a breakdown by some dimension does not answer a "
+             "request for the overall figure, and vice versa). A governed KPI the request names is answered with "
+             "run_kpi, not with a verified query. If one answers the request, possibly with other parameter "
+             "values, run it with run_verified_query instead of writing SQL. Write SQL only for what none of "
+             "them answers."]
     for m in matches:
         lines.append(f"- query_id {m['query_id']}: {m['name']} (match {m['similarity']:.2f}). {m['description']}\n"
                      f"    parameters: {m['parameters']}\n    answers questions like: \"{m['answers_questions_like']}\"")

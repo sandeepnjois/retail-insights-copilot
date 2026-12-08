@@ -1,3 +1,6 @@
+/*
+ * Today's credit balance for the sidebar: what is left, a bar, and when the daily allowance refills.
+ */
 import type { Credits } from '../types'
 
 const fmt = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1))

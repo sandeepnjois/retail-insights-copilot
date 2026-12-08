@@ -18,3 +18,7 @@ wheels/
 # Local eval run outputs (also logged to MLflow)
 eval/runs/
 .share-tunnel.log
+
+# Generated docs site (make docs) and AutoAPI scratch files
+docs/_build/
+docs/reference/api/

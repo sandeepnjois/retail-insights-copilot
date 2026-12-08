@@ -21,19 +21,22 @@ Run:  uv run python -m insights_copilot.agents.diagnostic_analyst      (http://1
 
 from insights_copilot.agents.specialist import Specialist, serve
 from insights_copilot.config import settings
+from insights_copilot.usecase import usecase
 
 
-def _weeks(a: dict) -> str:
-    f, t = a.get("focus_first_week"), a.get("focus_last_week")
-    return "" if f is None else f" (week {f})" if f == t else f" (weeks {f}-{t})"
+def _periods(a: dict) -> str:
+    f, t = a.get("focus_first"), a.get("focus_last")
+    p = usecase().period
+    return "" if f is None else f" ({p.name} {f})" if f == t else f" ({p.names} {f}-{t})"
 
 
 LABELS = {
     "list_driver_trees": lambda a: "Reading the driver trees",
-    "diagnose": lambda a: f"Walking the {str(a.get('tree_key', '')).replace('_', ' ')} driver tree{_weeks(a)}",
+    "diagnose": lambda a: f"Walking the {str(a.get('tree_key', '')).replace('_', ' ')} driver tree{_periods(a)}",
     "drill_driver": lambda a: f"Breaking {str(a.get('node_id', 'a driver')).replace('_', ' ')} down by "
                               f"{str(a.get('dimension', '')).replace('_', ' ')}",
-    "driver_trend": lambda a: f"Weekly trend of {str(a.get('node_id', 'a driver')).replace('_', ' ')}",
+    "driver_trend": lambda a: f"Trend of {str(a.get('node_id', 'a driver')).replace('_', ' ')} by "
+                              f"{usecase().period.name}",
 }
 
 

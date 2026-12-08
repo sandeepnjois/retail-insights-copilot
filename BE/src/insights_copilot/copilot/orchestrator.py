@@ -13,6 +13,16 @@ No fixed workflow: the model decides whether to call one agent, both, or none, a
 for more. Citations are collected from what the agents actually returned (not from the model's
 memory) and attached to the answer.
 
+KPI definitions: `lookup_kpis` reads the user's governed KPI catalog (names, meanings, formulas, target bands)
+directly from the app database, without a specialist agent, so "what am I measured on" and "how is X calculated"
+are answered in one quick step. The result is one citable source (`kind: kpi_catalog`).
+
+Steering: while a turn runs the user can send a note that should change it ("only the top three", "per period"). The
+chat service puts it in the `steer` inbox; before each LLM call the copilot node takes what is there and adds it to
+the conversation, so the next step (a delegation or the answer) follows it. A note that arrives while the final
+answer is being written sends the model round once more (the text so far is reset). Each note taken is announced
+with `steer.applied`, and the notes are returned in `TurnResult.steering`.
+
 Follow-ups: earlier answers in the window keep their sources (rows, knowledge / file excerpts; see
 chat/context_cache.py). They are renumbered as this turn's first ids (D1.., S1..), listed in the
 `orchestrator_prior_data` prompt section and stay citable, so a question that the data already returned
@@ -50,14 +60,15 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import StructuredTool
 from langgraph.errors import GraphRecursionError
-from langgraph.graph import START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
 from pydantic import BaseModel, Field
 
 from insights_copilot import observability as obs
 from insights_copilot.accounts.preferences import with_focus
 from insights_copilot.agents.citations import citation_key, describe
 from insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
+from insights_copilot.kpis import kpis_named
 from insights_copilot.llm import active_model, chat_model
 from insights_copilot.prompts.registry import registry
 from insights_copilot.prompts.session import prompt_vars
@@ -93,6 +104,12 @@ class OutputInput(BaseModel):
                                                                           "['docx', 'pdf']. Empty = let the agent decide.")
 
 
+class KpiLookupInput(BaseModel):
+    """Arguments of `lookup_kpis`: which of the user's KPIs to read (none = all)."""
+    kpis: list[str] = Field(default_factory=list, description="KPI names to look up, in the user's words (e.g. "
+                                                              "['conversion rate']). Empty = all of the user's KPIs.")
+
+
 class VizInput(BaseModel):
     request: str = Field(description=usecase().describe(
         "What the chart should show and why, e.g. {example:chart_request}."))
@@ -113,6 +130,7 @@ class TurnResult:
     prompts: list[dict] = field(default_factory=list)   # registry prompt versions used, by every agent
     files: list[dict] = field(default_factory=list)     # files the Report Builder created (app.generated_files rows)
     extra_cost_usd: float = 0.0                          # priced per call, not per token (generated images)
+    steering: list[str] = field(default_factory=list)   # notes the user sent while the turn ran, in the order taken
 
 
 class TurnCancelled(Exception):
@@ -297,7 +315,10 @@ def describe_prior(prior: list[dict]) -> str:
         body = ""
         res = c.get("result") or {}
         rows = res.get("rows") or []
-        if rows:
+        if c.get("kind") == "kpi_catalog":
+            body = "\n".join(f"- {k.get('name')}: {k.get('description')} Formula: `{k.get('formula')}`. Target: "
+                             f"{k.get('targets')}." for k in c.get("kpis") or [])
+        elif rows:
             body = _csv_lines(res.get("columns", []), rows[:PRIOR_ROWS])
             if len(rows) > PRIOR_ROWS or res.get("truncated"):
                 body += (f"\n(only the first {min(len(rows), PRIOR_ROWS)} of {len(rows)}"
@@ -337,27 +358,88 @@ def tree_list(trees: list[dict]) -> str:
                      + f": {first_sentence(t.get('description') or '')}" for t in trees)
 
 
+def with_user_message(request: str, question: str) -> str:
+    """What a specialist receives: the orchestrator's self-contained request, plus the user's own words this turn.
+    A paraphrase can lose what the user actually asked for (the items, not just their count; the unit they used),
+    so the agent sees both: the request for scope and period, the message for intent and wording."""
+    q = " ".join((question or "").split())
+    if not q or q.lower() in " ".join(request.split()).lower():
+        return request
+    return f"{request}\n\nThe user's message this turn (for intent and wording; answer the request above): \"{q[:1000]}\""
+
+
 def first_sentence(text: str) -> str:
     text = " ".join(text.split())
     i = text.find(". ")
     return text if i < 0 else text[:i + 1]
 
 
+def steer_message(notes: list[str]) -> str:
+    """How notes the user sent during a turn reach the model: a change to the request it is working on."""
+    said = " ".join(f'"{" ".join(n.split())}"' for n in notes)
+    return (f"While you were working on this request, the user added: {said}\nThis changes or narrows the request "
+            "above (it is not a new question). Follow it from here: adjust the work still to do and your answer.")
+
+
+def _num(v, unit: str) -> str:
+    """A target value as people read it, in the KPI's unit."""
+    s = f"{float(v):,g}"
+    return f"{s}%" if unit == "percent" else f"${s}" if unit == "usd" else f"{s} bps" if unit == "bps" else s
+
+
+def target_bands(k: dict) -> str:
+    """'green at or above 100%, red below 95%, amber in between' (per unit of the scope when the targets differ)."""
+    hi = k.get("direction") == "higher_is_better"
+    unit = k.get("unit") or ""
+
+    def band(t: dict) -> str:
+        return (f"green at or {'above' if hi else 'below'} {_num(t['green'], unit)}, red "
+                f"{'below' if hi else 'above'} {_num(t['red'], unit)}, amber in between")
+    targets = k.get("targets") or []
+    if not targets:
+        return "no target set"
+    if len(targets) == 1 and targets[0].get("scope_id") is None:
+        return band(targets[0])
+    return "; ".join(f"{t.get('scope_id')}: {band(t)}" for t in targets)
+
+
+def kpi_catalog_source(kpis: list[dict], wanted: list[str]) -> tuple[list[dict], str]:
+    """The KPIs a lookup asked for (all of the user's when `wanted` names none of them) and their definitions as
+    text, without the internal KPI codes: names, meanings, formulas, direction and target bands."""
+    chosen = kpis
+    if wanted:
+        named = kpis_named(" ; ".join(wanted), [{"code": k["kpi_code"], "name": k["kpi_name"], "kpi": k} for k in kpis])
+        chosen = [n["kpi"] for n in named] or kpis
+    lines = []
+    for k in chosen:
+        role = "measured on" if k.get("kpi_role") == "primary" else "driver KPI"
+        better = "higher is better" if k.get("direction") == "higher_is_better" else "lower is better"
+        desc = " ".join(str(k.get("description") or "").split())
+        lines.append(f"- {k['kpi_name']} ({role}): {desc} Formula: `{' '.join(str(k.get('formula') or '').split())}`. "
+                     f"Unit: {k.get('unit')}; {better}. Target: {target_bands(k)}.")
+    return chosen, "\n".join(lines)
+
+
 class Copilot:
     def __init__(self, directory: AgentDirectory, redis=None, models: ModelLookup | None = None,
-                 trees: ModelLookup | None = None):
+                 trees: ModelLookup | None = None, kpis: ModelLookup | None = None):
         self.directory = directory
         self.redis = redis            # stages this turn's sources for the Report Builder (they aren't saved yet)
         # (user_id, persona) -> enabled models granted to the persona; the Scenario Analyst is offered only if any
         self.models = models
         # (user_id, persona) -> enabled driver trees granted to the persona; the Diagnostic Analyst only if any
         self.trees = trees
+        # (user_id, persona) -> the user's governed KPI definitions with targets (the `lookup_kpis` tool)
+        self.kpis = kpis
 
     async def run(self, *, session: dict, history: list[dict], question: str, user: dict,
                   conversation_id: str, message_id: str, emit: Emit,
-                  documents: list[dict] | None = None) -> TurnResult:
-        """`session` is the user's session context (prompts/session.py): the prompt variables for every agent."""
+                  documents: list[dict] | None = None, steer: list[str] | None = None) -> TurnResult:
+        """`session` is the user's session context (prompts/session.py): the prompt variables for every agent.
+        `steer`: the inbox of notes the user sends while the turn runs (the chat service appends to it)."""
         documents = documents or []
+        steer = steer if steer is not None else []
+        steered: list[str] = []
         citations: list[dict] = []
         counters = {p: 1 for p in CITE_PREFIXES}
         history, prior = carry_over(history, counters)      # earlier answers' sources: D1.. / S1.. of this turn
@@ -398,10 +480,11 @@ class Copilot:
                     counters[p] = start + 100
                 t0 = time.perf_counter()
                 interrupted: list[dict] = []
+                sent = with_user_message(request, question)
                 try:
-                    with obs.span(agent.tool_name, "TOOL", inputs={"request": request},
+                    with obs.span(agent.tool_name, "TOOL", inputs={"request": sent},
                                   attributes={"a2a.agent": agent.card.name, "a2a.citation_start": start}) as sp:
-                        reply = await asyncio.wait_for(agent.ask(request, {
+                        reply = await asyncio.wait_for(agent.ask(sent, {
                             "user": user, "conversation_id": conversation_id, "message_id": message_id,
                             "citation_start": start, "today": today,
                             "prompt_vars": prompt_vars(session, agent.key, today=today), "llm_model": active_model(),
@@ -461,7 +544,9 @@ class Copilot:
                 note = (f"\n\nNOTE: the results you cite among {', '.join(carded)} are shown to the user as data cards "
                         f"under your answer (at most {MAX_DATA_CARDS}, in the order you cite them; the rest stay in the "
                         "sources list). Do not list those rows or repeat their values in your text; summarise the "
-                        "insight. Cite the results that carry the answer, not every result you received."
+                        "insight. Exception: when the user asked which items, to list them or how many there are "
+                        "(at most 10), or which is highest / lowest, name the items with their values as your rules "
+                        "say. Cite the results that carry the answer, not every result you received."
                         if carded else "")
                 estimates = [c["id"] for c in found if c.get("kind") == "model"]
                 if estimates:
@@ -630,6 +715,58 @@ class Copilot:
                     "download cards under your answer. Reply in one or two sentences about what was created; don't "
                     "paste contents, links or ids.")
 
+        catalog_ids: dict[str, str] = {}      # one source per distinct lookup in this turn
+
+        async def lookup_kpis(kpis: list[str] | None = None) -> str:
+            """The user's governed KPI definitions, read directly (no specialist agent)."""
+            step = f"copilot-{uuid.uuid4().hex[:8]}"
+            wanted = [k for k in (kpis or []) if k and k.strip()]
+            await emit("agent.step", {"id": step, "agent": "copilot", "kind": "lookup", "status": "running",
+                                      "target": "kpi_catalog", "label": "Looking up your KPI definitions",
+                                      "detail": ", ".join(wanted) if wanted else ""})
+            t0 = time.perf_counter()
+            try:
+                with obs.span("lookup_kpis", "TOOL", inputs={"kpis": wanted}) as sp:
+                    defs = await self.kpis(user["user_id"], user["persona"])
+                    chosen, text = kpi_catalog_source(defs, wanted)
+                    sp.set_outputs({"kpis": [k["kpi_name"] for k in chosen]})
+            except Exception as e:  # noqa: BLE001 - the Data Analyst can still answer from the catalog
+                log.exception("KPI catalog lookup failed")
+                tool_calls.append({"tool_use_id": step, "tool_name": "lookup_kpis", "agent_name": "copilot",
+                                   "input": {"kpis": wanted}, "status": "error", "error_message": str(e)[:1000],
+                                   "duration_ms": int((time.perf_counter() - t0) * 1000)})
+                await emit("agent.step", {"id": step, "agent": "copilot", "kind": "lookup", "status": "error",
+                                          "target": "kpi_catalog", "label": "KPI catalog unavailable"})
+                return "The KPI catalog is unavailable right now. Ask the Data Analyst for the KPI definitions."
+            if not chosen:
+                text = "(no KPIs are assigned to this user)"
+            key = ",".join(k["kpi_code"] for k in chosen)
+            async with lock:
+                cid = catalog_ids.get(key)
+                if cid is None:
+                    cid = f"D{counters['D']}"
+                    counters["D"] += 1
+                    catalog_ids[key] = cid
+                    one = chosen[0]["kpi_name"] if len(chosen) == 1 else None
+                    citations.append({
+                        "id": cid, "kind": "kpi_catalog", "key": key,
+                        "title": f"{one}: definition and targets" if one else "Your KPI definitions and targets",
+                        "kpis": [{"name": k["kpi_name"], "role": k.get("kpi_role"),
+                                  "description": " ".join(str(k.get("description") or "").split()),
+                                  "formula": k.get("formula"), "unit": k.get("unit"), "direction": k.get("direction"),
+                                  "targets": target_bands(k)} for k in chosen],
+                        "excerpt": "; ".join(f"{k['kpi_name']}: {k.get('formula')}" for k in chosen)})
+            ms = int((time.perf_counter() - t0) * 1000)
+            tool_calls.append({"tool_use_id": step, "tool_name": "lookup_kpis", "agent_name": "copilot",
+                               "input": {"kpis": wanted}, "status": "success", "duration_ms": ms,
+                               "output": {"kpis": [k["kpi_name"] for k in chosen], "sources": [cid]}})
+            await emit("agent.step", {"id": step, "agent": "copilot", "kind": "lookup", "status": "done",
+                                      "target": "kpi_catalog", "label": "KPI definitions found",
+                                      "source_ids": [cid], "duration_ms": ms})
+            return (f"Governed KPI catalog (cite it as [{cid}]):\n{text}\n\nNOTE: KPI codes are internal ids, never "
+                    "show them to the user: name each KPI by its name. When you give a formula, write it exactly as "
+                    "above inside backticks (`...`), then say in plain words what it counts.")
+
         # The document agent is only offered when the chat has files, so the model never calls it in vain.
         # The Scenario Analyst only when the user's persona has an enabled model (admin's model registry).
         tools = [make_tool(a) for a in agents
@@ -646,6 +783,15 @@ class Copilot:
                 description="Chart data already returned earlier in this conversation (the ids listed under "
                             "'Already in this conversation'), without querying it again. Use it when the user "
                             "asks to see, plot or visualise that data."))
+        has_agents = bool(tools)
+        if self.kpis:
+            tools.append(StructuredTool.from_function(
+                coroutine=lookup_kpis, name="lookup_kpis", args_schema=KpiLookupInput,
+                description="Look up the user's governed KPI catalog directly (no agent, instant): which KPIs they "
+                            "are measured on, what each means, its formula, whether higher or lower is better, and "
+                            "every target band. Use it for 'what KPIs am I measured on', 'how is <KPI> calculated "
+                            "/ defined' and a KPI's target. It holds no actual values: ask the Data Analyst for "
+                            "results."))
         model = chat_model(streaming=True)
         bound = model.bind_tools(tools) if tools else model
         variables = prompt_vars(session, "orchestrator", today=today)
@@ -676,7 +822,7 @@ class Copilot:
             system += "\n\n" + earlier.render({**variables, "prior_sources": describe_prior(prior),
                                                 "chart_tool_note": note})
             own_prompts.append(earlier.ref)
-        if not tools:
+        if not has_agents:
             system += "\nNOTE: no specialist agents are reachable right now; say you can't access data."
         if documents and not any(a.key == "document_analyst" for a in agents):
             system += "\nNOTE: the Document Analyst is unreachable right now; say you can't read the files this turn."
@@ -684,13 +830,32 @@ class Copilot:
         prompts.extend(own_prompts)
 
         async def copilot(state: MessagesState):
-            return {"messages": [await obs.ainvoke_llm(bound, state["messages"], "Copilot", tools)]}
+            notes: list[str] = []
+            while steer:                      # notes the user sent while the turn ran: follow them from this step on
+                notes.append(steer.pop(0))
+            added: list[BaseMessage] = []
+            if notes:
+                last = state["messages"][-1]
+                if isinstance(last, AIMessage) and not last.tool_calls:   # the answer was being written: start over
+                    await emit("answer.reset", {})
+                steered.extend(notes)
+                obs.annotate({"steered": len(steered)})
+                await emit("steer.applied", {"texts": notes})
+                added = [HumanMessage(steer_message(notes))]
+            reply = await obs.ainvoke_llm(bound, [*state["messages"], *added], "Copilot", tools)
+            return {"messages": [*added, reply]}
+
+        def route(state: MessagesState) -> str:
+            last = state["messages"][-1]
+            if isinstance(last, AIMessage) and last.tool_calls:
+                return "tools"
+            return "copilot" if steer else END      # a note arrived while the answer was written: once more
 
         g = StateGraph(MessagesState)
         g.add_node("copilot", copilot)
         g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
         g.add_edge(START, "copilot")
-        g.add_conditional_edges("copilot", tools_condition)
+        g.add_conditional_edges("copilot", route, ["tools", "copilot", END])
         g.add_edge("tools", "copilot")
         graph = g.compile()
 
@@ -782,7 +947,7 @@ class Copilot:
                 await self.redis.delete(STAGE_KEY.format(message_id=message_id))
             return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
                               usage=usage, charts=charts, stop_reason=stop_reason, model=active_model(), prompts=prompts,
-                              files=files, extra_cost_usd=round(extra_cost["usd"], 6))
+                              files=files, extra_cost_usd=round(extra_cost["usd"], 6), steering=steered)
         except asyncio.CancelledError:
             # The user pressed Stop: stop the charts still being designed and hand back what was done so far.
             for j in viz_jobs:
@@ -791,7 +956,7 @@ class Copilot:
             raise TurnCancelled(TurnResult(
                 answer="", blocks=blocks, citations=[*citations, *prior], tool_calls=tool_calls, usage=usage,
                 charts=charts, stop_reason="cancelled", model=active_model(), prompts=prompts, files=files,
-                extra_cost_usd=round(extra_cost["usd"], 6))) from None
+                extra_cost_usd=round(extra_cost["usd"], 6), steering=steered)) from None
 
     async def _wrap_up(self, model, msgs, blocks, emit, variables: dict, prompts: list[dict]) -> AIMessage:
         """Guarantee an answer: summarise whatever the agents returned, without further tool use."""

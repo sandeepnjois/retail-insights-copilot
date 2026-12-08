@@ -12,7 +12,6 @@ export interface UseCaseUI {
   composer_placeholder?: string
   disclaimer?: string
   welcome?: string                    // `{scope}` = the user's data scope
-  picker_note?: string
   signup_note?: string
   acronyms?: string[]
   theme?: { accent?: string; accent_dark?: string }

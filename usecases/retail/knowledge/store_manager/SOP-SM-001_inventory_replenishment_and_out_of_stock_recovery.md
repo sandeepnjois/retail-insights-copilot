@@ -11,7 +11,7 @@ related_docs: [SOP-SM-002, SOP-DM-002]
 classification: Internal - Store Operations
 ---
 
-# SOP-SM-001 — Inventory Replenishment & Out-of-Stock Recovery
+# SOP-SM-001: Inventory Replenishment & Out-of-Stock Recovery
 
 ## 1. Purpose
 A customer who cannot find the product leaves without buying, and we lose that sale. Out-of-stocks
@@ -38,9 +38,9 @@ seasonal SKUs until they are formally exited through a clearance event.
 | KPI | Green | Amber | Red |
 |---|---|---|---|
 | Out-of-Stock Rate (store, weekly) | **≤ 4.0%** | 4.1% – 6.0% | **> 6.0%** |
-| OOS Rate — any single category (weekly) | ≤ 8.0% | 8.1% – 15.0% | > 15.0% |
-| Weeks of Supply — core SKUs | 3.0 – 4.0 | 2.0 – 2.9 or 4.1 – 6.0 | < 2.0 or > 6.0 |
-| Weeks of Supply — high-theft-tier SKUs | 2.5 – 3.5 | — | > 4.0 (shrink exposure) |
+| OOS Rate: any single category (weekly) | ≤ 8.0% | 8.1% – 15.0% | > 15.0% |
+| Weeks of Supply: core SKUs | 3.0 – 4.0 | 2.0 – 2.9 or 4.1 – 6.0 | < 2.0 or > 6.0 |
+| Weeks of Supply: high-theft-tier SKUs | 2.5 – 3.5 | - | > 4.0 (shrink exposure) |
 
 **Minimum presentation quantities:** Footwear: 1 pair per size in run on the wall + 2 in backstock
 for sizes 8–11 (M) and 6–9 (W). Outerwear: 2 per size S–XL on floor. Accessories / consumables:
@@ -48,19 +48,19 @@ pegs and shelves must be filled to at least 50% capacity at store open.
 
 ## 5. Procedure
 
-### 5.1 Daily — Open (before 10:00)
+### 5.1 Daily: Open (before 10:00)
 1. The Inventory Specialist pulls the **Low Stock / Zero On-Hand** report from the handheld.
 2. Fill every floor gap that has backroom stock **before the store opens**. Priority order:
    Footwear → Outerwear → top-50 SKUs → everything else.
 3. Any zero on-hand SKU whose last receipt was within 14 days → mark as **suspected phantom** and
    cycle-count it the same day.
 
-### 5.2 Daily — Gap scans
+### 5.2 Daily: Gap scans
 - **13:00** and **17:00** on weekdays, plus **11:00 / 14:00 / 17:00** on Saturday and Sunday.
 - A gap that is found must be filled within **60 minutes**, or logged as true OOS with a reason code
   (`NO-STOCK`, `IN-TRANSIT`, `DAMAGED`, `LOCATION-ERROR`).
 
-### 5.3 Weekly — Replenishment review (Monday)
+### 5.3 Weekly: Replenishment review (Monday)
 1. Review the **OOS Rate** for last week by category against Section 4.
 2. For any SKU with WOS < 2.0, confirm that an open order exists (`on_order_units > 0`). If no order
    exists, raise a manual replenishment request to the Allocation team by **Tuesday 12:00**.
@@ -92,12 +92,12 @@ When Merchandising or Allocation announces a supply disruption (vendor delay, DC
 | > 5 suspected phantom SKUs in one week | Full-category cycle count | Inventory Specialist | 72 hours |
 
 ## 6. Roles & Responsibilities
-- **Store Manager** — accountable for the store's OOS Rate. Reviews it daily and owns the weekly
+- **Store Manager**: accountable for the store's OOS Rate. Reviews it daily and owns the weekly
   replenishment review.
-- **Inventory Specialist** — does the gap scans, cycle counts and receiving, and keeps the
+- **Inventory Specialist**: does the gap scans, cycle counts and receiving, and keeps the
   replenishment log.
-- **Department Leads** — keep their department's floor presentation at the standards in Section 4.
-- **District Manager** — reviews OOS in the WBR and escalates systemic issues to Merchandising.
+- **Department Leads**: keep their department's floor presentation at the standards in Section 4.
+- **District Manager**: reviews OOS in the WBR and escalates systemic issues to Merchandising.
 
 ## 7. Records
 The replenishment log, cycle count results and gap-scan exceptions are kept for **13 months**.

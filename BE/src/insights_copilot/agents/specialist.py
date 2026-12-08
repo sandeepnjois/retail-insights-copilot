@@ -55,7 +55,7 @@ from google.protobuf.json_format import MessageToDict
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
-from langchain_mcp_adapters.tools import load_mcp_tools
+from langchain_mcp_adapters.tools import convert_mcp_tool_to_langchain_tool
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from starlette.applications import Starlette
@@ -71,6 +71,7 @@ from insights_copilot.usecase import usecase
 log = logging.getLogger("a2a")
 MAX_ROWS_TO_LLM = 120
 MAX_ROWS_KEPT = 500          # rows kept with a citation (charts, CSV download)
+ROLLUP_LABEL = "All (total)"  # the roll-up row of a KPI result, next to one row per unit of the user's scope
 
 
 def _result_of(tool: str, data: dict) -> dict | None:
@@ -80,6 +81,9 @@ def _result_of(tool: str, data: dict) -> dict | None:
             else data.get("periods") if tool == "run_kpi_by_period" else None)
     if not rows:
         return None
+    roll = data.get("rollup") if tool == "run_kpi" else None
+    if roll and roll.get("value") is not None:      # the whole scope's figure is part of the cited result
+        rows = [*rows, {usecase().scope.id: ROLLUP_LABEL, **roll}]
     cols = data.get("columns") or list(dict.fromkeys(k for r in rows for k in r))
     return {"columns": cols, "rows": rows[:MAX_ROWS_KEPT],
             "truncated": bool(data.get("truncated")) or len(rows) > MAX_ROWS_KEPT}
@@ -231,8 +235,10 @@ class SpecialistExecutor(AgentExecutor):
                 except Exception:
                     log.exception("%s: %s failed", self.spec.key, self.spec.recall_tool)
             system, prompt_ref = await self.spec.system_prompt(meta, preloaded_context=preloaded)
-            tools = [self._wrap(t, session, collector, trace, updater, task_id, files)
-                     for t in await load_mcp_tools(session)]
+            # MCP tools carry a display title (the spec's human-readable name) that the chat shows instead of the name
+            tools = [self._wrap(convert_mcp_tool_to_langchain_tool(session, t), session, collector, trace, updater,
+                                task_id, files, title=t.title or t.name.replace("_", " ").capitalize())
+                     for t in (await session.list_tools()).tools]
             model = chat_model().bind_tools(tools)
 
             async def agent(state: MessagesState):
@@ -260,7 +266,7 @@ class SpecialistExecutor(AgentExecutor):
                         "usage": usage, "model": active_model(), "prompts": prompts, "files": files}
 
     def _wrap(self, tool, session, collector: CitationCollector, trace: list, updater: TaskUpdater, task_id: str,
-              files: list | None = None):
+              files: list | None = None, title: str | None = None):
         """Wrap an MCP tool: stream progress over A2A, register citations, record an audit trace.
         The call goes straight through the MCP session so the trace context can ride in `_meta`."""
         spec = self.spec
@@ -282,7 +288,7 @@ class SpecialistExecutor(AgentExecutor):
             label = spec.labels.get(tool.name, lambda a: tool.name.replace("_", " "))(kwargs)
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
                 [new_text_part(label)],
-                metadata={"event": "tool_call", "step_id": step_id, "tool": tool.name, "label": label,
+                metadata={"event": "tool_call", "step_id": step_id, "tool": tool.name, "tool_title": title, "label": label,
                           "input": json.loads(json.dumps(kwargs, default=str))}))
             t0 = time.perf_counter()
             res = await session.call_tool(tool.name, kwargs, meta=obs.propagation_headers() or None)
@@ -321,7 +327,7 @@ class SpecialistExecutor(AgentExecutor):
                     f"{label} - {row_count} rows" if row_count is not None else f"{label} - done")
             await updater.update_status(TaskState.TASK_STATE_WORKING, updater.new_agent_message(
                 [new_text_part(done)],
-                metadata={"event": "tool_result", "step_id": step_id, "tool": tool.name,
+                metadata={"event": "tool_result", "step_id": step_id, "tool": tool.name, "tool_title": title,
                           "status": "error" if error else "success", "row_count": row_count,
                           "source_ids": source_ids, "duration_ms": ms, "error": (error or "")[:300]}))
             if data is None:

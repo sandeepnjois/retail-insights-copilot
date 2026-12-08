@@ -11,7 +11,7 @@ related_docs: [SOP-DM-002, SOP-SM-001, SOP-SM-002]
 classification: Internal - Field Leadership
 ---
 
-# SOP-DM-001 — Weekly Business Review & Store Performance Management
+# SOP-DM-001: Weekly Business Review & Store Performance Management
 
 ## 1. Purpose
 Sets a common weekly rhythm for reviewing store performance, deciding what needs attention, and
@@ -64,9 +64,9 @@ Each store is assigned a tier at every WBR from its **rolling 4-week** results.
 
 | Tier | Criteria (rolling 4 weeks) | DM response |
 |---|---|---|
-| **Tier 1 — On Track** | Sales vs plan ≥ 100% and no red on the scorecard | Monthly visit; share best practices |
-| **Tier 2 — Watch** | Sales vs plan 97–99.9% **or** 1 red KPI | Bi-weekly visit; action plan in WBR tracker |
-| **Tier 3 — Intervention** | Sales vs plan < 97% **or** 2+ red KPIs **or** same red KPI 3+ weeks | Weekly visit; formal Performance Improvement Plan (PIP) for the store; RVP informed |
+| **Tier 1: On Track** | Sales vs plan ≥ 100% and no red on the scorecard | Monthly visit; share best practices |
+| **Tier 2: Watch** | Sales vs plan 97–99.9% **or** 1 red KPI | Bi-weekly visit; action plan in WBR tracker |
+| **Tier 3: Intervention** | Sales vs plan < 97% **or** 2+ red KPIs **or** same red KPI 3+ weeks | Weekly visit; formal Performance Improvement Plan (PIP) for the store; RVP informed |
 
 A store remains in Tier 3 for at least 4 weeks after it meets Tier 2 criteria again.
 

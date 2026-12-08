@@ -1,3 +1,7 @@
+/*
+ * Admin: everything about one trace span: timing, status, inputs and outputs (shown as a chat for LLM calls),
+ * attributes and errors.
+ */
 import type { TraceSpan } from '../../types'
 import { fmtInt, fmtMs, pretty } from './format'
 

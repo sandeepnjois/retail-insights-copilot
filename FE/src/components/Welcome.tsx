@@ -1,10 +1,13 @@
+/*
+ * The empty state of a new chat: a greeting, the person's KPIs at a glance and starter questions to pick from.
+ */
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { KpiCard, Me } from '../types'
 import { count, fill, money, uc } from '../usecase'
 
 const fmt = (v: number | null, unit: string) =>
-  v == null ? '—' : unit === 'percent' ? `${v}%` : unit === 'usd' ? money(v) : String(v)
+  v == null ? '–' : unit === 'percent' ? `${v}%` : unit === 'usd' ? money(v) : String(v)
 
 export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void }) {
   const [kpis, setKpis] = useState<KpiCard[] | null>(null)
@@ -23,7 +26,7 @@ export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void })
       <p className="muted">{uc.welcome ? fill(uc.welcome, { scope })
         : `Ask about ${scope}: performance, drivers, and what the ${uc.words.knowledge} require. Answers cite the exact tables and sections they come from.`}</p>
 
-      <div className="kpi-strip">
+      <div className="kpi-strip" data-tour="kpis">
         {kpis === null && [0, 1, 2].map((i) => <div key={i} className="kpi-card skeleton" />)}
         {kpis?.map((k) => (
           <div key={k.kpi_code} className={`kpi-card status-${(k.status ?? 'none').toLowerCase()}`}>
@@ -37,7 +40,7 @@ export function Welcome({ me, onPick }: { me: Me; onPick: (q: string) => void })
         ))}
       </div>
 
-      <div className="suggestions">
+      <div className="suggestions" data-tour="suggestions">
         {me.suggestions.map((s) => (
           <button key={s} type="button" className="suggestion" onClick={() => onPick(s)}>{s}</button>
         ))}

@@ -13,6 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 from insights_copilot.config import settings
 from insights_copilot.security.scope import scope_items
 from insights_copilot.usecase import usecase
+from insights_copilot.typography import no_em_dash, scrub
 
 
 def conversation_root_text(persona_code: str) -> str:
@@ -30,7 +31,13 @@ def _iso(v: Any) -> Any:
 def _row(r: dict | None) -> dict | None:
     if r is None:
         return None
-    return {k: (str(v) if k.endswith("_id") and v is not None else _iso(v)) for k, v in r.items()}
+    out = {k: (str(v) if k.endswith("_id") and v is not None else _iso(v)) for k, v in r.items()}
+    # house style on read too, so turns saved before the rule show none: assistant text and conversation titles
+    for k in ("content", "metadata") if r.get("role") == "assistant" else ():
+        out[k] = scrub(out.get(k))
+    if out.get("title"):
+        out["title"] = no_em_dash(out["title"])
+    return out
 
 
 def encode_cursor(ts: datetime, cid: str) -> str:
@@ -226,7 +233,7 @@ class ChatRepository:
     async def set_title(self, conversation_id: str, title: str) -> None:
         async with self.pool.connection() as conn:
             await conn.execute("UPDATE app.conversations SET title = %s, title_source = 'auto' "
-                               "WHERE conversation_id = %s AND title IS NULL", (title[:200], conversation_id))
+                               "WHERE conversation_id = %s AND title IS NULL", (no_em_dash(title)[:200], conversation_id))
 
     # -- messages ----------------------------------------------------------------------------
     async def messages_page(self, conversation_id: str, limit: int = 30, before_depth: int | None = None) -> dict:
@@ -258,6 +265,7 @@ class ChatRepository:
     async def complete_message(self, message_id: str, content: list[dict], *, status: str, model: str | None,
                                stop_reason: str | None, usage: dict, latency_ms: int, metadata: dict,
                                error: dict | None = None) -> dict:
+        content = scrub(content)        # house style: no em dashes in anything saved for the user to read
         async with self.pool.connection() as conn:
             r = await (await conn.execute(f"""
                 UPDATE app.messages AS m SET content = %s, status = %s, model = %s, stop_reason = %s,
@@ -285,7 +293,7 @@ class ChatRepository:
     async def merge_metadata(self, message_id: str, patch: dict) -> None:
         async with self.pool.connection() as conn:
             await conn.execute("UPDATE app.messages SET metadata = metadata || %s WHERE message_id = %s",
-                               (Jsonb(patch), message_id))
+                               (Jsonb(scrub(patch)), message_id))
 
     async def trace_id_for(self, message_id: str) -> str | None:
         async with self.pool.connection() as conn:

@@ -1,3 +1,7 @@
+/*
+ * Admin: the verified-query review queue. Agent SQL behind liked answers or flagged by admins is reviewed,
+ * parameterised and approved here, then reused by the Data Analyst.
+ */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { adminApi, ApiError } from '../../api'
 import type {
@@ -323,7 +327,7 @@ function QueryEditor({ queryId, personas, onClose, onChanged, onOpenTurn }: {
                     {result?.rows && (
                       <>
                         <p className="muted small">Test run as <strong>{result.scope?.username}</strong> ({result.scope?.persona}, {uc.words.units} {result.scope?.scope.join(', ')}):
-                          {' '}{result.rows.length}{result.truncated ? '+' : ''} rows in {result.duration_ms} ms</p>
+                          {' '}{result.rows.length}{result.truncated ? '+' : ''} {result.rows.length === 1 && !result.truncated ? 'row' : 'rows'} in {result.duration_ms} ms</p>
                         <DataTable columns={result.columns ?? []} rows={result.rows} />
                         <details><summary className="small">SQL that ran</summary><SqlBlock sql={result.sql ?? ''} /></details>
                       </>

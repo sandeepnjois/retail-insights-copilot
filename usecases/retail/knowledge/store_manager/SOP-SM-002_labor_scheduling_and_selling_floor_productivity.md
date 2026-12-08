@@ -11,7 +11,7 @@ related_docs: [SOP-SM-001, SOP-DM-001]
 classification: Internal - Store Operations
 ---
 
-# SOP-SM-002 — Labor Scheduling & Selling Floor Productivity
+# SOP-SM-002: Labor Scheduling & Selling Floor Productivity
 
 ## 1. Purpose
 Labor is our largest controllable store expense, and it is also what turns visitors into buyers.

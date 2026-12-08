@@ -41,6 +41,7 @@ from insights_copilot.accounts.router import router as auth_router
 from insights_copilot.accounts.settings_router import router as settings_router
 from insights_copilot.admin.repository import AdminRepository
 from insights_copilot.admin.router import router as admin_router
+from insights_copilot.api.guide import router as guide_router
 from insights_copilot.api.voice import router as voice_router
 from insights_copilot.api.voice_live import router as voice_live_router
 from insights_copilot.chat.answer_cache import AnswerCache
@@ -94,7 +95,7 @@ async def lifespan(app: FastAPI):
     app.state.trees = TreeRegistry(pool)            # KPI driver trees (diagnosis blueprints) managed by admins
     app.state.preferences = PreferenceRepository(pool)   # user settings: prompts, voice, answer cache, UI
     copilot = Copilot(directory, redis=redis, models=app.state.models.available_for_user,
-                      trees=app.state.trees.available_for_user)
+                      trees=app.state.trees.available_for_user, kpis=repo.kpi_definitions)
     app.state.chat = ChatService(repo, context, copilot, uploads, sessions, app.state.credits, app.state.answer_cache)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
@@ -128,6 +129,7 @@ app.include_router(trees_router)
 app.include_router(settings_router)
 app.include_router(uploads_router)
 app.include_router(outputs_router)
+app.include_router(guide_router)
 
 
 def repo(request: Request) -> ChatRepository:
@@ -229,6 +231,13 @@ async def me(request: Request, user: User) -> dict:
     _need_persona(user)
     ctx, _ = await request.app.state.sessions.get(user, user["default_persona"])
     return await _me(request, user, ctx)
+
+
+@app.get("/api/agents")
+async def agents(request: Request, user: User) -> dict[str, str]:
+    """Display names of the specialist agents, from their Agent Cards (the use-case profile can rename them):
+    the one place the UI takes agent names from."""
+    return {a.key: a.card.name for a in await request.app.state.directory.all()}
 
 
 @app.get("/api/me/credits")
@@ -358,7 +367,7 @@ class NewMessage(BaseModel):
 async def send_message(request: Request, user: User, conversation_id: str, body: NewMessage,
                        x_eval_experiment: Annotated[str | None, Header()] = None) -> StreamingResponse:
     """Send a message and stream the turn as Server-Sent Events:
-    turn.started, agent.step*, chart*, answer.delta*, answer.reset?, answer.completed | turn.cancelled (Stop),
+    turn.started, agent.step*, steer.applied*, chart*, answer.delta*, answer.reset?, answer.completed | turn.cancelled (Stop),
     suggestions?, conversation.title?, error?, done.
     X-Eval-Experiment: an eval run's MLflow experiment id - the turn's trace goes there instead of the app
     experiment (ignored unless the experiment is tagged eval_type=regression). Eval turns never use the answer
@@ -385,6 +394,24 @@ async def stop_turn(request: Request, user: User, conversation_id: str) -> dict:
     except TurnRejected as e:
         raise HTTPException(e.status, e.detail) from e
     return {"stopping": True}
+
+
+class SteerNote(BaseModel):
+    """A note that steers the reply being generated ("only the last week")."""
+    content: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/api/conversations/{conversation_id}/steer", status_code=202)
+async def steer_turn(request: Request, user: User, conversation_id: str, body: SteerNote) -> dict:
+    """Steer the reply being generated in this conversation: the note changes or narrows the request, and the
+    orchestrator follows it from its next step (the stream says so with `steer.applied`). A note that arrives after
+    the answer is written is not applied (the browser then sends it as the next question). 409 when nothing is
+    being generated."""
+    try:
+        await request.app.state.chat.steer_turn(user, conversation_id, body.content)
+    except TurnRejected as e:
+        raise HTTPException(e.status, e.detail) from e
+    return {"steering": True}
 
 
 @app.get("/api/conversations/{conversation_id}/context")

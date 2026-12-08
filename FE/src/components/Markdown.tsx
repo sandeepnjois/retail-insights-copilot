@@ -1,7 +1,12 @@
-import { Children, isValidElement, useRef, type ReactNode } from 'react'
-import ReactMarkdown from 'react-markdown'
+/*
+ * Renders an answer's markdown: citation ids become CiteChips, knowledge references become reference links (named
+ * by the document's title, not its id, and opening the document viewer in a chat), and tables get a CSV download.
+ */
+import { Children, createContext, isValidElement, useContext, useMemo, useRef, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { downloadCsv } from '../csv'
+import { docTitle, useDocTitles, useDocViewer } from '../docViewer'
 import type { CitationBlock } from '../types'
 import { CiteChip } from './CiteChip'
 import { DownloadIcon } from './Icons'
@@ -20,6 +25,14 @@ const refPatterns = () => {
   return refs
 }
 const LINK = /(\[[^\]]*\]\([^)]*\))/                                  // existing markdown links stay intact
+let docId: RegExp | null = null
+/** The document id inside a reference (the pack's id pattern), or null when the pack names none. */
+const docIdPattern = () => {
+  const id = referenceSource()
+  if (!id) return null
+  docId ??= new RegExp(`\\b${id}\\b`, 'i')
+  return docId
+}
 
 /** Normalise knowledge references and turn them into reference links the renderer shows in italics. */
 function prepare(text: string): string {
@@ -70,42 +83,83 @@ function DownloadableTable({ children }: { children: ReactNode }) {
   )
 }
 
+/** What the source chips need; passed by context so the renderer's components below stay the same between renders.
+ *  `docs`: document titles by id, from this answer's own sources. */
+const Cites = createContext<{ byId: Record<string, CitationBlock>; docs: Record<string, string>; onCite?: (id: string) => void }>(
+  { byId: {}, docs: {} })
+
+/** A reference to a knowledge document ("<doc id> Section 5.2"), shown with the document's title instead of its
+ *  id ("<document title>, Section 5.2"); in a chat, a click opens the document at
+ *  that section. Without a known title the reference reads as before. */
+function DocRef({ children, bracket }: { children?: ReactNode; bracket: boolean }) {
+  const { docs } = useContext(Cites)
+  const open = useDocViewer()
+  useDocTitles()
+  const text = plain(children)
+  const re = docIdPattern()
+  const m = re ? text.match(re) : null
+  if (!m || m.index == null) return <em className="ref">{bracket ? <>[{children}]</> : children}</em>
+  const id = m[0]
+  const title = docs[id.toUpperCase()] ?? docTitle(id)
+  const rest = text.slice(m.index + id.length).replace(/^[\s,:]+/, '').trim()
+  const lead = text.slice(0, m.index).trim()
+  const label = title ? [lead, rest ? `${title}, ${rest}` : title].filter(Boolean).join(' ') : text
+  const section = rest.match(/Sections?\s+(\d+(?:\.\d+)*)/)?.[1] ?? null
+  const where = `${id}${section ? ` Section ${section}` : ''}`
+  const shown = bracket ? `[${label}]` : label
+  const cls = title ? 'ref ref-doc' : 'ref'
+  if (!open) return title ? <span className={cls} title={where}>{shown}</span> : <em className={cls}>{shown}</em>
+  return (
+    <button type="button" className={`${cls} ref-open`} onClick={() => open(id, section)}
+            title={`${where}: open the full document`}>{title ? shown : <em>{shown}</em>}</button>
+  )
+}
+
+function Link({ href, children }: { href?: string; children?: ReactNode }) {
+  const { byId, onCite } = useContext(Cites)
+  if (href?.startsWith('#cite-')) {
+    const id = href.slice(6)
+    return <CiteChip id={id} source={byId[id]} onCite={onCite}>{children}</CiteChip>
+  }
+  if (href === '#ref') return <DocRef bracket>{children}</DocRef>
+  if (href === '#ref-inline') return <DocRef bracket={false}>{children}</DocRef>
+  return <a href={href} target="_blank" rel="noreferrer">{children}</a>
+}
+
+// Defined once, not per render: a new component type on every render would remount the answer's paragraphs, and
+// whatever holds on to their text (the read-aloud highlight, a selection) would lose it.
+const COMPONENTS: Components = {
+  h1: ({ children }) => <Section>{children}</Section>,
+  h2: ({ children }) => <Section>{children}</Section>,
+  h3: ({ children }) => <Section>{children}</Section>,
+  h4: ({ children }) => <Section>{children}</Section>,
+  p: ({ children }) => {
+    const t = plain(children).trim()
+    const kids = Children.toArray(children)
+    const boldOnly = kids.length === 1 && isValidElement(kids[0]) && kids[0].type === 'strong' && t.length <= 50
+    if (LABEL.test(t) || boldOnly) return <Section>{t.replace(/:$/, '')}</Section>
+    return <p>{children}</p>
+  },
+  a: ({ href, children }) => <Link href={href}>{children}</Link>,
+  table: ({ children }) => <DownloadableTable>{children}</DownloadableTable>,
+}
+const PLUGINS = [remarkGfm]
+
 /** Markdown answer: [D1]/[S2] become source chips, knowledge references read as italic citations, headings and
  *  "Label:" lines become section headers, and tables can be downloaded. */
 export function Markdown({ text, onCite, sources }: {
   text: string; onCite?: (id: string) => void; sources?: CitationBlock[]
 }) {
-  const byId = Object.fromEntries((sources ?? []).filter((c) => c.id).map((c) => [c.id!, c]))
+  const byId = useMemo(() => Object.fromEntries((sources ?? []).filter((c) => c.id).map((c) => [c.id!, c])), [sources])
+  const docs = useMemo(() => Object.fromEntries((sources ?? []).filter((c) => c.doc_id && c.doc_title)
+    .map((c) => [c.doc_id!.toUpperCase(), c.doc_title!])), [sources])
+  const cites = useMemo(() => ({ byId, docs, onCite }), [byId, docs, onCite])
+  const body = useMemo(() => prepare(text), [text])
   return (
     <div className="md">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          h1: ({ children }) => <Section>{children}</Section>,
-          h2: ({ children }) => <Section>{children}</Section>,
-          h3: ({ children }) => <Section>{children}</Section>,
-          h4: ({ children }) => <Section>{children}</Section>,
-          p: ({ children }) => {
-            const t = plain(children).trim()
-            const kids = Children.toArray(children)
-            const boldOnly = kids.length === 1 && isValidElement(kids[0]) && kids[0].type === 'strong' && t.length <= 50
-            if (LABEL.test(t) || boldOnly) return <Section>{t.replace(/:$/, '')}</Section>
-            return <p>{children}</p>
-          },
-          a: ({ href, children }) => {
-            if (href?.startsWith('#cite-')) {
-              const id = href.slice(6)
-              return <CiteChip id={id} source={byId[id]} onCite={onCite}>{children}</CiteChip>
-            }
-            if (href === '#ref') return <em className="ref">[{children}]</em>
-            if (href === '#ref-inline') return <em className="ref">{children}</em>
-            return <a href={href} target="_blank" rel="noreferrer">{children}</a>
-          },
-          table: ({ children }) => <DownloadableTable>{children}</DownloadableTable>,
-        }}
-      >
-        {prepare(text)}
-      </ReactMarkdown>
+      <Cites.Provider value={cites}>
+        <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>{body}</ReactMarkdown>
+      </Cites.Provider>
     </div>
   )
 }

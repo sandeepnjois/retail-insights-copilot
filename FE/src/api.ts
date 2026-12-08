@@ -1,9 +1,9 @@
 import type {
-  AccountRow, ChatModel, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
-  DriverTreeDetail, DriverTreeList, GeneratedFile, TreeValidation,
+  About, AccountRow, ChatModel, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
+  DriverTreeDetail, DriverTreeList, GeneratedFile, GuideDocument, RoleGuide, TablePreview, TreeValidation, UseCase,
   KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
   ModelTestResult, NewAccount,
-  Profile, QueryFields, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
+  Profile, QueryFields, TourState, TemplateCheck, ToolCallAudit, TurnDetail, TurnRow, Upload, UsageOverview, VerifiedQuery,
   VerifiedQueryRow, VerifiedStats, VerifiedStatus, Whoami,
 } from './types'
 import type { Vocabulary } from './complete'
@@ -38,12 +38,19 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const authApi = {
   options: () => req<AuthOptions>('/auth/options'),
+  /** Public: the home page content, shown before sign-in. */
+  about: () => req<About>('/about'),
   whoami: () => req<Whoami>('/auth/whoami'),
   login: (login: string, password: string) =>
     req<Whoami>('/auth/login', { method: 'POST', body: JSON.stringify({ login, password }) }),
   signup: (body: NewAccount & { invite_code: string }) =>
     req<Whoami>('/auth/signup', { method: 'POST', body: JSON.stringify(body) }),
   logout: () => req<void>('/auth/logout', { method: 'POST' }),
+  /** The guided-tour prompt was offered on this role entry ("shown") or the tour was started ("taken"). */
+  tour: (event: 'shown' | 'taken') => req<TourState>('/auth/tour', { method: 'POST', body: JSON.stringify({ event }) }),
+  /** Begin "Continue with Google": returns Google's consent URL; the invite code is needed only for a new account. */
+  googleStart: (body: { origin: string; invite_code: string; timezone: string }) =>
+    req<{ url: string }>('/auth/google/start', { method: 'POST', body: JSON.stringify(body) }),
   profiles: () => req<Profile[]>('/auth/profiles'),
   /** Use a profile (the account's own workspace for it), or null to go back to choosing. */
   useProfile: (profile: string | null) =>
@@ -52,11 +59,16 @@ export const authApi = {
 
 export const api = {
   me: () => req<Me>('/me'),
+  agents: () => req<Record<string, string>>('/agents'),
   credits: () => req<Credits>('/me/credits'),
   /** Sign-in: the API builds this user's session context (prompt variables) in Redis and returns /me. */
   startSession: () => req<Me>('/session', { method: 'POST', body: '{}' }),
   kpis: () => req<KpiCard[]>('/me/kpis'),
   kpiDefinitions: () => req<KpiDef[]>('/me/kpi-definitions'),
+  usecases: () => req<UseCase[]>('/usecases'),
+  guide: () => req<RoleGuide>('/me/guide'),
+  guideDocument: (id: string) => req<GuideDocument>(`/me/guide/docs/${encodeURIComponent(id)}`),
+  guideData: (table: string) => req<TablePreview>(`/me/guide/data/${encodeURIComponent(table)}`),
   autocomplete: () => req<Vocabulary>('/me/autocomplete'),
   /** The chat models the user can pick per message (composer drop-down); the default first. */
   chatModels: () => req<{ models: ChatModel[]; default: string }>('/me/models'),
@@ -72,6 +84,10 @@ export const api = {
   deleteConversation: (id: string) => req<void>(`/conversations/${id}`, { method: 'DELETE' }),
   // Stop the reply being generated: the turn's stream then ends with `turn.cancelled` (the partial answer, saved)
   stopTurn: (id: string) => req<{ stopping: boolean }>(`/conversations/${id}/stop`, { method: 'POST', body: '{}' }),
+  // Steer the reply being generated: the note changes or narrows the request; the stream says `steer.applied` once
+  // the copilot has taken it (a note that arrives after the answer is written is not applied)
+  steerTurn: (id: string, content: string) =>
+    req<{ steering: boolean }>(`/conversations/${id}/steer`, { method: 'POST', body: JSON.stringify({ content }) }),
   messages: (id: string, before?: number | null, limit = 20) =>
     req<{ items: Message[]; has_more: boolean; next_before: number | null }>(
       `/conversations/${id}/messages?limit=${limit}${before != null ? `&before=${before}` : ''}`),
@@ -233,7 +249,8 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 }
 
 export type TurnEvent =
-  | 'turn.started' | 'agent.step' | 'chart' | 'diagnosis' | 'file' | 'answer.delta' | 'answer.reset' | 'answer.completed' | 'turn.cancelled'
+  | 'turn.started' | 'agent.step' | 'steer.applied' | 'chart' | 'diagnosis' | 'file' | 'answer.delta' | 'answer.reset'
+  | 'answer.completed' | 'turn.cancelled'
   | 'suggestions' | 'conversation.title' | 'credits' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */

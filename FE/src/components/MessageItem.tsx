@@ -6,10 +6,11 @@
  */
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { api, modelLabel } from '../api'
-import type { AttachmentBlock, CacheMeta, ChartBlock, CitationBlock, FileBlock, Me, Message, Step } from '../types'
+import type { AlertBlock, AttachmentBlock, CacheMeta, ChartBlock, CitationBlock, FileBlock, Me, Message, Step } from '../types'
 import { downloadUpload } from '../api'
 import { formatBytes } from '../files'
 import { AccountAvatar } from './AccountAvatar'
+import { AlertCards } from './AlertCard'
 import { FileChip } from './FileChip'
 import { HistoryActivity, LiveActivity } from './AgentActivity'
 import { Chart } from './Chart'
@@ -125,7 +126,7 @@ function CachedNote({ cache, onRefresh }: { cache: CacheMeta; onRefresh?: () => 
 export function AssistantMessage({ message, live, followUps, suggesting, onFollowUp, onRefresh, autoRead }: {
   message: Message
   live?: { steps: Step[]; running: boolean; draft: string; charts: ChartBlock[]; sources: CitationBlock[]; files: FileBlock[]
-           steered?: string[] }
+           alerts: AlertBlock[]; steered?: string[] }
   followUps?: string[]                     // "ask next": only on the latest answer
   suggesting?: boolean
   onFollowUp?: (question: string) => void
@@ -140,6 +141,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
   const citations = live ? live.sources : (message.content.filter((b) => b.type === 'citation') as CitationBlock[])
   const charts = live ? live.charts : (message.content.filter((b) => b.type === 'chart') as ChartBlock[])
   const files = live ? live.files : (message.content.filter((b) => b.type === 'file') as FileBlock[])
+  const alerts = live ? live.alerts : (message.content.filter((b) => b.type === 'alert') as AlertBlock[])
   const text = live ? live.draft : textOf(message)
   const tone = useMemo(() => answerTone(text, citations), [text, citations])
   const steered = live ? live.steered ?? [] : ((message.metadata?.steering as string[] | undefined) ?? [])
@@ -171,6 +173,7 @@ export function AssistantMessage({ message, live, followUps, suggesting, onFollo
         {citations.filter((c) => c.kind === 'diagnosis' && c.tree).map((c) => <DiagnosisCard key={c.id} source={c} />)}
         {charts.map((c) => <Chart key={c.id} chart={c} sources={citations.filter((s) => c.source_ids?.includes(s.id ?? ''))} />)}
         <OutputCards files={files} />
+        <AlertCards alerts={alerts} />
         {!live && (
           <>
             <Sources citations={citations} open={sourcesOpen} setOpen={setSourcesOpen} highlight={highlight} />

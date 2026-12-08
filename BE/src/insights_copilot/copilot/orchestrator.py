@@ -67,6 +67,7 @@ from pydantic import BaseModel, Field
 from insights_copilot import observability as obs
 from insights_copilot.accounts.preferences import with_focus
 from insights_copilot.agents.citations import citation_key, describe
+from insights_copilot.alerts.rules import AlertEdit, AlertSpec
 from insights_copilot.copilot.a2a_client import AgentDirectory, Emit, RemoteAgent
 from insights_copilot.kpis import kpis_named
 from insights_copilot.llm import active_model, chat_model
@@ -110,6 +111,12 @@ class KpiLookupInput(BaseModel):
                                                               "['conversion rate']). Empty = all of the user's KPIs.")
 
 
+class AlertChange(BaseModel):
+    """Arguments of `change_alert`: which of the user's alerts, and pause, resume or delete."""
+    alert_id: str = Field(description="The alert's id from the list of the user's alerts (the 8 characters in [...]).")
+    action: Literal["pause", "resume", "delete"] = Field(description="pause, resume or delete the alert.")
+
+
 class VizInput(BaseModel):
     request: str = Field(description=usecase().describe(
         "What the chart should show and why, e.g. {example:chart_request}."))
@@ -129,6 +136,7 @@ class TurnResult:
     model: str = ""
     prompts: list[dict] = field(default_factory=list)   # registry prompt versions used, by every agent
     files: list[dict] = field(default_factory=list)     # files the Report Builder created (app.generated_files rows)
+    alerts: list[dict] = field(default_factory=list)    # alerts created / changed this turn (content blocks 'alert')
     extra_cost_usd: float = 0.0                          # priced per call, not per token (generated images)
     steering: list[str] = field(default_factory=list)   # notes the user sent while the turn ran, in the order taken
 
@@ -422,7 +430,7 @@ def kpi_catalog_source(kpis: list[dict], wanted: list[str]) -> tuple[list[dict],
 
 class Copilot:
     def __init__(self, directory: AgentDirectory, redis=None, models: ModelLookup | None = None,
-                 trees: ModelLookup | None = None, kpis: ModelLookup | None = None):
+                 trees: ModelLookup | None = None, kpis: ModelLookup | None = None, alerts=None):
         self.directory = directory
         self.redis = redis            # stages this turn's sources for the Report Builder (they aren't saved yet)
         # (user_id, persona) -> enabled models granted to the persona; the Scenario Analyst is offered only if any
@@ -431,6 +439,8 @@ class Copilot:
         self.trees = trees
         # (user_id, persona) -> the user's governed KPI definitions with targets (the `lookup_kpis` tool)
         self.kpis = kpis
+        # alerts.service.AlertService: set_alert / edit_alert / change_alert tools (alerts in the user's own words)
+        self.alerts = alerts
 
     async def run(self, *, session: dict, history: list[dict], question: str, user: dict,
                   conversation_id: str, message_id: str, emit: Emit,
@@ -568,6 +578,7 @@ class Copilot:
 
         charts: list[dict] = []
         files: list[dict] = []
+        alert_blocks: list[dict] = []
         extra_cost = {"usd": 0.0}
 
         viz_agent = next((a for a in agents if a.key == "viz_designer"), None)
@@ -767,6 +778,49 @@ class Copilot:
                     "show them to the user: name each KPI by its name. When you give a formula, write it exactly as "
                     "above inside backticks (`...`), then say in plain words what it counts.")
 
+        async def alert_tool(name: str, inp: dict, run) -> str:
+            """Run an alert tool: audit row, agent step, the card under the answer."""
+            step = f"copilot-{uuid.uuid4().hex[:8]}"
+            label = "Setting up the alert" if name == "set_alert" else "Updating the alert"
+            await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "target": "alerts",
+                                      "status": "running", "label": label,
+                                      "detail": inp.get("name") or inp.get("kpi_code") or inp.get("alert_id") or ""})
+            t0 = time.perf_counter()
+            try:
+                with obs.span(name, "TOOL", inputs=inp) as sp:
+                    card, text = await run()
+                    sp.set_outputs({"card": card, "result": text})
+            except Exception as e:
+                log.exception("%s failed", name)
+                card, text = None, f"The alert couldn't be saved right now ({type(e).__name__}). Tell the user."
+            ms = int((time.perf_counter() - t0) * 1000)
+            tool_calls.append({"tool_use_id": step, "tool_name": name, "agent_name": "alerts", "input": inp,
+                               "status": "success" if card else "error", "duration_ms": ms,
+                               "output": {"rule_id": card.get("rule_id"), "action": card.get("action")} if card else None,
+                               **({} if card else {"error_message": text[:1000]})})
+            await emit("agent.step", {"id": step, "agent": "copilot", "kind": "delegate", "target": "alerts",
+                                      "status": "done" if card else "error", "duration_ms": ms,
+                                      "label": f"Alert {card['action']}" if card else "Alert not saved"})
+            if card:
+                async with lock:
+                    alert_blocks[:] = [b for b in alert_blocks if b.get("rule_id") != card["rule_id"]] + [card]
+                await emit("alert", {"alert": card})
+            return text
+
+        async def set_alert(**kw) -> str:
+            spec = AlertSpec.model_validate(kw)
+            return await alert_tool("set_alert", spec.model_dump(), lambda: self.alerts.chat_set(
+                user, spec, question, message_id))
+
+        async def edit_alert(**kw) -> str:
+            edit = AlertEdit.model_validate(kw)
+            return await alert_tool("edit_alert", edit.model_dump(exclude_none=True),
+                                    lambda: self.alerts.chat_edit(user, edit))
+
+        async def change_alert(alert_id: str, action: str) -> str:
+            return await alert_tool("change_alert", {"alert_id": alert_id, "action": action},
+                                    lambda: self.alerts.chat_change(user, alert_id, action))
+
         # The document agent is only offered when the chat has files, so the model never calls it in vain.
         # The Scenario Analyst only when the user's persona has an enabled model (admin's model registry).
         tools = [make_tool(a) for a in agents
@@ -776,6 +830,24 @@ class Copilot:
             tools.append(StructuredTool.from_function(
                 coroutine=create_output, name="create_output", args_schema=OutputInput,
                 description=f"Delegate to the '{report_agent.card.name}' agent (A2A): {report_agent.card.description}"))
+        alert_vars: dict[str, str] = {}
+        if self.alerts is not None:
+            try:
+                alert_vars = await self.alerts.chat_vars(user["user_id"], user["persona"])
+            except Exception:
+                log.exception("alerts unavailable")
+            if alert_vars:
+                tools.append(StructuredTool.from_function(
+                    coroutine=set_alert, name="set_alert", args_schema=AlertSpec,
+                    description="Create an alert the user asked for: a governed rule on one of their KPIs, checked on "
+                                "a schedule and delivered to them when it is met. It is checked once right away."))
+                tools.append(StructuredTool.from_function(
+                    coroutine=edit_alert, name="edit_alert", args_schema=AlertEdit,
+                    description="Change one of the user's alerts (by its id from their list): give only what changes; "
+                                "the rest stays. It is checked again when what it watches changes."))
+                tools.append(StructuredTool.from_function(
+                    coroutine=change_alert, name="change_alert", args_schema=AlertChange,
+                    description="Pause, resume or delete one of the user's alerts (by its id from their list)."))
         chart_prior = bool(viz_agent and any(has_measure(c) for c in prior))
         if chart_prior:
             tools.append(StructuredTool.from_function(
@@ -811,6 +883,10 @@ class Copilot:
             system += "\n\n" + trees_prompt.render({**variables, "tree_list": tree_list(trees)})
             own_prompts.append(trees_prompt.ref)
             obs.annotate({"driver_trees.offered": ",".join(t["tree_key"] for t in trees)})
+        if alert_vars:
+            alerts_prompt = await registry().aget("orchestrator_alerts")
+            system += "\n\n" + alerts_prompt.render({**variables, **alert_vars})
+            own_prompts.append(alerts_prompt.ref)
         if report_agent:
             outputs_prompt = await registry().aget("orchestrator_outputs")
             system += "\n\n" + outputs_prompt.render(variables)
@@ -947,7 +1023,8 @@ class Copilot:
                 await self.redis.delete(STAGE_KEY.format(message_id=message_id))
             return TurnResult(answer=answer, blocks=blocks, citations=citations, tool_calls=tool_calls,
                               usage=usage, charts=charts, stop_reason=stop_reason, model=active_model(), prompts=prompts,
-                              files=files, extra_cost_usd=round(extra_cost["usd"], 6), steering=steered)
+                              files=files, alerts=alert_blocks, extra_cost_usd=round(extra_cost["usd"], 6),
+                              steering=steered)
         except asyncio.CancelledError:
             # The user pressed Stop: stop the charts still being designed and hand back what was done so far.
             for j in viz_jobs:
@@ -956,7 +1033,7 @@ class Copilot:
             raise TurnCancelled(TurnResult(
                 answer="", blocks=blocks, citations=[*citations, *prior], tool_calls=tool_calls, usage=usage,
                 charts=charts, stop_reason="cancelled", model=active_model(), prompts=prompts, files=files,
-                extra_cost_usd=round(extra_cost["usd"], 6), steering=steered)) from None
+                alerts=alert_blocks, extra_cost_usd=round(extra_cost["usd"], 6), steering=steered)) from None
 
     async def _wrap_up(self, model, msgs, blocks, emit, variables: dict, prompts: list[dict]) -> AIMessage:
         """Guarantee an answer: summarise whatever the agents returned, without further tool use."""

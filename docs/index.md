@@ -52,6 +52,7 @@ architecture/agents-and-tools
 architecture/data-and-security
 architecture/prompts-and-use-cases
 architecture/observability
+architecture/alerts
 architecture/backend
 architecture/frontend
 ```

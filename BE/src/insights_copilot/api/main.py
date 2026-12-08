@@ -42,6 +42,8 @@ from insights_copilot.accounts.settings_router import router as settings_router
 from insights_copilot.admin.repository import AdminRepository
 from insights_copilot.admin.router import router as admin_router
 from insights_copilot.api.guide import router as guide_router
+from insights_copilot.alerts.router import router as alerts_router
+from insights_copilot.alerts.service import AlertService
 from insights_copilot.api.voice import router as voice_router
 from insights_copilot.api.voice_live import router as voice_live_router
 from insights_copilot.chat.answer_cache import AnswerCache
@@ -94,8 +96,12 @@ async def lifespan(app: FastAPI):
     app.state.models = ModelRegistry(pool)          # predictive models registered by admins (forecasts, what-ifs)
     app.state.trees = TreeRegistry(pool)            # KPI driver trees (diagnosis blueprints) managed by admins
     app.state.preferences = PreferenceRepository(pool)   # user settings: prompts, voice, answer cache, UI
+    # alerts: rules set in chat or the form, checked by the scheduler process (alerts/worker.py); the chat tools,
+    # "check now" and the first check of a new alert run here
+    app.state.alerts = AlertService(pool)
     copilot = Copilot(directory, redis=redis, models=app.state.models.available_for_user,
-                      trees=app.state.trees.available_for_user, kpis=repo.kpi_definitions)
+                      trees=app.state.trees.available_for_user, kpis=repo.kpi_definitions,
+                      alerts=app.state.alerts if s.alerts_enabled else None)
     app.state.chat = ChatService(repo, context, copilot, uploads, sessions, app.state.credits, app.state.answer_cache)
     try:
         await asyncio.to_thread(storage.ensure_bucket)
@@ -127,6 +133,7 @@ app.include_router(verified_router)
 app.include_router(models_router)
 app.include_router(trees_router)
 app.include_router(settings_router)
+app.include_router(alerts_router)
 app.include_router(uploads_router)
 app.include_router(outputs_router)
 app.include_router(guide_router)

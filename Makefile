@@ -182,7 +182,7 @@ restart: stop ## Restart everything (same as `make up`)
 
 status: ## Show containers, service ports and API health
 	@cd $(ROOT) && docker compose ps --format '  {{.Name}}  {{.Status}}' 2>/dev/null || true
-	@for p in 5050:mlflow 9000:obj-store 8101:mcp-tenant 8102:mcp-kb 8103:mcp-docs 8104:mcp-outputs 8105:mcp-models 8106:mcp-diag 9101:a2a-data 9102:a2a-kb 9103:a2a-viz 9104:a2a-doc 9105:a2a-report 9106:a2a-scen 9107:a2a-diag 8010:api 5173:ui; do \
+	@for p in 5050:mlflow 9000:obj-store 8101:mcp-tenant 8102:mcp-kb 8103:mcp-docs 8104:mcp-outputs 8105:mcp-models 8106:mcp-diag 8107:alerts 9101:a2a-data 9102:a2a-kb 9103:a2a-viz 9104:a2a-doc 9105:a2a-report 9106:a2a-scen 9107:a2a-diag 8010:api 5173:ui; do \
 	  port=$${p%%:*}; name=$${p##*:}; \
 	  if lsof -nP -iTCP:$$port -sTCP:LISTEN >/dev/null 2>&1; then s="\033[32mup\033[0m"; else s="\033[31mdown\033[0m"; fi; \
 	  printf "  %-11s :%-5s $$s\n" $$name $$port; done
@@ -216,6 +216,10 @@ prompts-update: ## Add the repo's prompt templates as new MLflow versions where 
 mlflow: ## Open the MLflow UI (one trace per chat turn, across all agents and MCP servers)
 	@curl -sf $(MLFLOW)/health >/dev/null || { echo "MLflow is not running - start it with: make infra"; exit 1; }
 	open $(MLFLOW) 2>/dev/null || echo "MLflow UI: $(MLFLOW)"
+
+mail: ## Start a local email inbox for alert emails (Mailpit: SMTP :1025, inbox http://127.0.0.1:8025) and open it
+	cd $(ROOT) && docker compose --profile mail up -d mail
+	@open http://127.0.0.1:8025 2>/dev/null || echo "Inbox: http://127.0.0.1:8025"
 
 storage: ## Open the object store console (user uploads: bucket S3_UPLOADS_BUCKET)
 	@open http://127.0.0.1:9001 2>/dev/null || echo "Object store console: http://127.0.0.1:9001"

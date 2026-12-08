@@ -4,9 +4,10 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
 
-// The copilot's own direct lookups (no agent) read like a source: `kpi_catalog` on live steps, `lookup_kpis` as a tool
-let names: Record<string, string> = { copilot: 'Copilot', kpi_catalog: 'KPI catalog', lookup_kpis: 'KPI catalog' }
-const OWN_TOOLS: Record<string, string> = { lookup_kpis: 'KPI catalog' }
+// The copilot's own direct tools (no agent): the KPI catalog (`kpi_catalog` on live steps, `lookup_kpis` as a tool)
+// and alerts (`alerts` on live steps, set_alert / edit_alert / change_alert as tools)
+let names: Record<string, string> = { copilot: 'Copilot', kpi_catalog: 'KPI catalog', lookup_kpis: 'KPI catalog', alerts: 'Alerts' }
+const OWN_TOOLS: Record<string, string> = { lookup_kpis: 'KPI catalog', set_alert: 'Alerts', edit_alert: 'Alerts', change_alert: 'Alerts' }
 const listeners = new Set<() => void>()
 
 const words = (key: string) => key.replace(/^ask_/, '').split(/[_\s]+/).filter(Boolean)

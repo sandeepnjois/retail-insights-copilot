@@ -1,5 +1,6 @@
 import type {
-  About, AccountRow, ChatModel, AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
+  About, AccountRow, AdminAlertDetail, AdminAlerts, AlertEvent, AlertFields, AlertOptions, AlertRule, AlertCheck, ChatModel,
+  AdminFilters, AnswerCacheStats, AuthOptions, CheckResult, Conversation, Credits, Diagnosis, DiscoveredModel,
   DriverTreeDetail, DriverTreeList, GeneratedFile, GuideDocument, RoleGuide, TablePreview, TreeValidation, UseCase,
   KpiCard, KpiDef, Me, Message, ModelDetail, ModelEndpoint, ModelHealth, ModelPatch, ModelRegistration, ModelRegistryList,
   ModelTestResult, NewAccount,
@@ -102,6 +103,29 @@ export const api = {
   // files the copilot created (Report Builder)
   outputs: () => req<GeneratedFile[]>('/outputs'),
   deleteOutput: (id: string) => req<void>(`/outputs/${id}`, { method: 'DELETE' }),
+}
+
+/** Alerts: the person's alert rules and notifications (alerts that fired). */
+export const alertsApi = {
+  list: () => req<{ alerts: AlertRule[]; unread: number }>('/alerts'),
+  options: () => req<AlertOptions>('/alerts/options'),
+  create: (f: AlertFields) => req<AlertRule>('/alerts', { method: 'POST', body: JSON.stringify(f) }),
+  edit: (id: string, patch: Partial<AlertFields> & { enabled?: boolean }) =>
+    req<AlertRule>(`/alerts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  remove: (id: string) => req<void>(`/alerts/${id}`, { method: 'DELETE' }),
+  check: (id: string) => req<AlertRule & { check: AlertCheck }>(`/alerts/${id}/check`, { method: 'POST', body: '{}' }),
+  unread: () => req<{ count: number }>('/alerts/unread'),
+  events: (opts: { unread?: boolean; ruleId?: string; limit?: number } = {}) =>
+    req<AlertEvent[]>(`/alerts/events?limit=${opts.limit ?? 50}${opts.unread ? '&unread=true' : ''}${opts.ruleId ? `&rule_id=${opts.ruleId}` : ''}`),
+  event: (id: string) => req<AlertEvent>(`/alerts/events/${id}`),
+  markRead: (eventIds: string[] | null, read = true) =>
+    req<{ updated: number; unread: number }>('/alerts/events/read', { method: 'POST', body: JSON.stringify({ event_ids: eventIds, read }) }),
+  dismiss: (id: string) => req<void>(`/alerts/events/${id}/dismiss`, { method: 'POST', body: '{}' }),
+  linkConversation: (eventId: string, conversationId: string) =>
+    req<void>(`/alerts/events/${eventId}/conversation`, { method: 'POST', body: JSON.stringify({ conversation_id: conversationId }) }),
+  /** Settings > Notifications: send a test alert by email or to the chat webhook. */
+  test: (channel: 'email' | 'chat') =>
+    req<{ sent_to: string }>('/me/settings/test-notification', { method: 'POST', body: JSON.stringify({ channel }) }),
 }
 
 /** Upload one file (multipart) with progress. The server saves it and processes it in the background. */
@@ -217,6 +241,14 @@ export const adminApi = {
     req<{ personas: string[] }>(`/admin/driver-trees/${id}/personas`, { method: 'PUT', body: JSON.stringify({ personas }) }),
   testTree: (id: string, body: { focus_first: number; focus_last: number; baseline: string; scope_ids: string[] }) =>
     req<Diagnosis>(`/admin/driver-trees/${id}/test`, { method: 'POST', body: JSON.stringify(body) }),
+  // alerts: everyone's alert rules, the scheduler and the delivery channels
+  alerts: () => req<AdminAlerts>('/admin/alerts'),
+  alert: (id: string) => req<AdminAlertDetail>(`/admin/alerts/${id}`),
+  setAlertEnabled: (id: string, enabled: boolean) =>
+    req<AlertRule>(`/admin/alerts/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  deleteAlert: (id: string) => req<void>(`/admin/alerts/${id}`, { method: 'DELETE' }),
+  checkAlert: (id: string) => req<AlertCheck>(`/admin/alerts/${id}/check`, { method: 'POST', body: '{}' }),
+  runAlerts: () => req<Record<string, number>>('/admin/alerts/run', { method: 'POST', body: '{}' }),
 }
 
 /** Speech -> text: upload a recording, get the transcript. */
@@ -251,7 +283,7 @@ export async function speakText(messageId: string, text: string): Promise<Blob> 
 export type TurnEvent =
   | 'turn.started' | 'agent.step' | 'steer.applied' | 'chart' | 'diagnosis' | 'file' | 'answer.delta' | 'answer.reset'
   | 'answer.completed' | 'turn.cancelled'
-  | 'suggestions' | 'conversation.title' | 'credits' | 'error' | 'done'
+  | 'suggestions' | 'conversation.title' | 'credits' | 'alert' | 'error' | 'done'
 
 /** POST a message and consume the Server-Sent Events stream of the turn. */
 export async function streamTurn(

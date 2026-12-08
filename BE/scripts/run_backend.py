@@ -13,6 +13,7 @@
     A2A  scenario       :9106   LangGraph agent using models
     MCP  diagnostics    :8106   KPI driver trees: governed diagnosis walks for why-questions
     A2A  diagnostic     :9107   LangGraph agent using diagnostics
+    JOB  alerts         :8107   alert scheduler: checks due alert rules, sends notifications (port: /health only)
     HTTP model-host     :8201   the use-case pack's reference model host, if it has one (usecases/<name>/model_host;
                                 stands in for externally hosted models; MODEL_HOST_PORT=0 skips it)
     API  chat           :8010   FastAPI: sessions, history, SSE turns (Copilot orchestrator)
@@ -46,6 +47,7 @@ SERVICES = [  # (name, module, port, colour, working directory)
     ("a2a-report", "insights_copilot.agents.report_builder", s.a2a_report_port, "92"),
     ("a2a-scen", "insights_copilot.agents.scenario_analyst", s.a2a_scenario_port, "35"),
     ("a2a-diag", "insights_copilot.agents.diagnostic_analyst", s.a2a_diagnostic_port, "33"),
+    ("alerts", "insights_copilot.alerts.worker", s.alerts_port, "31"),
     ("api", "insights_copilot.api.main", s.api_port, "34"),
 ]
 SERVICES = [(*svc, BE_ROOT) for svc in SERVICES]

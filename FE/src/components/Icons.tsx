@@ -58,3 +58,5 @@ export const SteerIcon = ({ size = 14, className }: P) =>
   svg(size, className, <><path d="M4 17c4 0 5-3 7-6s3-6 9-6" /><path d="M16 3l4 2-2 4" /></>)
 export const DocIcon = ({ size = 14, className }: P) =>
   svg(size, className, <><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z" /><path d="M14 3.5V8h4M9 12h6M9 15.5h6" /></>)
+export const BellIcon = ({ size = 17, className }: P) =>
+  svg(size, className, <><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z" /><path d="M10 20.5a2.2 2.2 0 0 0 4 0" /></>)

@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
  *                show SQL -> the Sources panel opens each query
  *   voice        dictation language, read-aloud voice (server side); reading speed, auto read-aloud (here)
  *   start-up     default profile (opened after sign-in instead of the picker)
+ *   notifications  alert emails, a chat channel webhook (returned masked), quiet hours (server side: alert delivery)
  * The last settings are kept in localStorage too, so the theme is right before the first request returns.
  */
 
@@ -30,6 +31,10 @@ export interface Settings {
   default_profile: string | null
   chat_model: string | null           // the model that answers (null = the default model)
   focus_scope: string | null          // one item of the user's data scope (the default focus)
+  alert_email: boolean                 // alerts that list email are emailed to the account's address
+  alert_chat_webhook: string | null    // masked by the server ("https://host/…abcd"); send a new URL to replace it
+  quiet_hours_start: number | null     // local hours: email / chat alerts are held until quiet_hours_end
+  quiet_hours_end: number | null
 }
 export interface SettingsOptions {
   tts_voices: string[]; default_tts_voice: string
@@ -39,12 +44,14 @@ export interface SettingsOptions {
   scope_items: { id: string; name: string }[]
   profiles: { profile: string; display_name: string; persona_name: string }[]
   chat_models: ChatModel[]; default_chat_model: string   // models the person can answer with (default first)
+  alerts_enabled: boolean; email_available: boolean; email: string | null; webhook_hosts: string[]
 }
 
 export const DEFAULTS: Settings = {
   theme: 'system', density: 'comfortable', font_family: 'default', font_size: 'medium', response_style: 'balanced',
   number_format: 'full', custom_instructions: '', show_sql: false, stt_language: 'auto', tts_voice: null, tts_speed: 1,
   auto_read_aloud: false, live_voice: null, default_profile: null, chat_model: null, focus_scope: null,
+  alert_email: true, alert_chat_webhook: null, quiet_hours_start: null, quiet_hours_end: null,
 }
 const LOCAL = 'ric:settings'
 

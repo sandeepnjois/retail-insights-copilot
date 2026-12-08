@@ -5,10 +5,11 @@
  * the running answer with a queued question.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, ApiError, rememberModelLabels, streamTurn, uploadFile } from '../api'
+import { alertsApi, api, ApiError, rememberModelLabels, streamTurn, uploadFile } from '../api'
+import { alertsChanged } from '../alerts'
 import { makeCompleter, type Vocabulary } from '../complete'
 import { MAX_FILES_PER_CHAT, MAX_UPLOAD_MB, kindOf, pendingState, type PendingFile } from '../files'
-import type { Block, ChartBlock, CitationBlock, Conversation, Credits, FileBlock, Me, Message, Step, Upload } from '../types'
+import type { AlertBlock, Block, ChartBlock, CitationBlock, Conversation, Credits, FileBlock, Me, Message, Step, Upload } from '../types'
 import { ChatFiles } from './ChatFiles'
 import { Composer, type QueuedQuestion } from './Composer'
 import { refillTime } from './Credits'
@@ -28,6 +29,7 @@ interface LiveTurn {
   charts: ChartBlock[]
   sources: CitationBlock[]                 // rows of the live charts (sent with each chart event)
   files: FileBlock[]                       // files the Report Builder created this turn
+  alerts: AlertBlock[]                     // alerts set or changed this turn
   draft: string
   running: boolean
   stopping: boolean                        // Stop pressed; waiting for the server to save what was done
@@ -55,7 +57,7 @@ async function streamRetrying(retries: number, ...args: Parameters<typeof stream
 }
 const textOf = (m: Message) => m.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('\n\n')
 
-export function ChatView({ me, conversationId, focusKey, title, onCreated, onTitle, onActivity, pick, prefill, onFilesChanged, onChatFiles, onCredits }: {
+export function ChatView({ me, conversationId, focusKey, title, onCreated, onTitle, onActivity, pick, prefill, onFilesChanged, onChatFiles, onCredits, ask }: {
   me: Me
   conversationId: string | null
   focusKey?: number                                  // New chat (button or shortcut): put the cursor in the box
@@ -68,6 +70,8 @@ export function ChatView({ me, conversationId, focusKey, title, onCreated, onTit
   onFilesChanged?: () => void
   onChatFiles?: (conversationId: string, count: number) => void   // keeps the sidebar paperclip in sync
   onCredits?: (credits: Credits) => void                           // balance after each turn
+  // "Why did this alert fire?": ask this question in a new chat and link the chat to the notification
+  ask?: { question: string; eventId: string; n: number } | null
 }) {
   const [messages, setMessages] = useState<Message[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -267,7 +271,8 @@ export function ChatView({ me, conversationId, focusKey, title, onCreated, onTit
   }
 
   // retries: how often to try again when the chat is still busy (queued questions; see streamRetrying)
-  const send = async (text: string, opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh'; replaceFrom?: number; retries?: number } = {}) => {
+  const send = async (text: string, opts: { parentMessageId?: string | null; cache?: 'use' | 'refresh'; replaceFrom?: number; retries?: number
+                                            alertEventId?: string } = {}) => {
     if (live?.running) return
     setNotice(null)
     stickToBottom.current = true
@@ -282,7 +287,7 @@ export function ChatView({ me, conversationId, focusKey, title, onCreated, onTit
     if (opts.replaceFrom == null) setPending((l) => l.filter((p) => pendingState(p) === 'failed'))
     const temp: Message = { message_id: `temp-${Date.now()}`, parent_message_id: null, role: 'user',
       content: [{ type: 'text', text }, ...attachBlocks], status: 'complete', created_at: new Date().toISOString() }
-    setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], files: [], draft: '',
+    setLive({ user: temp, assistantId: null, steps: [], charts: [], sources: [], files: [], alerts: [], draft: '',
               running: true, stopping: false, error: null, context: null, steered: [] })
 
     let cid = conversationId
@@ -295,6 +300,7 @@ export function ChatView({ me, conversationId, focusKey, title, onCreated, onTit
         cid = c.conversation_id
         justCreated.current = cid
         onCreated(c)
+        if (opts.alertEventId) alertsApi.linkConversation(opts.alertEventId, cid).then(alertsChanged).catch(() => {})
       }
       const id = cid
       runningCid.current = id
@@ -336,6 +342,12 @@ export function ChatView({ me, conversationId, focusKey, title, onCreated, onTit
           case 'diagnosis': {       // a driver-tree walk: drawn as soon as the Diagnostic Analyst returns it
             const src = data.source as CitationBlock
             setLive((l) => l && { ...l, sources: [...l.sources.filter((x) => x.id !== src.id), src] })
+            break
+          }
+          case 'alert': {           // an alert set or changed by this turn: its card shows under the answer
+            const a = data.alert as AlertBlock
+            setLive((l) => l && { ...l, alerts: [...l.alerts.filter((x) => x.rule_id !== a.rule_id), a] })
+            alertsChanged()
             break
           }
           case 'file':
@@ -405,6 +417,15 @@ export function ChatView({ me, conversationId, focusKey, title, onCreated, onTit
       runningCid.current = null
     }
   }
+
+  // "Why did this alert fire?" (Alerts panel): the question is asked in a new chat, linked to the notification
+  const asked = useRef(0)
+  useEffect(() => {
+    if (!ask || asked.current === ask.n || conversationId || live?.running) return
+    asked.current = ask.n
+    send(ask.question, { alertEventId: ask.eventId })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ask?.n, conversationId])
 
   // Stop: the server cancels the agents and saves what was done; the stream then ends with `turn.cancelled`.
   const stop = async () => {
@@ -525,7 +546,7 @@ export function ChatView({ me, conversationId, focusKey, title, onCreated, onTit
                     message={{ message_id: live.assistantId ?? 'pending', parent_message_id: null, role: 'assistant',
                                content: [], status: 'streaming', created_at: '' }}
                     live={{ steps: live.steps, running: live.running, draft: live.draft, charts: live.charts,
-                            sources: live.sources, files: live.files, steered: live.steered }} />}
+                            sources: live.sources, files: live.files, alerts: live.alerts, steered: live.steered }} />}
               {live.running && !live.error && live.stopping &&
                 <div className="stopping-note muted small" role="status"><span className="spinner" /> Stopping… saving what was done so far</div>}
             </>

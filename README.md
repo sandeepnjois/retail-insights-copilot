@@ -82,7 +82,7 @@ These give the assistant something real to find.
 │       └── docs/db/, .tbls/        # schema docs for this deployment
 ├── BE/                             # backend: the platform (uv project, Python 3.12)
 │   ├── db/tenant/                  # 000 tenant schema + scope contract · 900 knowledge base (pgvector) + grants
-│   ├── db/app/                     # app schema migrations (001-017)
+│   ├── db/app/                     # app schema migrations (001-018)
 │   ├── scripts/                    # loaders (load_tenant_data / load_app_data read the pack), run_backend.py, chat_cli.py
 │   ├── tests/                      # platform tests, incl. a non-retail fixture pack and the use-case-agnostic guard
 │   └── src/insights_copilot/
@@ -101,6 +101,8 @@ These give the assistant something real to find.
 │       │                           #      diagnostics (walks the KPI driver trees for why-questions)
 │       ├── diagnostics/            # driver trees: definition schema, the walk (attribution, segments, root
 │       │                           #   causes), registry, admin API
+│       ├── alerts/                 # alerts: rules (compile, window, schedule), engine (evaluate), notify (email,
+│       │                           #   chat webhooks), service, scheduler process (worker.py), API
 │       ├── predictive/             # model registry: protocol adapters (ric-model/v1, MLflow), contract checks,
 │       │                           #   repository, admin API
 │       ├── security/               # service auth + user scope (scope items), SQL guard
@@ -214,6 +216,9 @@ tenants ─< verified_queries ─< verified_query_sources >─ messages   (👍 
 tenants ─< answer_cache >─ messages                                  (first questions + the answer to reuse)
 tenants ─< models ─< model_personas >─ personas                      (predictive models hosted elsewhere: endpoint,
               └───< model_events                                       contract, who may use them, on/off, change log)
+users ─< alert_rules >─ kpi_definitions                              (alerts: KPI, stores, condition, window, cadence,
+             ├──< alert_events ─< alert_deliveries                     channels; what fired, why, email / chat sent)
+             └──< alert_audit                                          (who created / edited / paused / deleted)
 ```
 The chat model works like Claude and ChatGPT:
 - **Messages form a tree.** `parent_message_id` links each message to the one before it. Editing a
@@ -250,8 +255,10 @@ The chat model works like Claude and ChatGPT:
                         ├──A2A (SSE)──► Scenario Analyst :9106 ──MCP──► models :8105 ──HTTP──► model endpoints
                         │                 (only when the persona has an enabled model)  (hosted elsewhere; local
                         │                                                                reference host :8201)
-                        └──A2A (SSE)──► Diagnostic Analyst :9107 ──MCP──► diagnostics :8106 ──RLS──► tenant.*
-                                          (why-questions; only when the persona has an enabled driver tree)
+                        ├──A2A (SSE)──► Diagnostic Analyst :9107 ──MCP──► diagnostics :8106 ──RLS──► tenant.*
+                        │                 (why-questions; only when the persona has an enabled driver tree)
+                        └──tools set_alert / edit_alert / change_alert ─► app.alert_rules (alerts in your words)
+ alert scheduler :8107 ── checks due alerts (run_kpi, diagnose over MCP, as the owner) ─► email / chat webhooks
 ```
 
 **Stop.** While an answer is being generated, the send button becomes **Stop** (or press Esc). The turn runs in the
@@ -415,7 +422,7 @@ four checks:
 
 **SSE events** (`POST /api/conversations/{id}/messages`): `turn.started` (includes the context
 source), `agent.step` (delegations and nested MCP tool calls), `answer.delta`, `answer.reset`,
-`file` (a file the Report Builder created), `answer.completed`, `conversation.title`, `error`, `done`. The turn runs as a background task, so a
+`file` (a file the Report Builder created), `alert` (an alert set or changed: its card), `answer.completed`, `conversation.title`, `error`, `done`. The turn runs as a background task, so a
 disconnected browser doesn't lose the answer.
 
 **Try it without the UI:**
@@ -529,6 +536,7 @@ The ⚙ button in the sidebar opens **Settings**. Changes apply at once and save
 | Appearance | Theme (system / light / dark), density (comfortable / compact), font (Inter / system / serif), text size of the conversation | The browser (`data-*` attributes on `<html>`, read by `index.css`; charts and the driver-tree diagram follow the theme). Kept in localStorage too, so the theme is right before the first request |
 | Answers | Model (the AI model that answers, from the chat-model catalog), answer length (concise / balanced / detailed), numbers (12,345 or 12.3k), default focus (one item of the user's data scope, when it has several), custom instructions (up to 1,500 characters), show the queries | The orchestrator prompt as `{{user_preferences}}` (from the session context). The default focus is applied in code: a question that names no part of the user's scope (no id, name or attribute of its items) and none of `scope_wide_terms` (use-case profile) is passed to the model with a note that it is about the default focus; the saved message is unchanged and the trace shows the note. Labels use the profile's `scope_unit`, so nothing is specific to a use case. "Show the queries" opens the SQL in Sources |
 | Voice | Dictation language, read-aloud voice (`TTS_VOICES`), reading speed, read answers aloud automatically, live-voice voice (`VOICE_AGENT_VOICES`) | `/api/voice/transcribe` and `/api/voice/speak` read the user's choice; the speed is the browser's playback rate; the live voice call uses the chosen voice |
+| Notifications | Alert emails on/off, a chat channel's incoming webhook (Slack, Teams, Google Chat; shown masked), quiet hours, a test message per channel | Alert delivery (see [Alerts](#alerts)): email to the account's address, posts to the webhook (https hosts on `ALERT_WEBHOOK_HOSTS` only); email and chat alerts that fire in quiet hours are held until they end |
 | Start-up | Open this profile (accounts that work in several profiles) | After sign-in the app opens that profile instead of the role tiles (once per page load; Switch role still shows them) |
 
 - **Whose settings:** a person's settings live on their account, so they follow them into every profile they use;
@@ -831,6 +839,70 @@ edits them; after that the edit is kept.
 - "Why was S101's gross margin down in weeks 33 to 36, and what should I do about it?" · "Why did district margin drop
   in weeks 37 and 38?" · "Why is S103's labor cost so high in weeks 27 to 33?" · "Why is S104 selling so much less
   than the other stores?" · "Why is shrink so high at S104?"
+
+## Alerts
+
+"Tell me when shrink at S104 goes above 3%", "weekly, let me know if any of my stores is RED on sales vs plan", "alert
+me if conversion drops 10% week over week": people set alerts **in their own words in chat**, and each one is compiled
+into a **governed rule** on a governed KPI, never improvised SQL. The rule is checked on a schedule under the owner's
+row-level security; when it is met, the person is told in the app, by email or in their chat channel, with **why it
+fired** (the KPI's driver tree), and one click opens a chat that explains it.
+
+```
+ chat: "tell me when ..." ──► orchestrator tool set_alert (args = the rule; edit_alert / change_alert change one)
+                          ──► compile_rule: KPI in the governed catalog, units within the owner's access, condition
+                              complete ──► app.alert_rules ──► first check now
+ alert scheduler :8107 (its own process; every ALERTS_TICK_SECONDS, claims due rules with SKIP LOCKED)
+   check ─► owner's scope now ─► window: latest complete fiscal week(s) ─► run_kpi (tenant-data MCP, under RLS)
+         ─► met? ─► app.alert_events (once per rule version, window and breaching stores)
+                  ├─► diagnose (diagnostics MCP: the KPI's driver tree over the window; no LLM) ─► "Why: ..."
+                  └─► app.alert_deliveries: email (SMTP) · chat channel (Slack / Teams / Google Chat webhook)
+                        held during the person's quiet hours, retried 3 times
+ FE: 🔔 bell (unread count) ─► Alerts panel: notifications ("Why did this happen?" ─► a chat with the why-question,
+                                linked to the notification) and the person's alert rules (pause, check now, edit, delete)
+```
+
+**What a rule is** ([alerts/rules.py](BE/src/insights_copilot/alerts/rules.py), table `app.alert_rules`, migration 020):
+- **KPI**: a code from the governed catalog (`app.kpi_definitions`); its values and GREEN/AMBER/RED status come from
+  the same `run_kpi` the Data Analyst uses, so an alert and an answer always agree.
+- **Units**: store ids within the owner's access, or none for all of them (then it follows the owner's access as it
+  changes). `each` checks every store on its own; `overall` checks the KPI rolled up across them. Access is resolved
+  again on every check; an alert never widens it.
+- **Condition**: `above` / `below` a value (in the KPI's unit), `status` (e.g. RED, or AMBER and RED), `rises` /
+  `falls` by a percentage or by points vs the window before.
+- **Window**: the latest complete fiscal week, or the latest N weeks together. **Cadence**: daily, weekly (Monday) or
+  monthly (the 1st), at `ALERTS_RUN_HOUR` in the owner's timezone. **Channels**: in the app always, plus email and the
+  chat channel.
+
+**Firing**: an event is recorded once per rule version, window and set of breaching stores, so a check that sees the
+same breach again stays quiet, and editing what a rule watches lets it fire again. Each event stores the governed
+driver-tree walk for its KPI and the worst breaching store over the window (headline and root causes), when a tree
+covers the KPI: "Shrink % of sales 3.4% vs 1.4% (+2.0 pts) ... vs other stores. Root cause: loss rate within
+categories". "Why did this happen?" asks the copilot in a new chat ("Why was Shrink % of Sales 3.4% at S104 ... in
+fiscal weeks 27-39?"), which the Diagnostic Analyst answers with the interactive tree; the chat is linked to the
+notification.
+
+**Delivery** ([alerts/notify.py](BE/src/insights_copilot/alerts/notify.py)): a `Notifier` port with an SMTP email
+adapter and a chat-webhook adapter (Teams hosts get an Adaptive Card; Slack, Google Chat and others a text message).
+Webhook URLs are personal settings, so only https URLs on `ALERT_WEBHOOK_HOSTS` are ever called, and the URL is
+never shown back in full. Settings > Notifications: alert emails on/off, the chat channel webhook, quiet hours (email
+and chat held until they end; in-app is never held) and a test message per channel. Locally, `make mail` starts
+Mailpit (an inbox at http://127.0.0.1:8025).
+
+**Scheduler** ([alerts/worker.py](BE/src/insights_copilot/alerts/worker.py)): a `Scheduler` port; the default runs
+the job every `ALERTS_TICK_SECONDS`, and a managed scheduler (cron, a cloud scheduler) can call the same job instead.
+Several instances can run side by side (rules and deliveries are leased with `FOR UPDATE SKIP LOCKED`). Its heartbeat
+is in Redis and on the admin screen. Automated insights (roadmap theme 3) are meant to share it.
+
+**Admins** (Alerts tab): every alert with its owner, the rule in words and the words it was asked in, last result,
+times fired, failed deliveries and next check; pause, resume, delete or check any of them (a check runs as the
+owner); the notifications each one sent with their delivery log, and its change log (`app.alert_audit`: created,
+edited, paused, resumed, deleted, checked, by whom). On top: the scheduler's heartbeat, the channels set up and
+"run due checks now".
+
+**Try it** (district manager `laura.mitchell`): "Tell me when shrink at S104 goes above 3% over the quarter" (fires
+on its first check) · "Weekly, let me know if any of my stores is RED on sales vs plan" · "Alert me every day if
+labor cost % at S103 goes above 12%" · "Check it daily instead" · "Pause that alert" · then open the bell and "Why did this happen?".
 
 ## Governance & agent observability
 

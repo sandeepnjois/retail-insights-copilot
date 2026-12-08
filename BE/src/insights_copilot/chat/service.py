@@ -349,7 +349,7 @@ class ChatService:
             result.answer, result.charts, result.citations = (           # house style: no em dashes
                 no_em_dash(result.answer), scrub(result.charts), scrub(result.citations))
             content = [*result.blocks, {"type": "text", "text": result.answer}, *result.charts,
-                       *({"type": "file", **f} for f in result.files),
+                       *({"type": "file", **f} for f in result.files), *result.alerts,
                        *({"type": "citation", **c} for c in result.citations)]
             agents = sorted({t["agent_name"] for t in result.tool_calls if t.get("agent_name") != "copilot"})
             final = await self.repo.complete_message(
@@ -359,6 +359,7 @@ class ChatService:
                           "citations": len(result.citations), "charts": len(result.charts),
                           **({"files": len(result.files)} if result.files else {}),
                           **({"steering": result.steering} if result.steering else {}),
+                          **({"alerts": len(result.alerts)} if result.alerts else {}),
                           "prompts": {p["name"]: p["version"] for p in result.prompts}})
             await self.repo.insert_tool_calls(assistant["message_id"], result.tool_calls)
             if self._metered(user):
@@ -413,11 +414,12 @@ class ChatService:
                 # a substantive, complete first answer becomes reusable (a refresh replaces the entry it refreshed).
                 # Not when an agent failed to answer; tool errors inside an agent (a SQL retry, a chart spec fixed
                 # after validation) are normal self-correction.
-                # Turns that created files aren't reused either: the files belong to this user and this chat.
+                # Turns that created files aren't reused either: the files belong to this user and this chat. Nor
+                # are turns that set or changed alerts: the alert is this user's.
                 # Nor are model estimates: an admin may disable or revoke the model, and a replay would bypass that.
                 # Nor steered answers: they answer the question plus the notes, not the question alone.
-                if not probe or not result.citations or result.files or result.stop_reason != "end_turn" \
-                        or result.steering or any(
+                if not probe or not result.citations or result.files or result.alerts or \
+                        result.stop_reason != "end_turn" or result.steering or any(
                         c.get("kind") == "model" for c in result.citations) or any(
                         t.get("status") == "error" and t.get("agent_name") == "copilot" for t in result.tool_calls):
                     return
@@ -456,9 +458,10 @@ class ChatService:
         ms = int((time.perf_counter() - t0) * 1000)
         blocks, citations = (partial.blocks, partial.citations) if partial else ([], [])
         charts, files = (partial.charts, partial.files) if partial else ([], [])
+        alerts = partial.alerts if partial else []
         tool_calls, usage = (partial.tool_calls, partial.usage) if partial else ([], {})
         content = [*blocks, *([{"type": "text", "text": text}] if text else []), *charts,
-                   *({"type": "file", **f} for f in files), *({"type": "citation", **c} for c in citations)]
+                   *({"type": "file", **f} for f in files), *alerts, *({"type": "citation", **c} for c in citations)]
         agents = sorted({t["agent_name"] for t in tool_calls if t.get("agent_name") not in (None, "copilot")})
         final = await self.repo.complete_message(
             assistant["message_id"], content, status="cancelled", model=partial.model if partial else active_model(),

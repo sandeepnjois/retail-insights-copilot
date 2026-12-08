@@ -12,7 +12,7 @@ import { plural } from '../text'
 
 const AGENT_ICON: Record<string, string> = {
   copilot: '◆', data_analyst: '▦', knowledge_advisor: '❏', document_analyst: '⎘', viz_designer: '◔', scenario_analyst: '◇',
-  diagnostic_analyst: '⑂', report_builder: '▤', kpi_catalog: '≡',
+  diagnostic_analyst: '⑂', report_builder: '▤', kpi_catalog: '≡', alerts: '◉',
 }
 
 /** Three dots that rise and fall in turn: something is being worked on. */

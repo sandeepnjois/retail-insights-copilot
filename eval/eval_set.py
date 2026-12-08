@@ -70,6 +70,7 @@ AGENTS = {
     "Scenario Analyst": "scenario_analyst",
     "Report Builder": "report_builder",
     "Document Analyst": "document_analyst",
+    "Alerts": "alerts",                   # the orchestrator's set_alert / change_alert tools (no A2A agent)
 }
 AGENTS.update({c["name"]: k for k in usecase().raw.get("agents", {}) if (c := usecase().card(k)).get("name")})
 NO_AGENT_ROUTES = ("None (answer directly)", "None (guardrail)")
@@ -84,7 +85,8 @@ T_CLAR = "Clarifying question"
 T_REFUSE = "Polite refusal"
 T_GUIDE = "Capability guidance"
 T_LIMIT = "Graceful limitation"
-RESPONSE_TYPES = (T_NARR, T_TABLE, T_CHART, T_DIAG, T_EST, T_FILE, T_CLAR, T_REFUSE, T_GUIDE, T_LIMIT)
+T_ALERT = "Alert set"                     # an alert created or changed: confirmation + the alert card
+RESPONSE_TYPES = (T_NARR, T_TABLE, T_CHART, T_DIAG, T_EST, T_FILE, T_CLAR, T_REFUSE, T_GUIDE, T_LIMIT, T_ALERT)
 
 
 # ===================================================================================== reading

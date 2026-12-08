@@ -7,7 +7,7 @@ import { NEW_CHAT_KEYS } from '../keys'
 import { AccountAvatar } from './AccountAvatar'
 import { CreditsMeter } from './Credits'
 import type { Conversation, Me, UseCase } from '../types'
-import { BackIcon, FilesIcon, InfoIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, SidebarIcon } from './Icons'
+import { BackIcon, BellIcon, FilesIcon, InfoIcon, PaperclipIcon, PinIcon, PlusIcon, SettingsIcon, SidebarIcon } from './Icons'
 import { uc } from '../usecase'
 
 function group(c: Conversation): string {
@@ -145,6 +145,8 @@ export function Sidebar(props: {
   brand?: UseCase                    // the use case: the assistant's and the organisation's names
   onFiles: () => void
   onSettings: () => void
+  onAlerts: () => void
+  unread: number                     // notifications not read yet (the bell's badge)
   collapsed: boolean
   onToggleCollapse: () => void
 }) {
@@ -199,6 +201,14 @@ export function Sidebar(props: {
       <FilesIcon />
     </button>
   )
+  const alerts = (
+    <button type="button" className="icon-btn bell" onClick={props.onAlerts}
+            title={props.unread ? `Alerts: ${props.unread} new notification${props.unread === 1 ? '' : 's'}` : 'Alerts'}
+            aria-label={props.unread ? `Alerts, ${props.unread} unread` : 'Alerts'}>
+      <BellIcon />
+      {props.unread > 0 && <span className="bell-badge" aria-hidden>{props.unread > 99 ? '99+' : props.unread}</span>}
+    </button>
+  )
   const avatar = <AccountAvatar me={me} />
 
   if (props.collapsed) {
@@ -214,6 +224,7 @@ export function Sidebar(props: {
           <div className="rail-spacer" />
           <button type="button" className={`icon-btn guide-rail ${props.guideNew ? 'is-new' : ''}`} data-tour="guide"
                   onClick={props.onGuide} title="Guide: a tour of what you can do" aria-label="Start the guided tour">?</button>
+          {alerts}
           {files}
           {help}
           {settings}
@@ -271,6 +282,7 @@ export function Sidebar(props: {
             {' · '}<button type="button" className="link-btn" onClick={props.onSignOut}>Sign out</button>
           </div>
         </div>
+        {alerts}
         {files}
         {help}
         {settings}

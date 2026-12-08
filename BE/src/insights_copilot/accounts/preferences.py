@@ -27,7 +27,9 @@ from insights_copilot.config import settings
 
 ACCOUNT_FIELDS = ("theme", "density", "font_family", "font_size", "response_style", "number_format",
                   "custom_instructions", "show_sql", "stt_language", "tts_voice", "tts_speed", "auto_read_aloud",
-                  "live_voice", "default_profile", "chat_model")
+                  "live_voice", "default_profile", "chat_model",
+                  # notifications (alerts): personal, so they follow the person into every role
+                  "alert_email", "alert_chat_webhook", "quiet_hours_start", "quiet_hours_end")
 WORKSPACE_FIELDS = ("focus_scope",)
 
 # Dictation languages offered (speech-to-text detects the language when "auto")
@@ -53,6 +55,10 @@ class Preferences(BaseModel):
     default_profile: str | None = None
     chat_model: str | None = Field(None, max_length=120)      # None = the default model (LLM_MODEL_ID)
     focus_scope: str | None = Field(None, max_length=40)
+    alert_email: bool = True                                   # alerts that list email are emailed to the account
+    alert_chat_webhook: str | None = Field(None, max_length=500)   # a chat channel's incoming webhook (https)
+    quiet_hours_start: int | None = Field(None, ge=0, le=23)   # local hours: email / chat held until the end
+    quiet_hours_end: int | None = Field(None, ge=0, le=23)
 
     @field_validator("custom_instructions", mode="before")
     @classmethod
@@ -79,6 +85,18 @@ class PreferencesPatch(BaseModel):
     default_profile: str | None = None
     chat_model: str | None = Field(None, max_length=120)
     focus_scope: str | None = Field(None, max_length=40)
+    alert_email: bool | None = None
+    alert_chat_webhook: str | None = Field(None, max_length=500)
+    quiet_hours_start: int | None = Field(None, ge=0, le=23)
+    quiet_hours_end: int | None = Field(None, ge=0, le=23)
+
+
+def mask_webhook(url: str | None) -> str | None:
+    """A chat webhook URL as the settings screen shows it: the host and the last characters (the URL is a secret)."""
+    if not url:
+        return None
+    from urllib.parse import urlparse
+    return f"https://{urlparse(url).hostname or ''}/…{url[-4:]}"
 
 
 def tts_voices() -> list[str]:

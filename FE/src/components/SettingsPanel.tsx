@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { alertsApi, ApiError } from '../api'
 import type { ChatModel } from '../types'
 import { settingsStore, useSettings, type Settings } from '../settings'
 import { CloseIcon } from './Icons'
@@ -9,7 +10,7 @@ import { CloseIcon } from './Icons'
  * custom instructions shape the next answers; voices and dictation language act on the next voice request.
  */
 
-type Section = 'appearance' | 'answers' | 'voice' | 'startup'
+type Section = 'appearance' | 'answers' | 'voice' | 'notifications' | 'startup'
 
 function Segmented<T extends string>({ value, options, onChange, label }: {
   value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; label: string
@@ -67,6 +68,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
 
   const sections: { id: Section; label: string }[] = [
     { id: 'appearance', label: 'Appearance' }, { id: 'answers', label: 'Answers' }, { id: 'voice', label: 'Voice' },
+    ...(opts?.alerts_enabled !== false ? [{ id: 'notifications' as Section, label: 'Notifications' }] : []),
     ...(opts?.profiles.length ? [{ id: 'startup' as Section, label: 'Start-up' }] : []),
   ]
   const status = settingsStore.status === 'saving' ? 'Saving…' : settingsStore.status === 'saved' ? 'Saved' :
@@ -189,6 +191,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                 )}
               </>
             )}
+            {section === 'notifications' && <Notifications />}
             {section === 'startup' && opts && (
               <>
                 <h3>Start-up</h3>
@@ -205,5 +208,79 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
+  )
+}
+
+const HOURS = Array.from({ length: 24 }, (_, h) => ({ h, label: new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' }) }))
+
+/** Settings > Notifications: how alerts reach the person outside the app (they always show under the bell). */
+function Notifications() {
+  const s = useSettings()
+  const opts = settingsStore.options
+  const set = (patch: Partial<Settings>) => settingsStore.set(patch)
+  const [hook, setHook] = useState('')
+  const [editingHook, setEditingHook] = useState(!s.alert_chat_webhook)
+  const [test, setTest] = useState<{ channel: string; text: string; ok: boolean } | null>(null)
+  const quiet = s.quiet_hours_start != null && s.quiet_hours_end != null
+
+  const sendTest = async (channel: 'email' | 'chat') => {
+    setTest({ channel, text: 'Sending…', ok: true })
+    await settingsStore.flush()
+    try { const r = await alertsApi.test(channel); setTest({ channel, text: `Sent to ${r.sent_to}.`, ok: true }) }
+    catch (e) { setTest({ channel, text: e instanceof ApiError ? e.message : 'Not sent.', ok: false }) }
+  }
+  const saveHook = async () => {
+    set({ alert_chat_webhook: hook.trim() || null })
+    await settingsStore.flush()
+    if (settingsStore.status !== 'error') { setHook(''); setEditingHook(false) }
+  }
+  return (
+    <>
+      <h3>Notifications</h3>
+      <p className="section-sub">How your alerts reach you outside the app. They always appear under the bell in the sidebar;
+        each alert says which of these it uses. Set alerts in chat (“tell me when …”) or under the bell.</p>
+      <Row label="Email" help={opts?.email_available
+        ? <>Alerts that use email go to <strong>{opts.email ?? 'your account address'}</strong>.</>
+        : 'Email isn\'t set up on this deployment yet (an admin sets SMTP).'}>
+        <div className="setting-inline">
+          <Switch label="Email me alerts" on={s.alert_email && !!opts?.email_available} onChange={(v) => set({ alert_email: v })} />
+          {opts?.email_available && s.alert_email &&
+            <button type="button" className="link-btn" onClick={() => sendTest('email')}>Send a test</button>}
+        </div>
+        {test?.channel === 'email' && <div className={`small ${test.ok ? 'muted' : 'error-text'}`}>{test.text}</div>}
+      </Row>
+      <Row stacked label="Chat channel" help={<>Post alerts to a Slack, Teams or Google Chat channel: paste the channel’s incoming
+        webhook link (https, from {(opts?.webhook_hosts ?? []).join(', ') || 'your chat app'}). Only you can see it here.</>}>
+        {!editingHook && s.alert_chat_webhook ? (
+          <div className="setting-inline">
+            <code className="small">{s.alert_chat_webhook}</code>
+            <button type="button" className="link-btn" onClick={() => sendTest('chat')}>Send a test</button>
+            <button type="button" className="link-btn" onClick={() => { setEditingHook(true); setHook('') }}>Replace</button>
+            <button type="button" className="link-btn danger" onClick={() => { set({ alert_chat_webhook: null }); setEditingHook(true) }}>Remove</button>
+          </div>
+        ) : (
+          <div className="setting-inline">
+            <input type="url" value={hook} placeholder="https://hooks…" aria-label="Chat channel webhook" className="setting-url"
+                   onChange={(e) => setHook(e.target.value)} />
+            <button type="button" className="btn" disabled={!hook.trim()} onClick={saveHook}>Save</button>
+            {s.alert_chat_webhook && <button type="button" className="link-btn" onClick={() => setEditingHook(false)}>Cancel</button>}
+          </div>
+        )}
+        {test?.channel === 'chat' && <div className={`small ${test.ok ? 'muted' : 'error-text'}`}>{test.text}</div>}
+      </Row>
+      <Row label="Quiet hours" help={quiet ? 'Email and chat alerts that fire in these hours (your time zone) are sent when they end.'
+        : 'Hold email and chat alerts overnight.'}>
+        <div className="setting-inline">
+          <Switch label="Quiet hours" on={quiet} onChange={(v) => set(v ? { quiet_hours_start: 20, quiet_hours_end: 7 } : { quiet_hours_start: null, quiet_hours_end: null })} />
+          {quiet && <>
+            <select value={s.quiet_hours_start ?? 20} aria-label="Quiet from" onChange={(e) => set({ quiet_hours_start: Number(e.target.value) })}>
+              {HOURS.map((x) => <option key={x.h} value={x.h}>{x.label}</option>)}</select>
+            <span className="muted small">to</span>
+            <select value={s.quiet_hours_end ?? 7} aria-label="Quiet until" onChange={(e) => set({ quiet_hours_end: Number(e.target.value) })}>
+              {HOURS.map((x) => <option key={x.h} value={x.h}>{x.label}</option>)}</select>
+          </>}
+        </div>
+      </Row>
+    </>
   )
 }

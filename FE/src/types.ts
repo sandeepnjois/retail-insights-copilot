@@ -91,6 +91,76 @@ export interface GeneratedFile {
 }
 export type FileBlock = { type: 'file' } & GeneratedFile
 export type Block = TextBlock | ToolUseBlock | ToolResultBlock | CitationBlock | ChartBlock | AttachmentBlock | FileBlock
+  | AlertBlock
+
+// ---- alerts ------------------------------------------------------------------------------------------
+export type AlertCondition = 'above' | 'below' | 'status' | 'rises' | 'falls'
+export type AlertCadence = 'daily' | 'weekly' | 'monthly'
+export type AlertChannel = 'in_app' | 'email' | 'chat'
+export type AlertStatus = 'new' | 'ok' | 'firing' | 'no_data' | 'error'
+export interface AlertKpi { kpi_code: string; kpi_name: string; unit: string; direction: string }
+/** One unit's value in a check (scope_id '*' = the rollup across the units). */
+export interface AlertValue { scope_id: string; name: string; value: number | null; status: string | null; previous?: number | null; change?: number | null }
+export interface AlertCheck {
+  status: AlertStatus; message: string; period?: { first: number; last: number; text: string }
+  values: AlertValue[]; breaches?: AlertValue[]; event_id: string | null; already_notified?: boolean; checked_at?: string
+}
+/** The fields a person sets (chat tool arguments / the form). */
+export interface AlertFields {
+  kpi_code: string; condition: AlertCondition; threshold: number | null; change_basis: 'percent' | 'absolute'
+  statuses: string[]; scope_ids: string[]; combine: 'each' | 'overall'; window_periods: number; cadence: AlertCadence
+  channels: AlertChannel[]; name: string
+}
+export interface AlertRule extends Omit<AlertFields, 'kpi_code'> {
+  rule_id: string; enabled: boolean; version: number; origin: 'chat' | 'form' | 'admin'; request_text: string | null
+  kpi: AlertKpi; scope: { id: string; name: string }[]; description: string; persona_code: string
+  next_run_at: string; last_run_at: string | null; last_status: AlertStatus; last_result: Partial<AlertCheck>
+  last_error: string | null; fired_count: number; last_fired_at: string | null; created_at: string
+  check?: AlertCheck | null
+}
+/** The alert card under a chat answer that created or changed an alert. */
+export type AlertBlock = {
+  type: 'alert'; action: 'created' | 'edited' | 'paused' | 'resumed' | 'deleted'; rule_id: string; name: string; description: string
+  kpi: AlertKpi; scope: { id: string; name: string }[]; condition: AlertCondition; threshold: number | null
+  statuses: string[]; cadence: AlertCadence; channels: AlertChannel[]; enabled: boolean; window_periods: number
+  check: AlertCheck | null
+}
+export interface AlertDiagnosis {
+  tree_key: string; tree_name?: string; headline: string; for?: string
+  root_causes: { node_id: string; label: string; share_of_root?: number; confidence?: string; path_text?: string }[]
+}
+/** A notification: an alert that fired. */
+export interface AlertEvent {
+  event_id: string; rule_id: string; rule_name: string; kpi_code: string; kpi_name: string; period_key: string
+  title: string; message: string; breaches: (AlertValue & { text: string })[]; diagnosis: AlertDiagnosis | null
+  detail: { period?: { text: string } }; conversation_id: string | null; fired_at: string; read_at: string | null
+  deliveries?: { channel: string; status: string; error: string | null }[]; question?: string
+}
+export interface AlertOptions {
+  kpis: (AlertKpi & { description: string; mine: boolean })[]
+  scope_items: { id: string; name: string }[]
+  cadences: { value: AlertCadence; label: string }[]
+  channels: Record<AlertChannel, { available: boolean; reason?: string }>
+  default_channels: AlertChannel[]
+  words: { unit: string; units: string; group: string; period: string; periods: string }
+  max_alerts: number
+}
+export interface AdminAlertRow extends Omit<AlertRule, 'kpi' | 'scope' | 'last_result' | 'check'> {
+  user_id: string; username: string; display_name: string; account_username: string; kpi_code: string; kpi_name: string
+  unit: string; events: number; failed_deliveries: number
+}
+export interface AdminAlerts {
+  alerts: AdminAlertRow[]
+  stats: { days: number; events: number; deliveries: Record<string, Record<string, number>> }
+  scheduler: { enabled: boolean; tick_seconds: number; run_hour: number
+               heartbeat: { started_at: number; ticks: number; last: Record<string, number | string> & { at: number } | null } | null }
+  channels: { email: { available: boolean; from: string | null; host: string | null }; chat: { available: boolean; hosts: string[] } }
+}
+export interface AdminAlertDetail extends AlertRule {
+  owner: { username: string; display_name: string; timezone: string }
+  events: (Omit<AlertEvent, 'deliveries'> & { deliveries: { channel: string; status: string; target: string | null; attempts: number; error: string | null; sent_at: string | null }[] })[]
+  audit: { action: string; detail: Record<string, unknown>; created_at: string; actor: string | null }[]
+}
 
 // ---- user uploads ----------------------------------------------------------------------------------
 export type DocKind = 'pdf' | 'slides' | 'spreadsheet' | 'document' | 'text'

@@ -43,6 +43,7 @@ the client's own cloud, so it is quick to implement wherever the client is.
 | Generated outputs | "Make a deck of this", "export that to Excel", "write this up as a PDF": the Report Builder turns a conversation into DOCX, PDF, Markdown, PPTX (native charts, speaker notes), XLSX, CSV, infographics and AI images, checked against the data the user saw, branded from the profile, kept in the file library (theme 5) |
 | Driver-tree diagnosis | "Why were sales down in weeks 29-32?": a Diagnostic Analyst walks the organisation's governed KPI driver trees (net sales, margin, labor, shrink) the same way every time: attribution of the change to each driver, the segments where it sits, root causes with confidence, shown as an interactive tree; admins manage the trees (theme 2) |
 | What-if & forecasts | "What if we cut weekday labor hours by 10%?", "what will sales be next month?": predictive models hosted outside the copilot are registered by admins (endpoint, personas, on/off, health, test runs) and run by a Scenario Analyst agent over a `models` MCP server; estimates are cited as `[M#]` with their range and caveats (theme 1) |
+| Alerts | "Tell me when shrink at S104 goes above 3%", "weekly, if any store is RED on sales vs plan": alerts set in chat compile into governed rules on governed KPIs, checked on a schedule under the owner's access, explained by the KPI's driver tree, delivered in the app, by email and to Slack / Teams / Google Chat with quiet hours; a bell with notifications and "why did this happen?"; admins see and manage every alert (theme 4) |
 | Settings | A Settings panel: theme, density, font and text size; answer length, number format, a default focus, custom instructions and showing the queries; dictation language, read-aloud voice and speed, auto read-aloud and the live-voice voice; a default profile. They reach the prompts, voice calls, UI and the answer-cache key (theme 7) |
 | Prompts | Generic agent prompts versioned in the MLflow Prompt Registry, editable without a deploy. Use-case and persona specifics are variables from a use-case profile and a per-user session context in Redis. Every trace is linked to the prompt versions it used |
 | Use-case packs | The platform names no domain: each client is a pack in `usecases/<name>/` (tenant DDL + data, KPIs, knowledge documents, personas, driver trees, wording, theme, eval set) with a binding that maps the generic scope unit, period and knowledge base onto its tables; `USECASE` selects it, a guard test keeps domain words out of platform code. `usecases/retail/` is the reference pack |
@@ -157,22 +158,41 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   ("📉 S103 conversion fell for 3 weeks; driver: weekday coverage"). Each item opens a chat with
   the context loaded.
 - **How:**
-  - A scheduler (port: `Scheduler`) runs detectors: threshold breaches, anomalies, trend changes,
-    peer outliers and plan gaps.
+  - The alert scheduler (port: `Scheduler`, shipped with theme 4) runs detectors: threshold breaches, anomalies,
+    trend changes, peer outliers and plan gaps. Delivery reuses the alerts' Notifier port and the bell.
   - Detectors run over governed KPIs and the driver tree. An LLM ranks, deduplicates and writes up
     the findings, with citations as in chat.
   - New table `app.insights`, with read and dismiss state and feedback so the ranking learns.
   - Shown on the welcome screen and in dashboards, with optional email or Teams digests.
 
-### 4. Alerts
-- **What:** users set alerts in natural language ("tell me when shrink at S104 goes above 3%", "weekly
-  if any store is RED on sales vs plan"). Each alert compiles into a governed rule.
-- **How:**
-  - Table `app.alert_rules` (KPI, scope, condition, cadence, channel).
-  - Evaluated by the same scheduler as insights. Delivered in-app and through notification adapters
-    (email, Teams/Slack, mobile push).
-  - Each alert links to a diagnostic answer explaining *why* it fired.
-  - Admin can see and manage everyone's alerts.
+### 4. Alerts ✅ first increment shipped
+- **What:** users set alerts in natural language ("tell me when shrink at S104 goes above 3%", "weekly if any store
+  is RED on sales vs plan"). Each alert compiles into a governed rule.
+- **Shipped:**
+  - **Alerts in the user's words**: the orchestrator's `set_alert` / `edit_alert` / `change_alert` tools turn "tell me when ...",
+    "let me know if ... drops 10%", "pause that alert" into a rule on a KPI from the governed catalog: units within the
+    user's access (or all of them), above / below a value, a RED / AMBER status, or a rise / fall vs the previous
+    window, over the latest N weeks, daily / weekly / monthly, on chosen channels. It is checked once right away and
+    shown as a card under the answer. A form under the bell does the same.
+  - **Governed checks**: `app.alert_rules` (migration 020), checked by an **alert scheduler** process (a `Scheduler`
+    port; an interval loop by default, safe to run several) through the same `run_kpi` and driver-tree tools the chat
+    uses, under the owner's row-level security, resolved again on every check. An event is recorded once per rule
+    version, window and set of breaching stores.
+  - **Why it fired**: each event carries the KPI's driver-tree walk over the window (deterministic, no LLM), and
+    "Why did this happen?" opens a chat with the why-question, linked to the notification.
+  - **Delivery** through a `Notifier` port: in-app (the bell, with unread count), email (SMTP) and chat-channel
+    webhooks (Slack, Teams with an Adaptive Card, Google Chat; https hosts on an allow list), with quiet hours,
+    retries and a delivery log. Settings > Notifications holds the person's channels.
+  - **Admin**: an Alerts tab with everyone's alerts, owners, results, deliveries and change log; pause, resume,
+    delete, check as the owner, run due checks now; the scheduler's heartbeat and the channels set up.
+- **Next:**
+  - Digests: one message a day or week with every alert that fired, instead of one per alert.
+  - Mobile push and a Teams / Slack app (actions in the message: snooze, open, acknowledge), through the Notifier port.
+  - Alerts on driver-tree nodes and on anomalies (a move outside the usual range) rather than fixed thresholds, shared
+    with automated insights (theme 3).
+  - Acknowledge and snooze, and turning a fired alert into a tracked action (theme 27).
+  - Data-arrival triggers (check when the pipeline loads a new period) through the AnalyticsStore port (theme 12).
+  - Team alerts set by a manager for their people, filtered by each recipient's access.
 
 ### 5. Generated outputs: reports, decks, PDFs, images and infographics ✅ first increment shipped
 - **What:** "Turn this into a 5-slide deck for my WBR", "Export this as a PDF report", "Make an
@@ -762,7 +782,7 @@ The themes depend on each other, so foundations come first.
 | **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding |
 | **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics (first increment ✅) · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down · 37 External context (source APIs and curated sources first, open web later) | Turns the copilot from a reporter into an analyst; annotations, data health and market context explain what the internal numbers alone can't |
 | **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
-| **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
+| **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts (first increment ✅) · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
 | **D. Personal** | Fits each user | 7 Settings (first increment ✅) · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
 | **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine · 33 Copilot as MCP / A2A server · 34 Agent registry | Needs a solid permission and audit model (A) and good content to export (B, C) |
 | **F. Decide** | Decision intelligence | 20 Decision intelligence | Combines diagnostics, simulation, context and actions into the decision loop |

@@ -35,6 +35,9 @@ FE (React 19 + Vite, :5173)
                         models :8105 (registered predictive models) ──HTTP──► model endpoints (hosted elsewhere;
                                                                             a pack's reference host :8201)
                         diagnostics :8106 (KPI driver trees: the deterministic walk, under RLS)
+      → orchestrator tools set_alert / edit_alert / change_alert (alerts/; no agent): alerts in the user's words
+  alert scheduler :8107 (alerts/worker.py, its own process; port = /health): checks due alerts via tenant_data run_kpi +
+                         diagnostics diagnose (as the owner), delivers email / chat webhooks
 ```
 - Infrastructure (docker compose): Postgres 17 + pgvector on :5433, Redis on :6380, MLflow on 127.0.0.1:5050
   and RustFS (S3-compatible, not MinIO) on :9000.
@@ -43,7 +46,7 @@ FE (React 19 + Vite, :5173)
   `BE/config/chat_models.yaml` (built by `scripts/sync_chat_models.py`, tool-calling checked). The turn's model is a contextvar
   (`llm.use_model` / `active_model`), set by the chat service and by each agent from the A2A metadata `llm_model`;
   `chat_model()` uses it. Read `active_model()`, not `settings().llm_model`, in turn code.
-- SSE events a turn emits: `agent.step`, `steer.applied` (`{texts}`), `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `answer.completed`
+- SSE events a turn emits: `agent.step`, `steer.applied` (`{texts}`), `answer.delta`, `chart` (`{chart, sources}`), `diagnosis` (`{source}`), `file` (`{file}`), `alert` (`{alert}`: card), `answer.completed`
   (or `turn.cancelled` when the user presses Stop: `POST /api/conversations/{id}/stop`; the partial answer is saved as
   status `cancelled` and A2A agents get `tasks/cancel`),
   `suggestions` (an empty list when follow-ups are skipped) and `done`.
@@ -112,6 +115,18 @@ FE (React 19 + Vite, :5173)
   tables. A diagnosis is never a data card or a chart; the Redis window keeps its node table, not the tree.
   Seeded trees follow their file on `make db-app` until an admin edits one (origin `admin`). Admin: Driver trees tab,
   `/api/admin/driver-trees` (validate = schema + SQL guard + LIMIT 0 dry run).
+- **Alerts.** `alerts/`: `rules.py` (AlertSpec = the chat tool's args and the form; `compile_rule` against the governed
+  KPI and the owner's units; windows of the latest complete periods; `next_run` in the owner's timezone; quiet hours),
+  `engine.py` (evaluate `run_kpi` results: each unit or the rollup; above/below/status/rises/falls), `sources.py`
+  (KpiSource over MCP: `run_kpi` with `scope_ids` narrowing, `list_driver_trees` + `diagnose`), `notify.py` (Notifier
+  port: SMTP email, chat webhooks with a host allow list; Teams = Adaptive Card), `service.py` (create/edit/check/deliver,
+  chat hooks), `worker.py` (Scheduler port + the scheduler process, Redis heartbeat `alerts:scheduler`), `router.py`
+  (`/api/alerts*`, `/api/admin/alerts*`). Tables `app.alert_rules / alert_events / alert_deliveries / alert_audit`
+  (migration 020, generic `scope_ids`); notification settings on the ACCOUNT row of `app.user_preferences`
+  (`alert_email`, `alert_chat_webhook` (returned masked), quiet hours). Rules belong to the WORKSPACE (its scope); access
+  is resolved again on every check. Events dedupe on (rule version, period window, breaching units). Prompt: registry
+  `orchestrator_alerts` ({{alert_kpis}}, {{alert_list}}). Turns that set alerts are never answer-cached. FE: bell +
+  `AlertsPanel.tsx`, `AlertCard.tsx`, `alerts.ts`, Settings > Notifications, admin `AlertsTab.tsx`.
 - **Voice.** Read-aloud: `/api/voice/speak` (TTS_MODEL_ID default `gemini-3.8-flash-lite-tts`, voice Leda, WAV; style
   from `TTS_INSTRUCTIONS`). Voice mode: WebSocket `/api/voice/live` (`api/voice_live.py`) relays the browser's mic to the
   gateway's realtime API (`VOICE_AGENT_MODEL`, default `grok-voice-3-0`), used only to transcribe and to read text.
@@ -136,6 +151,7 @@ FE (React 19 + Vite, :5173)
 | `.../prompts/` | registry client, templates, session context |
 | `.../outputs/` | generated files: document model, checks, renderers, repository, `/api/outputs` router |
 | `.../predictive/` | model registry: protocol adapters, contract checks, repository, admin router |
+| `.../alerts/` | alerts: rules, evaluation, notifiers, service, scheduler process, API |
 | `.../diagnostics/` | driver trees: definition schema, the walk, registry, admin router (trees live in the pack) |
 | `.../accounts/`, `admin/`, `verified/`, `uploads/`, `security/` | sign-in and credits, governance API, verified SQL, user files, service auth and SQL guard |
 | `.../llm.py`, `observability.py` | LLM client (incl. `repair_tool_names`), tracing |
@@ -204,4 +220,8 @@ S101–S104, `platform.admin`).
   is a `<read>` item + `response.create` with `metadata`. Keep the voice stateless (delete items) or it embellishes.
 - Test voice mode from a script with a WebSocket client against :8019 (session cookie + `Origin: http://localhost:5173`,
   24 kHz PCM16 frames as `{type: audio}`, then `{type: speak, text}`); the browser audio path needs a real mic.
+- Alerts: the scheduler is a separate process (`alerts`, :8107) started by `run_backend.py`; alert code changes need a
+  backend restart. `make mail` starts Mailpit (opt-in compose profile `mail`) for alert emails; set the SMTP_* vars. The
+  demo data is static (latest period = `binding.period.data.last`), so a rule fires once per window and then stays
+  quiet; edit it (new version) or check a different window to see it fire again.
 - Quick Look (`qlmanage`) hangs on PPTX slides with native charts; inspect decks with python-pptx instead.

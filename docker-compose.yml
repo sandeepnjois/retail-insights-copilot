@@ -84,6 +84,16 @@ services:
       retries: 30
       start_period: 5s
 
+  mail:
+    # Local email inbox for alert emails (SMTP :1025, web inbox :8025). Optional: `make mail` (compose profile `mail`);
+    # point SMTP_HOST / SMTP_PORT at a real SMTP server in other deployments.
+    image: axllent/mailpit:${MAILPIT_VERSION:-latest}
+    profiles: ["mail"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SMTP_LOCAL_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+
 volumes:
   pgdata:
   mlartifacts:

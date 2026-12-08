@@ -163,6 +163,34 @@ class Settings:
     mcp_diagnostics_port: int = _int("MCP_DIAGNOSTICS_PORT", 8106)
     a2a_diagnostic_port: int = _int("A2A_DIAGNOSTIC_ANALYST_PORT", 9107)
 
+    # Alerts (alerts/): governed rules people set in chat, checked by the alert scheduler (alerts/worker.py, its own
+    # process; its port only serves /health) and delivered in-app, by email and to chat-channel webhooks.
+    alerts_enabled: bool = os.getenv("ALERTS_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+    alerts_port: int = _int("ALERTS_SCHEDULER_PORT", 8107)
+    alerts_tick_seconds: int = _int("ALERTS_TICK_SECONDS", 60)          # how often the scheduler looks for due work
+    alerts_run_hour: int = _int("ALERTS_RUN_HOUR", 7)                   # local hour (owner's timezone) of scheduled checks
+    alerts_weekly_day: int = _int("ALERTS_WEEKLY_DAY", 0)               # weekly checks: 0 = Monday ... 6 = Sunday
+    alerts_per_user: int = _int("ALERTS_PER_USER", 25)                  # rules one workspace may have
+    alerts_diagnose: bool = os.getenv("ALERTS_DIAGNOSE", "true").lower() in ("1", "true", "yes", "on")
+    # Links in emails and chat messages point here (the web app)
+    app_url: str = os.getenv("APP_URL", "http://localhost:5173")
+    # Email (SMTP). Empty SMTP_HOST = no email channel. Local: the compose `mail` service (Mailpit) on :1025.
+    smtp_host: str = os.getenv("SMTP_HOST", "")
+    smtp_port: int = _int("SMTP_PORT", 587)
+    smtp_user: str = os.getenv("SMTP_USER", "")
+    smtp_password: str = os.getenv("SMTP_PASSWORD", "")
+    smtp_starttls: bool = os.getenv("SMTP_STARTTLS", "true").lower() in ("1", "true", "yes", "on")
+    smtp_from: str = os.getenv("SMTP_FROM", "")
+    # Chat-channel webhooks people may post alerts to (https only; `*.` = any subdomain). Teams hosts get an
+    # Adaptive Card, the rest a {"text": ...} message (Slack, Google Chat and most others accept it).
+    alert_webhook_hosts: str = os.getenv("ALERT_WEBHOOK_HOSTS", "hooks.slack.com,chat.googleapis.com,"
+                                         "*.webhook.office.com,*.logic.azure.com,*.environment.api.powerplatform.com")
+
+    @property
+    def email_enabled(self) -> bool:
+        """Whether alert emails can be sent (SMTP_HOST and SMTP_FROM are set)."""
+        return bool(self.smtp_host and self.smtp_from)
+
     @property
     def usecase_dir(self) -> Path:
         """The active use-case pack folder."""

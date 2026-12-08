@@ -4,8 +4,10 @@
  */
 import { loadAgentNames } from './agents'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, authApi, UNAUTHORIZED } from './api'
+import { alertsApi, api, authApi, UNAUTHORIZED } from './api'
+import { ALERTS_CHANGED, OPEN_ALERTS, type OpenAlerts } from './alerts'
 import { AdminView } from './components/admin/AdminView'
+import { AlertsPanel } from './components/AlertsPanel'
 import { ChatView } from './components/ChatView'
 import { GuideTour } from './components/GuideTour'
 import { Home } from './components/Home'
@@ -19,7 +21,7 @@ import { SignIn } from './components/SignIn'
 import { SettingsPanel } from './components/SettingsPanel'
 import { Sidebar } from './components/Sidebar'
 import { settingsStore } from './settings'
-import type { About, AuthOptions, Conversation, Me, RoleGuide as Guide, TourState, Upload, Whoami } from './types'
+import type { About, AlertEvent, AuthOptions, Conversation, Me, RoleGuide as Guide, TourState, Upload, Whoami } from './types'
 import { uc } from './usecase'
 
 const byRecency = (a: Conversation, b: Conversation) =>
@@ -55,6 +57,13 @@ export default function App() {
   const [tourDismissed, setTourDismissed] = useState<string | null>(null)    // "Not now" on this role entry
   const [filesOpen, setFilesOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Alerts panel: open from the bell, an alert card, or a notification link (#/alerts or #/alerts/<event id>)
+  const [alertsOpen, setAlertsOpen] = useState<OpenAlerts | null>(() => {
+    const m = location.hash.match(/^#\/alerts(?:\/([\w-]+))?/)
+    return m ? { tab: 'notifications', eventId: m[1] } : null
+  })
+  const [unread, setUnread] = useState(0)
+  const [why, setWhy] = useState<{ question: string; eventId: string; n: number } | null>(null)   // "why did it fire?"
   const autoProfile = useRef(false)                       // the default profile opens once per page load
   const [pick, setPick] = useState<{ upload: Upload; n: number } | null>(null)   // library -> composer
   const [filesVersion, setFilesVersion] = useState(0)                           // refresh the library
@@ -157,6 +166,30 @@ export default function App() {
     markTour('taken')
   }
 
+  // The bell: unread notifications, refreshed every minute and whenever alerts change in this tab
+  const refreshUnread = useCallback(() => { alertsApi.unread().then((r) => setUnread(r.count)).catch(() => {}) }, [])
+  useEffect(() => {
+    if (!chatting) return
+    refreshUnread()
+    const t = setInterval(refreshUnread, 60_000)
+    const open = (e: Event) => setAlertsOpen((e as CustomEvent<OpenAlerts>).detail ?? {})
+    window.addEventListener(ALERTS_CHANGED, refreshUnread)
+    window.addEventListener(OPEN_ALERTS, open)
+    return () => { clearInterval(t); window.removeEventListener(ALERTS_CHANGED, refreshUnread); window.removeEventListener(OPEN_ALERTS, open) }
+  }, [user, refreshUnread])     // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {             // a notification link has been handled: back to the chat's own address
+    if (alertsOpen && location.hash.startsWith('#/alerts')) history.replaceState(null, '', activeId ? `#/c/${activeId}` : location.pathname)
+  }, [alertsOpen])              // eslint-disable-line react-hooks/exhaustive-deps
+  // "Why did this happen?": reopen the chat that explains it, or ask the copilot in a new chat (linked to it)
+  const explain = async (ev: AlertEvent) => {
+    setAlertsOpen(null)
+    if (ev.conversation_id) { setActiveId(ev.conversation_id); return }
+    const full = ev.question ? ev : await alertsApi.event(ev.event_id).catch(() => null)
+    if (!full?.question) return
+    setActiveId(null)
+    setWhy((a) => ({ question: full.question!, eventId: ev.event_id, n: (a?.n ?? 0) + 1 }))
+  }
+
   const signOut = () => {
     authApi.logout().catch(() => { /* the cookie is cleared or expires anyway */ })
     setWho(null); setMe(null); setActiveId(null); setRecent([]); setPinned([]); setAdminView(null)
@@ -210,6 +243,8 @@ export default function App() {
         brand={guide?.usecase}
         onFiles={() => setFilesOpen(true)}
         onSettings={() => setSettingsOpen(true)}
+        onAlerts={() => setAlertsOpen({})}
+        unread={unread}
         collapsed={collapsed}
         onToggleCollapse={toggleSidebar}
         onPin={async (c) => {
@@ -247,6 +282,7 @@ export default function App() {
         onFilesChanged={() => setFilesVersion((v) => v + 1)}
         onChatFiles={(id, n) => { if ((all.find((c) => c.conversation_id === id)?.file_count ?? 0) !== n) patch(id, { file_count: n }) }}
         onCredits={(credits) => setMe((m) => m && { ...m, credits })}
+        ask={why}
       />
       {guideTab && (
         <RoleGuide me={me} guide={guide} failed={guideFailed} tab={guideTab} onClose={() => setGuideTab(null)}
@@ -256,6 +292,8 @@ export default function App() {
                  onTaken={tourTaken} onDismiss={() => setTourDismissed(user)}
                  onOpenGuide={setGuideTab} onNewChat={() => setActiveId(null)} />
       {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
+      {alertsOpen && <AlertsPanel focus={alertsOpen} onClose={() => { setAlertsOpen(null); refreshUnread() }}
+                                  onExplain={explain} onUnread={setUnread} />}
       {filesOpen && (
         <LibraryPanel refreshKey={filesVersion} onClose={() => setFilesOpen(false)}
                       onUse={(u) => { setPick((p) => ({ upload: u, n: (p?.n ?? 0) + 1 })); setFilesOpen(false) }}

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -38,6 +39,7 @@ from insights_copilot.mcp_servers.common import (
     serve,
     settings,
 )
+from insights_copilot.security.scope import UserScope
 from insights_copilot.security.sql_guard import SqlRejected, check_sql
 from insights_copilot.usecase import usecase
 from insights_copilot.verified.repository import VerifiedQueryRepository
@@ -190,10 +192,21 @@ async def _targets(conn, kpi_id, scope_ids: list[str]) -> dict:
     return out
 
 
+def narrow(scope: UserScope, scope_ids: list[str] | None) -> UserScope:
+    """The caller's scope limited to `scope_ids` (never widened: ids outside the caller's access are refused)."""
+    if not scope_ids:
+        return scope
+    ids = tuple(dict.fromkeys(str(i) for i in scope_ids))
+    if outside := [i for i in ids if i not in scope.scope_ids]:
+        raise PermissionError(f"Outside the caller's data access: {', '.join(outside)}.")
+    return replace(scope, scope_ids=ids)
+
+
 @mcp.tool(title="KPI")
 @describe
 async def run_kpi(ctx: Context, kpi_code: str, start_date: date | None = None, end_date: date | None = None,
-                  first_period: int | None = None, last_period: int | None = None) -> dict:
+                  first_period: int | None = None, last_period: int | None = None,
+                  scope_ids: list[str] | None = None) -> dict:
     """Compute a governed KPI per {unit} (plus the roll-up across all the caller's {units}) for a range, with
     GREEN/AMBER/RED status, the target bands behind the status, and the components the KPI is computed from.
 
@@ -207,8 +220,9 @@ async def run_kpi(ctx: Context, kpi_code: str, start_date: date | None = None, e
         end_date: last day of the range.
         first_period: first {period} of the range, by number (instead of dates; {first_period}-{last_period} are loaded).
         last_period: last {period} of the range (instead of dates; defaults to first_period).
+        scope_ids: optional: only these {units} (ids within the caller's access); the roll-up covers just them.
     """
-    scope = await caller(ctx)
+    scope = narrow(await caller(ctx), scope_ids)
     if first_period is not None or last_period is not None:
         start_date, end_date = period_dates(first_period or last_period, last_period or first_period)
     start_date = start_date or PERIOD.start_date

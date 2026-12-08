@@ -38,6 +38,7 @@ flowchart TB
         ML[("MLflow")]
     end
     EXT["Model endpoints<br/>(hosted elsewhere; reference host :8201)"]
+    AL["Alert scheduler :8107<br/>checks alerts as their owners"]
     LLM["LLM gateway<br/>(OpenAI-compatible)"]
 
     UI -- "HTTP / SSE" --> API --> ORCH
@@ -49,6 +50,8 @@ flowchart TB
     SC --> M5
     DG --> M6
     M5 -- HTTP --> EXT
+    AL --> M1 & M6
+    AL --> PG
     M1 & M2 & M6 --> PG
     M3 & M4 --> S3
     API --> PG & RD
@@ -87,6 +90,10 @@ flowchart TB
 : Postgres (tenant data, knowledge base embeddings, the `app` schema), Redis (conversation window, session
   context, locks, stop flags, staged turn material), an S3-compatible object store (uploads, generated files)
   and MLflow (traces, prompt registry, eval runs).
+
+**Alert scheduler** (`alerts/worker.py`)
+: Its own process. Checks the alerts people set in chat on their schedule, through the same MCP tools and under
+  each owner's access, and delivers what fires. See {doc}`alerts`.
 
 ## Design principles
 

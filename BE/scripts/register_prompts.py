@@ -8,7 +8,8 @@
 
 Safe to re-run. Edits made in the MLflow UI are never overwritten: a prompt that already exists only gets a
 new version with --update, and the alias the app serves (PROMPT_ALIAS, default `production`) only moves with
---promote. A newly registered prompt gets the alias straight away.
+--promote. A newly registered prompt gets the alias straight away. --promote also serves a version that was
+registered earlier without it (latest matches the repo, the alias is behind).
 """
 
 from __future__ import annotations
@@ -91,7 +92,9 @@ def main() -> int:
         same = latest.template.strip() == template.strip()
         state = f"latest v{latest.version}, @{alias} -> " + (f"v{served.version}" if served else "(not set)")
         if same:
-            if served is None and not args.check:
+            # registered earlier without --promote: promoting now moves the alias to the matching version
+            behind = served is not None and str(served.version) != str(latest.version) and args.promote
+            if (served is None or behind) and not args.check:
                 c.set_prompt_alias(full, alias, latest.version)
                 state += f", set @{alias} -> v{latest.version}"
             print(f"  {full:<34} {state}; matches the repo")

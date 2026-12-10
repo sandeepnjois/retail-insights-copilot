@@ -1,0 +1,162 @@
+[
+ {
+  "id": "intro",
+  "text": "Every week, store and district managers make dozens of decisions about stock, staffing and spend. The data to make them well exists, but it is buried in reports and dashboards. This is Retail Insights Copilot. Ask your business data anything, in plain language, and find out why it happened."
+ },
+ {
+  "id": "home",
+  "text": "Our demo company is Cascade Ridge Outfitters, a fictional outdoor retailer with four stores, and a full quarter of sales, traffic, inventory, labor and policy documents, with real business stories hidden in the data."
+ },
+ {
+  "id": "who",
+  "text": "It is built for two roles. Store managers, who run one store, and district managers, who own every store in the district. Each sees only the data they are responsible for."
+ },
+ {
+  "id": "roles",
+  "text": "Let's sign in. Single sign-on with Google is built in, or use email and password. Then pick a role. We'll start as Daniel, the store manager of the Seattle flagship."
+ },
+ {
+  "id": "start",
+  "text": "Daniel's start screen shows his headline KPIs, with their status, and questions worth asking."
+ },
+ {
+  "id": "guide",
+  "text": "The role guide explains everything in one place: each KPI and how it is calculated, the data behind it, and the policies this role can read."
+ },
+ {
+  "id": "q1",
+  "text": "Let's ask a question, the way Daniel would. How did my store do against plan last quarter, week by week?"
+ },
+ {
+  "id": "q1a",
+  "text": "Ninety five point four percent of plan, in the red, with traffic, conversion and basket size behind it. Every number cites the exact table it came from, and when a picture helps, a chart is designed for the answer on the fly."
+ },
+ {
+  "id": "q1b",
+  "text": "Open the sources to check the data yourself. And suggested next questions keep the analysis moving."
+ },
+ {
+  "id": "why",
+  "text": "Now the question every manager really cares about. Why? Why was my store below plan in weeks twenty nine to thirty two?"
+ },
+ {
+  "id": "whya",
+  "text": "This is not the model guessing. A diagnostic agent walks the company's own KPI driver tree, the same way every time. Traffic was stable. Conversion fell, and the walk follows it down to out-of-stocks, almost all from a single footwear vendor. That's the root cause, with the evidence for every step."
+ },
+ {
+  "id": "whatif",
+  "text": "Next, planning ahead. What if we cut weekday labor hours by ten percent?"
+ },
+ {
+  "id": "whatifa",
+  "text": "A scenario agent runs an approved predictive model. About eight hundred dollars a week saved, almost no impact on sales, and productivity up seven percent. Estimates are clearly marked as estimates, and the copilot adds what the labor policy requires before you act."
+ },
+ {
+  "id": "sop",
+  "text": "Every policy reference is clickable. Open the source, and the full document appears with the cited section highlighted, so the rule can be read in context."
+ },
+ {
+  "id": "readaloud",
+  "text": "Any answer can be read aloud, with each sentence and word highlighted as it is spoken."
+ },
+ {
+  "id": "rls",
+  "text": "What happens if Daniel asks about another store?"
+ },
+ {
+  "id": "rlsa",
+  "text": "He's told, politely, that it's outside his access. And this isn't a prompt the model could be talked out of. Access is enforced in the database itself, with row level security on every query."
+ },
+ {
+  "id": "dictate",
+  "text": "On the shop floor, typing is slow. Tap the microphone, and just ask."
+ },
+ {
+  "id": "dictatea",
+  "text": "Out-of-stock rate by category, with a chart, in seconds."
+ },
+ {
+  "id": "table",
+  "text": "Some answers work best as a table. Switch the view, filter the rows, download them as a CSV, or copy them straight into the spreadsheet you already work in."
+ },
+ {
+  "id": "thumbs",
+  "text": "And when an answer is right, give it a thumbs up. That small signal feeds something powerful, as we'll see in the admin console."
+ },
+ {
+  "id": "live",
+  "text": "Or go completely hands free. Voice mode turns the copilot into a conversation. Speak, and hear the answer, while the details appear on screen."
+ },
+ {
+  "id": "dm",
+  "text": "Now let's switch roles, to Laura, the district manager. Same copilot, wider view: all four stores."
+ },
+ {
+  "id": "dma",
+  "text": "Bellevue leads the district, and Everett trails. Ask the same thing as Daniel, and he would only ever see his own store."
+ },
+ {
+  "id": "deck",
+  "text": "Answers don't have to stay in the chat. Ask for a report for the weekly business review, and a report agent writes it from the conversation, checked against the numbers Laura has already seen."
+ },
+ {
+  "id": "deckopen",
+  "text": "Download it, open it, and it's ready to share: headline figures and the store ranking, with every number cited back to its source. Word documents, slide decks and spreadsheets work the same way."
+ },
+ {
+  "id": "upload",
+  "text": "People can bring their own files too. Laura attaches the notes from her last store visit, and asks what needs following up, and whether the data backs it up."
+ },
+ {
+  "id": "uploada",
+  "text": "The copilot reads the document, pulls out the action items, and checks them against the store's actual shrink data, with the notes and the data cited side by side."
+ },
+ {
+  "id": "settings",
+  "text": "Everyone can make it their own. Theme, density, answer length, number format, a default focus, voice, and language."
+ },
+ {
+  "id": "models",
+  "text": "Each person can even pick the AI model that writes their answers. Accuracy, speed and cost vary from model to model, so our solution team assesses them on your data, and recommends the best and most efficient choice."
+ },
+ {
+  "id": "admin",
+  "text": "Now, the view for the platform team. The admin console shows usage, cost, speed and feedback across every role, right down to each agent and tool: how often it is called, how fast it responds, and how often it fails."
+ },
+ {
+  "id": "traces",
+  "text": "And every single answer is traced. Open a turn, and you see the whole chain. The plan, each specialist agent, every tool call, the exact query with the user's store scope, tokens and timings."
+ },
+ {
+  "id": "verified",
+  "text": "Remember that thumbs up? The query behind that answer is now waiting for review. The admin lets AI draft its name, description and parameters, runs a test, and approves it. From now on, similar questions reuse this verified query. Faster, consistent, more accurate, and with fewer LLM calls, so lower cost."
+ },
+ {
+  "id": "trees",
+  "text": "Driver trees are the blueprint behind every why. This is the net sales tree that Daniel's question walked: traffic, conversion and basket size, down to out-of-stocks, labor and discounts. The business defines it once, and every diagnosis follows it."
+ },
+ {
+  "id": "mdladmin",
+  "text": "What-if models stay wherever they are hosted. Open one to see its contract, model card and recent runs. Granting it to a persona is a tick box, and switching it off is a single click."
+ },
+ {
+  "id": "register",
+  "text": "Registering a new model is just as simple. Paste the endpoint, the copilot reads its contract, and it's ready to grant. It really is that simple."
+ },
+ {
+  "id": "arch1",
+  "text": "Under the hood, it is built to plug in. Specialist agents talk over the open A2A protocol, and reach data and tools through MCP. The use case, prompts, KPIs and policies are configuration, so the same platform can serve a new domain without rewriting it."
+ },
+ {
+  "id": "arch2",
+  "text": "It is designed to run on any cloud, connect to your data where it already lives, from a warehouse to a lakehouse, and work with the model provider you choose. With security built in: database enforced access, and every agent action audited."
+ },
+ {
+  "id": "arch3",
+  "text": "And it fits the AI standards you already have. The agents talk over an open protocol, so they can be built on your organization's standard agentic framework. If you already run an internal AI gateway, or a generative AI platform for building apps, the copilot is configured to use it directly. No second application to build."
+ },
+ {
+  "id": "close",
+  "text": "Retail Insights Copilot. Governed answers, the reasons behind them, and what to do next. Let's talk about what it could do with your data."
+ }
+]

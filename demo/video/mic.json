@@ -1,0 +1,4 @@
+[
+ {"id": "mic-dictate", "voice": "Charon", "style": "A store manager speaking casually to an assistant app, natural and clear.", "text": "What's my out-of-stock rate by category this quarter?"},
+ {"id": "mic-live", "voice": "Charon", "style": "A store manager speaking casually to an assistant app, natural and clear.", "text": "How did conversion trend at my store in September?"}
+]

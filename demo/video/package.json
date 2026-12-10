@@ -1,0 +1,16 @@
+{
+  "name": "ric-demo-video",
+  "version": "1.0.0",
+  "description": "Narrated demo video of the copilot, recorded from the running app",
+  "scripts": {
+    "tts": "uv run --project ../../BE python tts.py narration.json out/narration && uv run --project ../../BE python tts.py mic.json out/mic && node pad-mic.mjs && node make-doc.mjs",
+    "record": "node record.mjs",
+    "assemble": "node assemble.mjs"
+  },
+  "type": "module",
+  "devDependencies": {
+    "pdfjs-dist": "^6.5.438",
+    "playwright": "^1.65.2"
+  },
+  "private": true
+}

@@ -1,0 +1,5 @@
+# Demo video tooling: dependencies, credentials, screenshots and rendered output stay local
+node_modules/
+.env.demo
+shots/
+out/

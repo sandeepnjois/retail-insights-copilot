@@ -69,6 +69,9 @@ See the [README](README.md) for how each piece works.
    tools they already use.
 6. **Fit the client's ecosystem, don't replace it.** Reuse their data layer, the KPI logic in their BI
    tools, and their reports, so the copilot becomes the one place to work with all of them.
+7. **Live data by default.** Data keeps arriving and gets corrected. No feature assumes a fixed period, a
+   one-off load or data that never changes: periods are resolved from the calendar and the latest data
+   loaded, and every answer can say how fresh its data is (see [Live data](#38-live-data-incremental-loads-change-data-capture-and-freshness)).
 
 ---
 
@@ -362,7 +365,7 @@ Each theme lists what it is, why it matters, how it fits the current architectur
   - Keep MCP and A2A as the external contracts, since they are already vendor-neutral.
   - Configuration selects the adapters.
   - Ship container images with Helm/Terraform modules for each major cloud, plus a single-node
-    "appliance" deployment for pilots.
+    "appliance" deployment for pilots (theme 39).
 
 ### 13. Trust: security, privacy, compliance & explainability
 - **Authentication:** OIDC/SAML SSO replaces the dev `X-User` header. Service-to-service auth moves to
@@ -411,7 +414,7 @@ retail analytics copilot into an enterprise decision-intelligence platform.
   - **In the client's environment:** their cloud subscription or on-premises, run by us or by them.
 - **How:**
   - Ports & adapters (theme 12) make the infrastructure swappable.
-  - Infrastructure-as-code modules for each cloud, and configuration-driven tenants. A tenant's
+  - Infrastructure-as-code modules for each cloud (theme 39), and configuration-driven tenants. A tenant's
     personas, KPIs, SOPs, driver tree and connectors are configuration, not code.
   - **Onboarding accelerators:** a guided setup that discovers the client's sources, proposes
     mappings and generates the tenant configuration for review. The target is weeks, not months.
@@ -769,6 +772,286 @@ current code.
   crawling) with `[W#]` citations. Then open web search behind the admin switch. Then external drivers in
   diagnostics and insights.
 
+### 38. Live data: incremental loads, change data capture and freshness
+- **What:** in a real deployment, data arrives continuously: hourly, daily, weekly or monthly feeds, late
+  rows, corrections to past periods, new stores and products, people changing roles. The copilot takes each
+  change in without a reload or downtime, always answers on the latest published data, says how fresh it is,
+  and reacts to new data (cache, alerts, insights) as it lands.
+- **Where we are today:** the synthetic tenant is one fixed quarter, loaded once. Some pieces already suit
+  live data; others assume the snapshot.
+
+  | Ready for live data | Assumes a one-off snapshot |
+  |---|---|
+  | Facts have clear grains and natural keys (store x day, store x SKU x week), so rows can be upserted | The tenant loader drops and recreates the whole schema, then bulk-loads every CSV: a full reload that takes the data away while it runs |
+  | Governed KPIs take a date range (`:start_date`, `:end_date`), not fixed weeks | Weekly keys leave out the year (`store_id, sku, fiscal_week`), so a second year collides with the first; driver trees and `run_kpi_by_week` also key on the week alone |
+  | Row-level security filters every new row by store with no extra work | The period is fixed in several places: `data_period` and `calendar_notes` in `usecase.yaml` ("this quarter" means FY2026 Q3), `DATA_PERIOD` and the default weeks 27-39 in `tenant_data`, and the alert scheduler's loaded-periods range |
+  | The answer cache already fingerprints writes to the tenant tables, so a load never serves a stale cached answer | That fingerprint is global: any write invalidates every cached answer, so hourly loads would leave the cache almost always empty |
+  | The loader's reconciliation checks (sales identities, inventory roll-forward, plan coverage) are a first set of data-quality gates | No load metadata: no batch id, load time or source timestamp on rows, no watermark per table, nothing to say "data through 7 Dec" |
+  | SOP documents carry a content hash | The SOP reload truncates and re-embeds every document, changed or not |
+  | The alert scheduler (theme 4) has "latest complete period" windows and event de-duplication | Dimensions are overwritten in place: an employee's transfer moves their history to the new store (turnover reads the current `store_id`), and a new store needs its access rows added by hand |
+  | | The eval set's exact outputs only hold for the frozen data |
+
+- **Design:**
+  - **The copilot reads a curated layer; it does not replace the client's pipeline.** Where the client
+    has a lakehouse or warehouse (theme 16), the copilot queries it in place and reads its change features
+    (Delta Change Data Feed, Snowflake streams, Fabric mirroring) only for watermarks and events. Where the
+    copilot hosts the data (Postgres today), a small ingestion service owns the loads below.
+  - **Three layers:** *landing* (each batch kept as delivered, append-only Parquet in the object store,
+    so any load can be replayed or audited), *curated* (the `tenant` schema, upserted by natural key) and
+    *serving* (store x week summaries for KPIs, refreshed incrementally for the periods a batch touched).
+  - **A load mode per table, declared in the use-case pack**, never in platform code: `snapshot` (small
+    reference tables), `append` (immutable events), `upsert` by key (facts that get restated), `cdc`
+    (rows with an insert / update / delete operation from a change feed), plus how deletes are handled
+    (soft delete by default) and the expected arrival schedule.
+  - **Batch contract and load ledger:** every batch has an id, source, extracted-at time, row count and
+    checksum. A ledger table records status, rows inserted / updated / deleted, the periods touched,
+    quality results and the new watermark per table. Loads are idempotent: replaying a batch changes
+    nothing.
+  - **Schema changes:**
+    - Period keys include the year (or use the date) in primary keys, indexes, driver-tree `week`
+      expressions and the weekly tools.
+    - Audit columns on curated tables: batch id, loaded-at and source updated-at.
+    - History kept (SCD type 2: valid from / to, current flag) for dimensions where it matters, chosen
+      per table in the pack; facts carry the attribute at the time of the event where a KPI needs it (for
+      example the store an hour was worked in).
+    - Large facts partitioned by month for pruning and retention.
+    - Tenant DDL becomes versioned, additive migrations like the app schema. The loader never drops the
+      schema.
+  - **Quality gates before publishing:** the reconciliation checks become declared checks in the pack
+    (row counts, identities, continuity, referential integrity, plausible ranges, freshness). A batch that
+    fails is quarantined and reported, not published. This feeds data-health awareness (theme 23).
+  - **Atomic publication:** a batch is staged, checked and merged in one transaction, so a question never
+    sees half a load. Publishing emits a `data.published` event (tables, periods and scope units touched).
+  - **Downstream reacts to the event, not to a timer:**
+    - *Answer cache:* a version per table instead of one global fingerprint; each cached answer records
+      the tables (and periods) it read and is dropped only when those change.
+    - *Alerts and automated insights (themes 3, 4):* rules whose KPI reads a changed table are checked
+      right after publication, as well as on their cadence. The "latest complete period" comes from the
+      calendar and the data watermark, not a fixed range.
+    - *Conversations:* cited results record the watermark they were read at, so a follow-up after a load
+      can say "the data has been updated since".
+    - *Knowledge:* documents re-chunked and re-embedded only when their content hash changes; removed
+      documents deleted.
+    - *Predictive models (theme 1):* each estimate records the data watermark it used; the event tells
+      model hosts new data is available for refresh or retraining.
+  - **Relative time everywhere:** a platform calendar service built from the pack's fiscal calendar (date
+    to fiscal year, quarter, month, week) plus "today" and the watermarks. It resolves "this week", "last
+    quarter" and "month to date" in code, works out which periods are complete or partial, and fills the
+    prompts' `{{data_period}}` from the data actually loaded (rebuilt on publication) instead of a fixed
+    value in `usecase.yaml`. Verified queries, driver trees and alert windows take relative periods.
+  - **Freshness for users and admins:** every data citation carries "data through"; partial periods are
+    labelled ("week to date, 3 of 7 days"); an admin Data health tab shows loads, lag against each feed's
+    expected schedule, failures and quarantined batches; a late feed raises an admin alert.
+  - **Ports (theme 12):** a `ChangeFeed` / `DataIngestion` port with adapters for file drops (CSV or
+    Parquet in the object store), Postgres logical replication or Debezium over Kafka, Delta Change Data
+    Feed, Snowflake streams and Fabric mirroring. Scheduling reuses the `Scheduler` port from alerts.
+  - **Testing with moving data:** a replay tool splits the synthetic data into batches and plays them in
+    order, including late corrections and a dimension change. Tests assert upserts, quality gates, cache
+    invalidation, alerts firing and freshness labels. The eval set runs against a pinned snapshot (an
+    as-of date) so exact outputs stay valid, and the data generator can produce further periods.
+- **Order:**
+  1. Foundations, with no change in behaviour: year in period keys, audit columns, versioned tenant
+     migrations instead of drop and recreate, the load ledger, an upsert loader for batch files, and the
+     replay tool.
+  2. Relative time: the calendar service, `{{data_period}}` computed from the data, and the fixed weeks
+     removed from tools, trees and alerts.
+  3. Freshness: "data through" on citations and answers, the admin Data health tab, late-feed alerts.
+  4. Event-driven downstream: `data.published`, per-table cache versions, alerts and insights on
+     publication, incremental knowledge embedding.
+  5. Change feeds and history: CDC adapters, SCD type 2 dimensions, partitioning and retention.
+- **Why:** a pilot runs on the client's real feeds from the first week. Without this, every new batch means
+  a full reload with downtime, the second fiscal year breaks the weekly keys, "this quarter" keeps meaning
+  the demo quarter, and users can't tell whether a number includes yesterday.
+
+**Deployment & adoption**
+
+### 39. Ready-made cloud infrastructure: Terraform modules for Azure, AWS and Google Cloud
+- **What:** tested Terraform modules (also usable with OpenTofu) that set the copilot up in a client's Azure
+  subscription, AWS account or Google Cloud project on the managed services it needs. One apply plus one
+  bootstrap job takes an empty environment to a working app. The inputs and outputs are the same on all
+  three clouds, so a new deployment is a short variables file, not a project. Pilots and production use the
+  same modules with a different size profile.
+- **What the app needs from each cloud** (today's local stack in brackets):
+
+  | Need | Azure | AWS | Google Cloud |
+  |---|---|---|---|
+  | Containers: API, MCP servers, A2A agents, alert scheduler (`run_backend.py` processes) | Container Apps, one environment, only the API exposed; Container Apps jobs for one-off tasks | ECS on Fargate behind an Application Load Balancer, Service Connect between services; ECS tasks for one-off jobs | Cloud Run services, internal ingress except the API, the scheduler with one always-on instance; Cloud Run jobs |
+  | Web app (Vite build), served with `/api` on one HTTPS origin for cookie sessions | Front Door + Storage static website (or Static Web Apps) | CloudFront + S3 | External HTTPS load balancer + Cloud Storage (Cloud CDN) |
+  | Postgres 17 with pgvector, row-level security and the read-only agent role (Postgres container) | Azure Database for PostgreSQL flexible server (`vector` allow-listed) | RDS for PostgreSQL (or Aurora PostgreSQL) | Cloud SQL for PostgreSQL (or AlloyDB) |
+  | Redis (Redis container) | Azure Managed Redis | ElastiCache (Valkey or Redis OSS) | Memorystore |
+  | Object store for uploads, generated files and MLflow artifacts (RustFS, S3 API) | Blob Storage | S3 | Cloud Storage |
+  | MLflow tracking and prompt registry (MLflow container) | MLflow on Container Apps, its database on the same Postgres server, artifacts in Blob Storage | The same on ECS, RDS and S3 | The same on Cloud Run, Cloud SQL and Cloud Storage |
+  | Secrets: LLM key, database passwords, service token, SMTP, sign-in client secrets (`.env`) | Key Vault | Secrets Manager | Secret Manager |
+  | Container images | Azure Container Registry | ECR | Artifact Registry |
+  | Alert email (Mailpit) | Communication Services Email (SMTP) | SES (SMTP) | An SMTP relay (Google Workspace or a mail provider); Google Cloud has no email service of its own |
+  | LLM and embeddings (the OpenAI-compatible gateway) | Azure OpenAI in AI Foundry, or the gateway | Bedrock, or the gateway | Vertex AI, or the gateway |
+  | Sign-in (Google) | Entra ID (OIDC) | Cognito or the client's identity provider | Identity Platform or Google |
+  | Network, TLS and DNS | VNet, private endpoints, managed certificates, DNS zone | VPC with private subnets, ACM certificates, Route 53 | VPC, private services access for Cloud SQL and Memorystore, Google-managed certificates, Cloud DNS |
+  | Logs, metrics and alarms | Azure Monitor + Log Analytics | CloudWatch | Cloud Logging + Cloud Monitoring |
+
+- **Where we are today:**
+  - Everything runs on one machine: `docker compose` for the data services and `run_backend.py` for every
+    app service as a local process. The app has no container images yet (only MLflow does).
+  - Services find each other at `127.0.0.1:<port>`. Separate containers need a configurable address for each
+    MCP server and agent.
+  - The object store is reached through the S3 API. That suits AWS S3 and Cloud Storage (with HMAC keys), but
+    Azure Blob Storage has no S3 API, so Azure needs the `ObjectStore` adapter from themes 12 and 36 first.
+  - The loaders create the `vector` extension and the agent role as the admin user. Managed Postgres has no
+    superuser, so they must work with the cloud's admin role (`azure_pg_admin`, `rds_superuser`,
+    `cloudsqlsuperuser`).
+  - Ready already: all configuration comes from environment variables (`.env.example`), and every service
+    has a health endpoint.
+- **Design:**
+  - **Layout:** `infra/terraform/modules/<cloud>/<component>` (network, database, cache, storage, registry,
+    secrets, services, edge, email, observability) and one root stack per cloud in
+    `infra/terraform/stacks/<cloud>` that composes them. A deployment is a `.tfvars` file plus a remote state
+    backend (an Azure Storage account, S3 with state locking, or a Cloud Storage bucket), created by a small
+    bootstrap module.
+  - **One interface on every cloud:**
+    - The same variables: name prefix, region, size profile, domain, image tag, use-case pack, LLM provider
+      and model, sign-in provider, alert email sender and network mode.
+    - The same outputs: app URL, database host, bucket, secret names, and the app's settings as a generated
+      environment block.
+    - A test checks the generated settings against `.env.example`, so no cloud can miss a new app setting.
+  - **Size profiles:**
+    - `pilot`: the smallest sizes, one zone, one replica of each service, a burstable database.
+    - `production`: a zone-redundant database with point-in-time restore, replicas and autoscaling for the
+      API and agents, a web application firewall at the edge, private endpoints only.
+    - `single-vm`: today's compose stack on one virtual machine, with managed Postgres or local volumes. The
+      quickest way to run a demo inside a client's tenancy.
+  - **Fit the client's landing zone:**
+    - Every module can use an existing resource instead of creating one: the VNet / VPC and subnets, DNS
+      zone, key vault, registry, Postgres server and log workspace.
+    - Modules take the client's tags and naming, and work under their policies (Azure Policy, AWS service
+      control policies, Google Cloud organisation policies).
+    - Nothing needs owner rights over the whole subscription, account or project.
+  - **Secure by default:**
+    - Databases, Redis and storage are on private networking, with no public endpoints.
+    - Services use managed identities, IAM roles or service accounts instead of keys wherever the cloud
+      allows. Each service gets least-privilege roles, and the agents' database role stays read-only.
+    - Encryption at rest, with an optional customer-managed key; TLS only; diagnostic logs on.
+    - Secrets live in the cloud's vault and are referenced, not copied into Terraform state.
+  - **Day one and day two:**
+    - A bootstrap job (a Container Apps job, an ECS task or a Cloud Run job) runs the app migrations, loads
+      the use-case pack and registers the prompts. It is the cloud's `make db` and `make prompts`.
+    - Upgrades: raise the image tag, and the migration job runs before the new revision takes traffic.
+    - Backups with a tested restore, log retention, budget alerts, and a cost estimate per profile (for
+      example with Infracost) before anything is applied.
+    - `terraform destroy` removes everything except what the client asks to keep.
+  - **Images:** CI builds one backend image (each service is a different start command) and the web app
+    bundle, tags and signs them per release, and pushes them to the cloud's registry.
+  - **Kubernetes option (later):** a Helm chart for clients that standardise on AKS, EKS or GKE, with the
+    same modules providing the data services around the cluster.
+  - **Docs:** a how-to per cloud in `docs/how-to/`, linked from the onboarding runbook (theme 14): the
+    prerequisites, the permissions the person running it needs, the variables to fill in, and the checks to
+    run after apply.
+- **Testing:**
+  - On every change: `terraform fmt`, `validate`, `tflint` and a security scan (Checkov or Trivy) for all
+    three clouds, plus `terraform test` with mocked providers for the variables and outputs.
+  - Regularly and before each release: deploy the `pilot` profile to a sandbox on each cloud and run a smoke
+    test, then destroy it. The test signs in, asks a question that cites data and a knowledge document,
+    uploads and downloads a file, generates a file, and fires an alert that sends an email.
+- **Order:**
+  1. App prerequisites:
+     - backend and web images;
+     - configurable service addresses;
+     - loaders that work without a superuser;
+     - readiness checks the platforms can use;
+     - `ObjectStore` adapters for Azure Blob Storage and Cloud Storage (themes 12 and 36).
+  2. The `single-vm` profile on all three clouds: the fastest way to run a pilot in a client's tenancy.
+  3. The full managed-services stack on one cloud end to end (the first pilot's cloud), with the shared
+     variables and outputs and the smoke test.
+  4. The other two clouds, against the same interface and the same smoke test.
+  5. The `production` profile (high availability, private endpoints only, customer-managed keys, firewall,
+     restore drill), then the Helm option.
+- **Why:** pilots run in the client's own cloud, often under their security rules. Ready, tested modules
+  turn infrastructure setup from weeks of one-off work into a variables file and an hour of apply, the same
+  way on Azure, AWS and Google Cloud. They also give the client's platform team something they can review
+  and repeat.
+
+### 40. Product usage analytics: how people actually use the app
+- **What:** see how people use the app, not only how much they ask:
+  - the screens and panels they open;
+  - the buttons and features they actually use (charts, Sources, citations, the document viewer, Stop,
+    steering, regenerate, voice, uploads, generated files, alerts, settings);
+  - how far they scroll through answers, and where they hesitate or give up;
+  - how all of this differs by persona and workspace.
+
+  This shows what to improve, simplify or remove, which features people never discover, and how adoption
+  grows during a pilot.
+- **Today:** everything is recorded per turn, on the server:
+  - the admin Usage tab shows chat turns per day, a per-user breakdown, tokens and cost
+    (`app.usage_ledger`), and agent and tool health;
+  - 👍 / 👎 on each answer, the tool-call audit, and an MLflow trace for every turn.
+
+  Nothing records what happens in the browser: clicks, navigation, scrolling, features opened, or flows
+  started and abandoned.
+- **Design:**
+  - **Event catalog:** a small, typed set of product events in the web app:
+    - `screen.viewed`;
+    - `feature.used` (feature id and action: opened, clicked, submitted, dismissed);
+    - `answer.viewed` (scroll depth reached, time on screen, which cards and citations were opened);
+    - `flow.step` (for example: upload, ask, export; alert form opened, then saved);
+    - `error.shown`.
+
+    Each event carries:
+    - a pseudonymous user id, the workspace, persona and session;
+    - the conversation and message ids where they apply, so an event links to the turn and its trace;
+    - the element id, client time, app version and device class.
+
+    Events never carry the text of questions, answers or files, or anything typed into a field.
+  - **Instrumented by attribute, not by hand:**
+    - Interactive elements carry a stable `data-track` id (for example `sources.open`, `chart.export_csv`,
+      `alert.check_now`), and one delegated listener records clicks on them.
+    - A hook records screen and panel views.
+    - An intersection observer records how far each answer was read and which cards came into view.
+    - A test flags new buttons without a `data-track` id, so coverage keeps up with new features. Ids name
+      features, never domain words.
+  - **Collection:** events are batched in the browser and sent every few seconds, and on page hide
+    (`sendBeacon`), to `POST /api/events`. The API checks each event against the catalog, stamps the user
+    and workspace from the session, drops anything unknown and rate-limits. High-volume events such as
+    scrolling are sampled.
+  - **Storage behind a port:**
+    - A `ProductAnalytics` port (theme 12).
+    - The default adapter is an append-only `app.ui_events` table, partitioned by month, with daily
+      rollups.
+    - Further adapters for clients that already have an analytics tool: self-hosted PostHog, ClickHouse,
+      Azure Application Insights, Google Analytics 4 or Amplitude.
+  - **An admin Adoption tab:**
+    - **Feature adoption:** which features each persona uses, how often and by how many people, and the
+      features hardly anyone finds.
+    - **Paths and funnels:** the common routes through the app and where people drop out (an upload never
+      followed by a question; the alert form opened but not saved).
+    - **Answer engagement:** scroll depth and time on answers, citations and Sources opened, charts
+      expanded, follow-ups clicked versus typed. Joined with 👍 / 👎 and the trace, this shows which answers
+      are read and trusted.
+    - **Activity and retention:** daily and weekly active users per persona and workspace, and new users'
+      first week (sign-in, guided tour, first question, first return).
+    - **Click and scroll heatmaps** per screen, built from the events, with no screen recording.
+    - Filters by date, persona, workspace and app version, and an export.
+  - **Privacy and consent:**
+    - Off until an admin turns it on for a workspace.
+    - People are told, and can opt out in Settings (an account preference, theme 7). Browser privacy
+      signals are honoured where the policy says so.
+    - Pseudonymous ids in the analytics store, with the mapping kept in the app database, so a person's
+      events can be exported or deleted on request.
+    - Retention set by the admin (for example, raw events for 90 days and rollups for longer).
+    - Per-person detail only for admins with a governance role. Everyone else sees aggregates with a
+      minimum group size, and every view of per-person detail is audited.
+    - No screen recording. If it is ever added, it comes with masking on by default and separate consent.
+  - **Light:** a few kilobytes of script and no third-party script by default. Nothing slows the answer
+    stream.
+- **Order:**
+  1. The event catalog, `data-track` ids on the main features, `/api/events`, `app.ui_events`, and the
+     workspace setting and opt-out.
+  2. The Adoption tab, starting with feature adoption, active users and answer engagement.
+  3. Paths, funnels and heatmaps.
+  4. Adapters for external analytics tools, plus feature flags and experiments (A/B tests) measured with the
+     same events.
+- **Why:** turn counts show how much the copilot is used, not how. In a pilot, what matters is which
+  features people find and come back to, where they get stuck, and whether they open the evidence behind an
+  answer. That evidence decides what to improve next, and shows adoption in numbers rather than anecdotes.
+
 ---
 
 ## Suggested sequencing
@@ -779,14 +1062,14 @@ The themes depend on each other, so foundations come first.
 |---|---|---|---|
 | **A0. Quality gates** | Measurable, safe changes | 21 Number-grounding verifier · 32 Prompt release gate · 35 Guardrails (input screening, scope refusal, audit) | Small, and they make every later change measurable and safe to ship; guardrails need to be in place before real users |
 | **A. Foundations** | Accuracy, portability, enterprise readiness | 10 Semantic layer · 9 Verified queries (✅ shipped) · 12 Ports & adapters (first ports) · 13 SSO + authorisation · 15 Deployment models · 25 Model routing · 26 Answer cache (✅ shipped) · 36 Signed file links | Everything after builds on governed metrics, swappable infrastructure and real identity; routing and caching cut cost per question; signed links must exist before files leave the app in alerts, scheduled outputs and connectors |
-| **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding |
+| **A+. Client fit** | Implement fast in a client's ecosystem | 16 Any data layer · 17 BI KPI extraction · 38 Live data (steps 1-3) · 39 Cloud infrastructure modules | Feeds the semantic layer from what the client already has; the biggest accelerator for onboarding. Ready infrastructure modules put a pilot in the client's own cloud in a day. Real feeds need incremental loads, relative periods and freshness before a pilot; event-driven reactions and change feeds (38 steps 4-5) come with phase C, which they feed |
 | **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics (first increment ✅) · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down · 37 External context (source APIs and curated sources first, open web later) | Turns the copilot from a reporter into an analyst; annotations, data health and market context explain what the internal numbers alone can't |
 | **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
 | **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts (first increment ✅) · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
 | **D. Personal** | Fits each user | 7 Settings (first increment ✅) · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
 | **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine · 33 Copilot as MCP / A2A server · 34 Agent registry | Needs a solid permission and audit model (A) and good content to export (B, C) |
 | **F. Decide** | Decision intelligence | 20 Decision intelligence | Combines diagnostics, simulation, context and actions into the decision loop |
-| **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness · 35 Guardrails (content, tool and output checks, admin tab, red-team set) | Matures with every phase; each new capability (memory, actions, connectors) adds its guardrails |
+| **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness · 35 Guardrails (content, tool and output checks, admin tab, red-team set) · 40 Usage analytics (event capture and the Adoption tab before the first pilot) | Matures with every phase; each new capability (memory, actions, connectors) adds its guardrails and its usage events |
 
 The order is a recommendation. Themes 7 and 5 are small enough to bring forward whenever a pilot needs
 them, and so is explicit semantic memory (wiring `app.user_preferences` into prompts, theme 8).

@@ -52,15 +52,18 @@ export class LiveVoiceCall {
   private nextTime = 0
   private raf = 0
   private micLevel = 0
+  private ended = false                   // end() was called: a start() still awaiting must not open a session
 
   async start(opts: { conversationId: string | null }) {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     })
+    if (this.ended) { this.release(); return }      // ended while asking for the mic (e.g. a StrictMode remount)
     this.ctx = new AudioContext({ sampleRate: RATE })
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }))
     await this.ctx.audioWorklet.addModule(url)
     URL.revokeObjectURL(url)
+    if (this.ended) { this.release(); return }
     this.analyser = this.ctx.createAnalyser()
     this.analyser.fftSize = 512
     this.analyser.connect(this.ctx.destination)
@@ -79,7 +82,8 @@ export class LiveVoiceCall {
     await new Promise<void>((resolve, reject) => {
       this.ws!.addEventListener('open', () => resolve(), { once: true })
       this.ws!.addEventListener('close', () => reject(new Error('closed')), { once: true })
-    })
+    }).catch((e) => { if (!this.ended) throw e })
+    if (this.ended) return
 
     const src = this.ctx.createMediaStreamSource(this.stream)
     this.node = new AudioWorkletNode(this.ctx, 'live-tap')
@@ -112,11 +116,15 @@ export class LiveVoiceCall {
 
   /** Hang up: the server records and charges the call, sends `ended`, then closes. */
   end() {
+    this.ended = true
     this.flushPlayback()
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.send({ type: 'end' })
       setTimeout(() => this.ws?.close(), 3000)
-    } else this.release()
+    } else {
+      if (this.ws) { this.ws.onclose = null; this.ws.onmessage = null; this.ws.close() }   // still connecting
+      this.release()
+    }
   }
 
   private capture(frame: Float32Array) {

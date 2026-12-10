@@ -1052,6 +1052,53 @@ current code.
   features people find and come back to, where they get stuck, and whether they open the evidence behind an
   answer. That evidence decides what to improve next, and shows adoption in numbers rather than anecdotes.
 
+### 41. User profile: name, photo and personal details
+- **What:** each person has a profile they manage themselves: their name, a profile photo and a few
+  optional personal details. The photo becomes their avatar everywhere they appear: on each of their
+  questions in the chat, the account badge in the sidebar, the admin Users list, and later on shared
+  threads (theme 28) and alert emails (theme 4).
+- **Today:**
+  - A person has a display name, email, time zone and locale (`app.users`), plus the preferences in
+    Settings (theme 7).
+  - Their avatar is their initials on their role's colour (`AccountAvatar`), so an admin's questions show
+    "PA".
+  - Google sign-in records the account it came from, but not the person's photo.
+- **Design:**
+  - **A Profile section in Settings**, on the account (so it follows the person into every workspace):
+    - Display name and preferred name (what the copilot calls them).
+    - Optional details, each one left blank unless the person fills it in: job title, phone, date of birth
+      (age is worked out from it, never stored as a number that goes stale), and a short "about me".
+    - The list of fields is configuration, so a deployment can add or hide fields without code.
+  - **Profile photo:**
+    - Uploaded in Settings, with a square crop, or taken from the identity provider: the Google `picture`
+      claim, or the Entra ID photo through Microsoft Graph once SSO arrives (theme 13). The person chooses
+      which one to use.
+    - Checked and cleaned on the server: images only, a size limit, re-encoded and resized (for example to
+      256 and 64 pixels), and all metadata (location, camera details) removed.
+    - Stored in the object store and served through the API with caching (and signed links once theme 36
+      lands). Removing it returns to the initials.
+    - Initials on the role colour remain the fallback whenever there is no photo or it fails to load.
+  - **Avatar everywhere:** one avatar component and one `avatar_url` in `/api/me` and the user lists, so the
+    chat, sidebar and admin screens stay consistent.
+  - **Privacy:**
+    - Personal details are the person's own: optional, visible only to them and to admins with a governance
+      role, and part of a data export or deletion request.
+    - Only the preferred name reaches the prompts, so the copilot can address the person by name. Age,
+      phone and the other details are never sent to the model.
+    - Admins can turn photos or individual fields off for a workspace, and remove a photo that breaks policy;
+      every change by an admin is audited.
+  - **Directory sync (later):** name, job title and photo kept current from the client's directory
+    (Entra ID, Okta, Google Workspace) through SCIM or the provider's API, with fields the directory manages
+    shown as read-only.
+- **Order:**
+  1. The profile fields and the Settings section, the photo upload, and the avatar on questions, the sidebar
+     and the admin Users list.
+  2. The photo and name from the sign-in provider (Google now, Entra ID with SSO).
+  3. Admin controls per workspace, and directory sync.
+- **Why:** people recognise themselves and each other by face and name faster than by initials, which
+  matters most once threads are shared and alerts go out by email. Personal details stay optional and
+  private, in line with principle 4.
+
 ---
 
 ## Suggested sequencing
@@ -1066,10 +1113,10 @@ The themes depend on each other, so foundations come first.
 | **B. Analytical depth** | Why and what-if | 2 Driver tree diagnostics (first increment ✅) · 1 Forecasting & simulation (first increment ✅) · 22 Clarify before running · 23 Data health · 24 Event annotations · 29 Drill-down · 37 External context (source APIs and curated sources first, open web later) | Turns the copilot from a reporter into an analyst; annotations, data health and market context explain what the internal numbers alone can't |
 | **B+. Close the loop** | From answer to outcome | 27 Action register · 28 Share under recipient's access | Recommendations become tracked actions with measured impact; the first step towards decision records (20) |
 | **C. Proactive** | Value without asking | 3 Automated insights · 4 Alerts (first increment ✅) · 6 Dashboards · 18 Embedded BI | Shares one scheduler and the driver tree; brings users back daily; embedded reports complete the one-stop view |
-| **D. Personal** | Fits each user | 7 Settings (first increment ✅) · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
+| **D. Personal** | Fits each user | 7 Settings (first increment ✅) · 41 User profile and photo · 8 Memory layer · 30 Floor mode · 31 Coaching mode | Low risk, high delight; memory benefits from usage data gathered in earlier phases (explicit preferences can start any time) |
 | **E. Connected** | Work where users work | 5 Generated outputs · 11 Connectors & actions · 19 Enterprise context engine · 33 Copilot as MCP / A2A server · 34 Agent registry | Needs a solid permission and audit model (A) and good content to export (B, C) |
 | **F. Decide** | Decision intelligence | 20 Decision intelligence | Combines diagnostics, simulation, context and actions into the decision loop |
 | **Ongoing** | Trust and adoption | 13 PII, compliance, explainability · 14 Pilot readiness · 35 Guardrails (content, tool and output checks, admin tab, red-team set) · 40 Usage analytics (event capture and the Adoption tab before the first pilot) | Matures with every phase; each new capability (memory, actions, connectors) adds its guardrails and its usage events |
 
-The order is a recommendation. Themes 7 and 5 are small enough to bring forward whenever a pilot needs
+The order is a recommendation. Themes 7, 41 and 5 are small enough to bring forward whenever a pilot needs
 them, and so is explicit semantic memory (wiring `app.user_preferences` into prompts, theme 8).
